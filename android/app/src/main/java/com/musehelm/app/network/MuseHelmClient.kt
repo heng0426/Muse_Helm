@@ -1,0 +1,420 @@
+package com.musehelm.app.network
+
+import android.os.Build
+import com.musehelm.app.model.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import okio.ByteString
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class MuseHelmClient(private val scope: CoroutineScope) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .build()
+
+    private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
+    val connectionState = _connectionState.asStateFlow()
+
+    private val _rttMs = MutableStateFlow<Long?>(null)
+    val rttMs = _rttMs.asStateFlow()
+
+    private val _snapshot = MutableStateFlow(ConsoleSnapshot())
+    val snapshot = _snapshot.asStateFlow()
+
+    private val _voiceUiState = MutableStateFlow(VoiceUiState.IDLE)
+    val voiceUiState = _voiceUiState.asStateFlow()
+
+    private val _voiceError = MutableStateFlow<String?>(null)
+    val voiceError = _voiceError.asStateFlow()
+
+    private val _voiceResults = MutableSharedFlow<VoiceResultBanner>(extraBufferCapacity = 8)
+    val voiceResults = _voiceResults.asSharedFlow()
+
+    private val _uipiWarnings = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val uipiWarnings = _uipiWarnings.asSharedFlow()
+
+    private val _notifications = MutableSharedFlow<NotifyBanner>(extraBufferCapacity = 8)
+    val notifications = _notifications.asSharedFlow()
+
+    private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val errors = _errors.asSharedFlow()
+
+    private var ws: WebSocket? = null
+    private var currentHost: String = ""
+    private var currentPort: Int = 28910
+    private var currentToken: String = ""
+    private var shouldReconnect = false
+    private var reconnectJob: Job? = null
+    private var pingJob: Job? = null
+    private var backoffMs = 350L
+    private val seqCounter = AtomicInteger(1)
+
+    suspend fun pairWithCode(
+        host: String,
+        port: Int,
+        code: String,
+        deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+    ): Result<Triple<String, String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bodyJson = JSONObject().apply {
+                put("code", code.trim().uppercase())
+                put("deviceName", deviceName.ifBlank { "Xiaomi 11" })
+                put("platform", "android")
+            }
+            val req = Request.Builder()
+                .url("http://$host:$port/api/pair/exchange")
+                .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(text.ifBlank { "HTTP ${resp.code}" })
+                }
+                val json = JSONObject(text)
+                val token = json.getString("deviceToken")
+                val serverName = json.optString("serverName", host)
+                val deviceId = json.optString("deviceId", "")
+                Triple(token, serverName, deviceId)
+            }
+        }
+    }
+
+    fun connect(host: String, port: Int, token: String) {
+        if (host.isBlank() || token.isBlank()) return
+        currentHost = host.trim()
+        currentPort = port
+        currentToken = token.trim()
+        shouldReconnect = true
+        backoffMs = 350L
+        openSocket()
+    }
+
+    fun disconnect() {
+        shouldReconnect = false
+        reconnectJob?.cancel()
+        pingJob?.cancel()
+        ws?.close(1000, "user_disconnect")
+        ws = null
+        _connectionState.value = ConnectionState.DISCONNECTED
+        _rttMs.value = null
+    }
+
+    fun reconnectNow() {
+        if (!shouldReconnect || currentHost.isBlank() || currentToken.isBlank()) return
+        if (_connectionState.value == ConnectionState.CONNECTED) return
+        backoffMs = 350L
+        openSocket()
+    }
+
+    private fun openSocket() {
+        reconnectJob?.cancel()
+        pingJob?.cancel()
+        ws?.cancel()
+        ws = null
+
+        _connectionState.value = if (_connectionState.value == ConnectionState.RECONNECTING) {
+            ConnectionState.RECONNECTING
+        } else {
+            ConnectionState.CONNECTING
+        }
+
+        val url = "ws://$currentHost:$currentPort/ws/console?token=$currentToken"
+        val req = Request.Builder().url(url).build()
+        ws = client.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    backoffMs = 350L
+                    _connectionState.value = ConnectionState.CONNECTED
+                    sendJson(
+                        "hello",
+                        JSONObject().apply {
+                            put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                            put("platform", "android")
+                            put("capabilities", org.json.JSONArray(listOf("voice.pcm_v1", "haptics.linear", "oled.standby")))
+                        },
+                    )
+                    startPingLoop()
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    handleServerJson(text)
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    pingJob?.cancel()
+                    if (code == 4401) {
+                        shouldReconnect = false
+                        _connectionState.value = ConnectionState.AUTH_EXPIRED
+                    } else {
+                        scheduleReconnect()
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    pingJob?.cancel()
+                    if (response?.code == 401) {
+                        shouldReconnect = false
+                        _connectionState.value = ConnectionState.AUTH_EXPIRED
+                        return
+                    }
+                    scheduleReconnect()
+                }
+            },
+        )
+    }
+
+    private fun startPingLoop() {
+        pingJob?.cancel()
+        pingJob = scope.launch(Dispatchers.IO) {
+            while (isActive && _connectionState.value == ConnectionState.CONNECTED) {
+                sendJson("ping", JSONObject().put("clientTs", System.currentTimeMillis()))
+                delay(3000)
+            }
+        }
+    }
+
+    private fun scheduleReconnect() {
+        if (!shouldReconnect) {
+            _connectionState.value = ConnectionState.DISCONNECTED
+            return
+        }
+        _connectionState.value = ConnectionState.RECONNECTING
+        val wait = backoffMs
+        backoffMs = (backoffMs * 2).coerceAtMost(2200L)
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch(Dispatchers.IO) {
+            delay(wait)
+            if (shouldReconnect) openSocket()
+        }
+    }
+
+    private fun handleServerJson(raw: String) {
+        val env = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val type = env.optString("type")
+        val payload = env.optJSONObject("payload") ?: JSONObject()
+
+        when (type) {
+            "pong" -> {
+                val sent = payload.optLong("clientTs", 0L)
+                if (sent > 0L) {
+                    _rttMs.value = (System.currentTimeMillis() - sent).coerceAtLeast(1L)
+                }
+            }
+            "state.snapshot" -> {
+                _snapshot.value = ProtocolParsers.parseSnapshot(payload)
+            }
+            "profiles.updated" -> {
+                val cur = _snapshot.value
+                _snapshot.value = cur.copy(
+                    profiles = ProtocolParsers.parseProfiles(payload.optJSONArray("profiles")),
+                    activeProfileId = payload.optString("activeProfileId", cur.activeProfileId),
+                    autoSwitchProfiles = payload.optBoolean("autoSwitchProfiles", cur.autoSwitchProfiles),
+                )
+            }
+            "volume.updated" -> {
+                _snapshot.value = _snapshot.value.copy(
+                    volume = ProtocolParsers.parseVolume(payload.optJSONObject("volume")),
+                )
+            }
+            "media.updated" -> {
+                _snapshot.value = _snapshot.value.copy(
+                    media = ProtocolParsers.parseMedia(payload.optJSONObject("media")),
+                )
+            }
+            "hud.stats" -> {
+                val hud = ProtocolParsers.parseHud(payload.optJSONObject("hud"))
+                _snapshot.value = _snapshot.value.copy(hud = hud)
+            }
+            "voice.status" -> {
+                when (payload.optString("state")) {
+                    "recognizing" -> _voiceUiState.value = VoiceUiState.RECOGNIZING
+                    "cancelled" -> _voiceUiState.value = VoiceUiState.IDLE
+                    "error" -> {
+                        _voiceUiState.value = VoiceUiState.ERROR
+                        _voiceError.value = payload.optString("message", "语音识别失败")
+                    }
+                }
+            }
+            "voice.result" -> {
+                _voiceUiState.value = VoiceUiState.IDLE
+                _voiceError.value = null
+                _voiceResults.tryEmit(
+                    VoiceResultBanner(
+                        sessionId = payload.optInt("sessionId"),
+                        rawText = payload.optString("rawText"),
+                        finalText = payload.optString("finalText"),
+                        injected = payload.optBoolean("injected", false),
+                        draftMode = payload.optBoolean("draftMode", false),
+                        elapsedMs = payload.optLong("elapsedMs", 0L),
+                    ),
+                )
+            }
+            "input.blocked_uipi" -> {
+                _uipiWarnings.tryEmit(
+                    payload.optString("message", "前台窗口为管理员权限，普通权限无法注入"),
+                )
+            }
+            "notify.push" -> {
+                _notifications.tryEmit(
+                    NotifyBanner(
+                        id = payload.optString("id"),
+                        title = payload.optString("title", "电脑通知"),
+                        body = payload.optString("body"),
+                        level = payload.optString("level", "info"),
+                        vibrate = payload.optBoolean("vibrate", true),
+                        wakeScreen = payload.optBoolean("wakeScreen", true),
+                        timestamp = payload.optLong("timestamp", System.currentTimeMillis()),
+                    ),
+                )
+            }
+            "error" -> {
+                _errors.tryEmit(payload.optString("message", "未知错误"))
+            }
+        }
+    }
+
+    fun sendJson(type: String, payload: JSONObject = JSONObject()) {
+        val env = JSONObject().apply {
+            put("v", 1)
+            put("type", type)
+            put("seq", seqCounter.getAndIncrement())
+            put("ts", System.currentTimeMillis())
+            put("payload", payload)
+        }
+        ws?.send(env.toString())
+    }
+
+    /** Send raw 16kHz 16-bit LE Mono PCM chunk using zero-overhead binary frame `[0x01][sid LE 4B][PCM]`. */
+    fun sendPcmFrame(sessionId: Int, pcm: ByteArray, length: Int) {
+        val socket = ws ?: return
+        val buf = ByteArray(5 + length)
+        buf[0] = 0x01
+        ByteBuffer.wrap(buf, 1, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(sessionId)
+        System.arraycopy(pcm, 0, buf, 5, length)
+        socket.send(ByteString.of(*buf))
+    }
+
+    // ---- High-level semantic command helpers ----
+    fun cursorStep(direction: String, count: Int = 1, word: Boolean = false, select: Boolean = false) {
+        sendJson(
+            "cursor.step",
+            JSONObject().apply {
+                put("direction", direction)
+                put("count", count)
+                put("word", word)
+                put("select", select)
+            },
+        )
+    }
+
+    fun cursorKey(key: String) = sendJson("cursor.key", JSONObject().put("key", key))
+
+    fun mouseMove(dx: Int, dy: Int) = sendJson("mouse.move", JSONObject().put("dx", dx).put("dy", dy))
+
+    fun mouseClick(button: String = "left", action: String = "click") =
+        sendJson("mouse.click", JSONObject().put("button", button).put("action", action))
+
+    fun mouseScroll(dy: Int) = sendJson("mouse.scroll", JSONObject().put("dy", dy))
+
+    fun injectText(text: String, autoEnter: Boolean, source: String = "ime") {
+        sendJson(
+            "text.inject",
+            JSONObject().apply {
+                put("text", text)
+                put("autoEnter", autoEnter)
+                put("source", source)
+            },
+        )
+    }
+
+    fun runMacro(profileId: String, buttonId: String) {
+        sendJson(
+            "macro.run",
+            JSONObject().put("profileId", profileId).put("buttonId", buttonId),
+        )
+    }
+
+    fun selectProfile(profileId: String, lockAutoSwitch: Boolean = true) {
+        sendJson(
+            "profile.select",
+            JSONObject().put("profileId", profileId).put("lockAutoSwitch", lockAutoSwitch),
+        )
+    }
+
+    fun setMasterVolume(volume: Float) {
+        sendJson("volume.set_master", JSONObject().put("volume", volume.coerceIn(0f, 1f).toDouble()))
+    }
+
+    fun toggleMasterMute() = sendJson("volume.toggle_mute")
+
+    fun setAppVolume(pid: Int, volume: Float? = null, muted: Boolean? = null) {
+        sendJson(
+            "volume.set_app",
+            JSONObject().apply {
+                put("pid", pid)
+                if (volume != null) put("volume", volume.coerceIn(0f, 1f).toDouble())
+                if (muted != null) put("muted", muted)
+            },
+        )
+    }
+
+    fun selectMedia(sourceId: String) = sendJson("media.select", JSONObject().put("sourceId", sourceId))
+
+    fun mediaControl(action: String, value: Double? = null, sourceId: String? = null) {
+        sendJson(
+            "media.control",
+            JSONObject().apply {
+                if (sourceId != null) put("sourceId", sourceId)
+                put("action", action)
+                if (value != null) put("value", value)
+            },
+        )
+    }
+
+    fun voiceStart(sessionId: Int, autoEnter: Boolean, draftMode: Boolean, locked: Boolean) {
+        _voiceError.value = null
+        _voiceUiState.value = if (locked) VoiceUiState.LISTENING_LOCKED else VoiceUiState.LISTENING_PTT
+        sendJson(
+            "voice.start",
+            JSONObject().apply {
+                put("sessionId", sessionId)
+                put("autoEnter", autoEnter)
+                put("draftMode", draftMode)
+            },
+        )
+    }
+
+    fun voiceStop(sessionId: Int) {
+        _voiceUiState.value = VoiceUiState.RECOGNIZING
+        sendJson("voice.stop", JSONObject().put("sessionId", sessionId))
+    }
+
+    fun voiceCancel(sessionId: Int) {
+        _voiceUiState.value = VoiceUiState.IDLE
+        sendJson("voice.cancel", JSONObject().put("sessionId", sessionId))
+    }
+
+    fun clearVoiceError() {
+        _voiceError.value = null
+        if (_voiceUiState.value == VoiceUiState.ERROR) {
+            _voiceUiState.value = VoiceUiState.IDLE
+        }
+    }
+}

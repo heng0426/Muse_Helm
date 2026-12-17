@@ -1,0 +1,58 @@
+package com.musehelm.app.data
+
+import android.content.Context
+import com.musehelm.app.model.ThemeMode
+
+class PrefsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("muse_helm_prefs", Context.MODE_PRIVATE)
+
+    var host: String
+        get() = prefs.getString("host", "") ?: ""
+        set(v) = prefs.edit().putString("host", v.trim()).apply()
+
+    var port: Int
+        get() = prefs.getInt("port", 28910)
+        set(v) = prefs.edit().putInt("port", v).apply()
+
+    var token: String
+        get() = prefs.getString("token", "") ?: ""
+        set(v) = prefs.edit().putString("token", v).apply()
+
+    var serverName: String
+        get() = prefs.getString("server_name", "") ?: ""
+        set(v) = prefs.edit().putString("server_name", v).apply()
+
+    var themeMode: ThemeMode
+        get() = when (prefs.getString("theme_mode", "LIGHT")) {
+            "DARK" -> ThemeMode.DARK
+            "SYSTEM" -> ThemeMode.SYSTEM
+            else -> ThemeMode.LIGHT
+        }
+        set(v) = prefs.edit().putString("theme_mode", v.name).apply()
+
+    var autoEnter: Boolean
+        get() = prefs.getBoolean("auto_enter", true)
+        set(v) = prefs.edit().putBoolean("auto_enter", v).apply()
+
+    var draftMode: Boolean
+        get() = prefs.getBoolean("draft_mode", false)
+        set(v) = prefs.edit().putBoolean("draft_mode", v).apply()
+
+    var standbyMinutes: Int
+        get() = prefs.getInt("standby_minutes", 5)
+        set(v) = prefs.edit().putInt("standby_minutes", v).apply()
+
+    var trackpadStepPx: Float
+        get() = prefs.getFloat("trackpad_step_px", 36f)
+        set(v) = prefs.edit().putFloat("trackpad_step_px", v.coerceIn(18f, 72f)).apply()
+
+    var keepScreenOn: Boolean
+        get() = prefs.getBoolean("keep_screen_on", true)
+        set(v) = prefs.edit().putBoolean("keep_screen_on", v).apply()
+
+    fun hasCredentials(): Boolean = host.isNotBlank() && token.isNotBlank()
+
+    fun clearToken() {
+        prefs.edit().remove("token").apply()
+    }
+}
