@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { setGlassTempo } from '@/components/liquid-glass/engine';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
@@ -32,12 +32,16 @@ function applyTheme(mode: 'system' | 'light' | 'dark') {
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('connect');
   const [data, setData] = useState<DashboardPayload | null>(null);
+  const lastThemeRef = useRef<string | null>(null);
 
   const fetchState = useCallback(async () => {
     try {
       const payload = await invoke<DashboardPayload>('get_dashboard_state');
       setData(payload);
-      applyTheme(payload.config.theme);
+      if (lastThemeRef.current !== payload.config.theme) {
+        lastThemeRef.current = payload.config.theme;
+        applyTheme(payload.config.theme);
+      }
     } catch (e) {
       console.error('Failed to load state:', e);
     }
@@ -189,8 +193,11 @@ export function App() {
                 configDir={data.configDir}
                 appVersion={data.appVersion}
                 selfElevated={data.selfElevated}
+                onPreviewTheme={applyTheme}
                 onSaveSettings={async (payload) => {
                   await invoke('save_general_settings', payload);
+                  lastThemeRef.current = payload.theme;
+                  applyTheme(payload.theme);
                   await fetchState();
                 }}
                 onRelaunchAdmin={async () => {

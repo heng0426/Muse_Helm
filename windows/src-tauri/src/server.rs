@@ -9,7 +9,8 @@ use crate::media;
 use crate::state::{ActiveVoiceSession, AppState, BrowserTabMedia, NotifyPayload};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{get, post};
 use axum::Router;
@@ -33,6 +34,7 @@ pub fn start_http_ws_server(state: Arc<AppState>) {
         let app = Router::new()
             .route("/", get(serve_web_lite))
             .route("/api/info", get(api_info))
+            .route("/api/auth/verify", get(api_auth_verify))
             .route("/api/pair/exchange", post(api_pair_exchange))
             .route("/api/notify", post(api_notify))
             .route("/ws/console", get(ws_console_upgrade))
@@ -84,6 +86,8 @@ struct PairExchangeReq {
     code: String,
     device_name: String,
     platform: DevicePlatform,
+    #[serde(default)]
+    client_key: String,
 }
 
 #[derive(Serialize)]
@@ -93,6 +97,111 @@ struct PairExchangeResp {
     device_token: String,
     server_name: String,
     protocol_version: u32,
+}
+
+fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(COOKIE)?.to_str().ok()?;
+    for part in raw.split(';') {
+        let trimmed = part.trim();
+        if let Some(val) = trimmed.strip_prefix("muse_helm_token=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn upsert_paired_device(
+    devices: &mut Vec<PairedDevice>,
+    client_key: &str,
+    device_name: &str,
+    platform: DevicePlatform,
+    now: &str,
+) -> (String, String) {
+    let clean_name = if device_name.trim().is_empty() {
+        "未命名设备".to_string()
+    } else {
+        device_name.trim().to_string()
+    };
+    let clean_key = client_key.trim().to_string();
+    let new_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+
+    // Match existing device by stable client_key first, or fallback to (platform, name)
+    let matched_idx = if !clean_key.is_empty() {
+        devices
+            .iter()
+            .position(|d| d.client_key == clean_key)
+            .or_else(|| {
+                devices
+                    .iter()
+                    .position(|d| d.platform == platform && d.name == clean_name)
+            })
+    } else {
+        devices
+            .iter()
+            .position(|d| d.platform == platform && d.name == clean_name)
+    };
+
+    let kept_id = if let Some(idx) = matched_idx {
+        let entry = &mut devices[idx];
+        if !clean_key.is_empty() {
+            entry.client_key = clean_key.clone();
+        }
+        entry.name = clean_name.clone();
+        entry.token = new_token.clone();
+        entry.last_seen_at = now.to_string();
+        entry.id.clone()
+    } else {
+        let id = Uuid::new_v4().to_string();
+        devices.push(PairedDevice {
+            id: id.clone(),
+            client_key: clean_key.clone(),
+            name: clean_name.clone(),
+            platform: platform.clone(),
+            token: new_token.clone(),
+            paired_at: now.to_string(),
+            last_seen_at: now.to_string(),
+        });
+        id
+    };
+
+    // Deduplicate any historical duplicates matching the same client_key or (platform, name)
+    devices.retain(|d| {
+        d.id == kept_id
+            || !((!clean_key.is_empty() && d.client_key == clean_key)
+                || (d.platform == platform && d.name == clean_name))
+    });
+
+    (kept_id, new_token)
+}
+
+async fn api_auth_verify(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let candidate = q
+        .token
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| extract_cookie_token(&headers));
+
+    let Some(token) = candidate else {
+        return Json(serde_json::json!({ "valid": false }));
+    };
+
+    let cfg = state.config.read().unwrap();
+    if let Some(dev) = cfg.paired_devices.iter().find(|d| d.token == token) {
+        Json(serde_json::json!({
+            "valid": true,
+            "token": token,
+            "deviceId": dev.id,
+            "serverName": cfg.server_name,
+        }))
+    } else {
+        Json(serde_json::json!({ "valid": false }))
+    }
 }
 
 async fn api_pair_exchange(
@@ -108,32 +217,33 @@ async fn api_pair_exchange(
     }
 
     let now = Utc::now().to_rfc3339();
-    let device_id = Uuid::new_v4().to_string();
-    let device_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-
-    let server_name = {
+    let (device_id, device_token, server_name) = {
         let mut cfg = state.config.write().unwrap();
-        cfg.paired_devices.push(PairedDevice {
-            id: device_id.clone(),
-            name: if req.device_name.trim().is_empty() {
-                "未命名设备".to_string()
-            } else {
-                req.device_name.trim().to_string()
-            },
-            platform: req.platform,
-            token: device_token.clone(),
-            paired_at: now.clone(),
-            last_seen_at: now,
-        });
+        let (id, token) = upsert_paired_device(
+            &mut cfg.paired_devices,
+            &req.client_key,
+            &req.device_name,
+            req.platform,
+            &now,
+        );
         let _ = save_config(&cfg);
-        cfg.server_name.clone()
+        (id, token, cfg.server_name.clone())
     };
 
     // Rotate code after pairing to prevent replay
     state.rotate_pairing();
 
+    let mut resp_headers = HeaderMap::new();
+    let cookie = format!(
+        "muse_helm_token={device_token}; Path=/; Max-Age=31536000; SameSite=Lax"
+    );
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
+        resp_headers.insert(SET_COOKIE, hv);
+    }
+
     (
         StatusCode::OK,
+        resp_headers,
         Json(PairExchangeResp {
             device_id,
             device_token,
@@ -207,11 +317,16 @@ struct WsTokenQuery {
 }
 
 async fn ws_console_upgrade(
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
     Query(q): Query<WsTokenQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let token = q.token.unwrap_or_default();
+    let token = q
+        .token
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| extract_cookie_token(&headers))
+        .unwrap_or_default();
     let matched_device = {
         let mut cfg = state.config.write().unwrap();
         let found = cfg
@@ -710,4 +825,57 @@ async fn handle_extension_ws(socket: WebSocket, state: Arc<AppState>) {
     send_task.abort();
     state.extension_tx.write().unwrap().remove(&browser_key);
     state.browser_tabs.write().unwrap().remove(&browser_key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dedups_same_client_key_and_legacy_name_on_repair() {
+        let mut list = vec![
+            PairedDevice {
+                id: "old-1".to_string(),
+                client_key: String::new(),
+                name: "Web 浏览器 (Linux)".to_string(),
+                platform: DevicePlatform::Web,
+                token: "tok-1".to_string(),
+                paired_at: "t0".to_string(),
+                last_seen_at: "t0".to_string(),
+            },
+            PairedDevice {
+                id: "old-2".to_string(),
+                client_key: String::new(),
+                name: "Web 浏览器 (Linux)".to_string(),
+                platform: DevicePlatform::Web,
+                token: "tok-2".to_string(),
+                paired_at: "t1".to_string(),
+                last_seen_at: "t1".to_string(),
+            },
+        ];
+
+        let (id1, tok1) = upsert_paired_device(
+            &mut list,
+            "client-abc",
+            "Web 浏览器 (Linux)",
+            DevicePlatform::Web,
+            "t2",
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, id1);
+        assert_eq!(list[0].token, tok1);
+        assert_eq!(list[0].client_key, "client-abc");
+
+        let (id2, tok2) = upsert_paired_device(
+            &mut list,
+            "client-abc",
+            "Xiaomi 11 Browser",
+            DevicePlatform::Web,
+            "t3",
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(id2, id1);
+        assert_ne!(tok2, tok1);
+        assert_eq!(list[0].name, "Xiaomi 11 Browser");
+    }
 }

@@ -2,9 +2,19 @@ package com.musehelm.app.data
 
 import android.content.Context
 import com.musehelm.app.model.ThemeMode
+import java.util.UUID
 
 class PrefsStore(context: Context) {
     private val prefs = context.getSharedPreferences("muse_helm_prefs", Context.MODE_PRIVATE)
+
+    val clientKey: String
+        get() {
+            val existing = prefs.getString("client_key", null)
+            if (!existing.isNullOrBlank()) return existing
+            val created = "and-${UUID.randomUUID()}"
+            prefs.edit().putString("client_key", created).apply()
+            return created
+        }
 
     var host: String
         get() = prefs.getString("host", "") ?: ""

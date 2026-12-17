@@ -21,6 +21,8 @@ pub enum DevicePlatform {
 #[serde(rename_all = "camelCase")]
 pub struct PairedDevice {
     pub id: String,
+    #[serde(default)]
+    pub client_key: String,
     pub name: String,
     pub platform: DevicePlatform,
     pub token: String,

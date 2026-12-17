@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { Copy, FolderOpen, Monitor, Moon, Save, Shield, Sun } from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
@@ -13,6 +13,7 @@ interface SettingsViewProps {
   configDir: string;
   appVersion: string;
   selfElevated: boolean;
+  onPreviewTheme: (mode: 'system' | 'light' | 'dark') => void;
   onSaveSettings: (payload: {
     serverName: string;
     port: number;
@@ -30,6 +31,7 @@ export function SettingsView({
   configDir,
   appVersion,
   selfElevated,
+  onPreviewTheme,
   onSaveSettings,
   onRelaunchAdmin,
 }: SettingsViewProps) {
@@ -42,7 +44,20 @@ export function SettingsView({
   const [adbPath, setAdbPath] = useState(config.adbPath);
   const [saving, setSaving] = useState(false);
 
+  const serverSnapshot = JSON.stringify({
+    serverName: config.serverName,
+    port: config.port,
+    theme: config.theme,
+    autostart: config.autostart,
+    minimizeToTray: config.minimizeToTray,
+    allowLanWebhook: config.allowLanWebhook,
+    adbPath: config.adbPath,
+  });
+  const lastSyncedRef = useRef(serverSnapshot);
+
   useEffect(() => {
+    if (serverSnapshot === lastSyncedRef.current) return;
+    lastSyncedRef.current = serverSnapshot;
     setServerName(config.serverName);
     setPort(String(config.port));
     setTheme(config.theme);
@@ -50,7 +65,7 @@ export function SettingsView({
     setMinimizeToTray(config.minimizeToTray);
     setAllowLanWebhook(config.allowLanWebhook);
     setAdbPath(config.adbPath);
-  }, [config]);
+  }, [serverSnapshot, config]);
 
   const webhookCmd = `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${config.port}/api/notify" -ContentType "application/json" -Body '{"title":"Agent 已完成","body":"可以回来验收了","level":"success","vibrate":true,"wakeScreen":true}'`;
 
@@ -103,7 +118,10 @@ export function SettingsView({
             aria-label="主题模式"
             size="sm"
             value={theme}
-            onValueChange={setTheme}
+            onValueChange={(next) => {
+              setTheme(next);
+              onPreviewTheme(next);
+            }}
             highlightClassName="bg-white dark:bg-[#232B3B]"
             options={[
               { value: 'system', label: '跟随系统', icon: <Monitor /> },

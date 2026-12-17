@@ -65,6 +65,7 @@ class MuseHelmClient(private val scope: CoroutineScope) {
         host: String,
         port: Int,
         code: String,
+        clientKey: String = "",
         deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
     ): Result<Triple<String, String, String>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -72,6 +73,7 @@ class MuseHelmClient(private val scope: CoroutineScope) {
                 put("code", code.trim().uppercase())
                 put("deviceName", deviceName.ifBlank { "Xiaomi 11" })
                 put("platform", "android")
+                if (clientKey.isNotBlank()) put("clientKey", clientKey)
             }
             val req = Request.Builder()
                 .url("http://$host:$port/api/pair/exchange")

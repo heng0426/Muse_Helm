@@ -169,10 +169,54 @@
 
   <script>
     const TOKEN_KEY = 'muse_helm_web_token';
+    const CLIENT_KEY = 'muse_helm_web_client_key';
     let ws = null;
     let snapshot = null;
     let mouseMode = false;
     let pingTimer = null;
+    let consecutiveFailures = 0;
+
+    function getCookie(name) {
+      const prefix = name + '=';
+      for (const part of document.cookie.split(';')) {
+        const t = part.trim();
+        if (t.startsWith(prefix)) return decodeURIComponent(t.slice(prefix.length));
+      }
+      return '';
+    }
+
+    function setCookie(name, value) {
+      document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    }
+
+    function clearStoredToken() {
+      try { localStorage.removeItem(TOKEN_KEY); } catch {}
+      document.cookie = 'muse_helm_token=; Path=/; Max-Age=0; SameSite=Lax';
+    }
+
+    function getStoredToken() {
+      let t = '';
+      try { t = localStorage.getItem(TOKEN_KEY) || ''; } catch {}
+      if (!t) t = getCookie('muse_helm_token');
+      return t;
+    }
+
+    function saveStoredToken(tok) {
+      try { localStorage.setItem(TOKEN_KEY, tok); } catch {}
+      setCookie('muse_helm_token', tok);
+    }
+
+    function getOrCreateClientKey() {
+      let key = '';
+      try { key = localStorage.getItem(CLIENT_KEY) || ''; } catch {}
+      if (!key) key = getCookie(CLIENT_KEY);
+      if (!key) {
+        key = 'web-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      }
+      try { localStorage.setItem(CLIENT_KEY, key); } catch {}
+      setCookie(CLIENT_KEY, key);
+      return key;
+    }
 
     function toast(msg) {
       const el = document.getElementById('toast');
@@ -194,24 +238,41 @@
       return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
     }
 
+    async function verifySavedToken(token) {
+      try {
+        const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+        const res = await fetch(`/api/auth/verify${qs}`, { credentials: 'same-origin' });
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.valid && data.token) {
+          saveStoredToken(data.token);
+          return data.token;
+        }
+      } catch {}
+      return null;
+    }
+
     async function exchangeCode(code) {
       try {
         const res = await fetch('/api/pair/exchange', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             code: code.trim().toUpperCase(),
             deviceName: 'Web 浏览器 (' + (navigator.platform || 'Mobile') + ')',
-            platform: 'web'
+            platform: 'web',
+            clientKey: getOrCreateClientKey()
           })
         });
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
-        localStorage.setItem(TOKEN_KEY, data.deviceToken);
+        saveStoredToken(data.deviceToken);
         document.getElementById('pair-card').style.display = 'none';
         history.replaceState({}, '', '/');
         connect(data.deviceToken);
       } catch (e) {
+        document.getElementById('pair-card').style.display = 'block';
         toast('配对失败：' + e.message);
       }
     }
@@ -221,11 +282,16 @@
         document.getElementById('pair-card').style.display = 'block';
         return;
       }
+      if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
+        try { ws.close(); } catch {}
+      }
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${location.host}/ws/console?token=${encodeURIComponent(token)}`);
       ws.onopen = () => {
+        consecutiveFailures = 0;
         document.getElementById('dot').classList.add('ok');
         document.getElementById('status-text').textContent = '已连接';
+        document.getElementById('pair-card').style.display = 'none';
         send('hello', { deviceName: 'Web 控制台', platform: 'web', capabilities: ['web_lite'] });
         clearInterval(pingTimer);
         pingTimer = setInterval(() => send('ping', { clientTs: Date.now() }), 3000);
@@ -256,16 +322,21 @@
           toast(`通知：${msg.payload.title} - ${msg.payload.body}`);
         }
       };
-      ws.onclose = (ev) => {
+      ws.onclose = async (ev) => {
         document.getElementById('dot').classList.remove('ok');
         document.getElementById('status-text').textContent = '重连中...';
         clearInterval(pingTimer);
-        if (ev.code === 4401) {
-          localStorage.removeItem(TOKEN_KEY);
-          document.getElementById('pair-card').style.display = 'block';
-          return;
+        consecutiveFailures += 1;
+        if (ev.code === 4401 || consecutiveFailures >= 2) {
+          const stillValid = await verifySavedToken(getStoredToken());
+          if (!stillValid) {
+            clearStoredToken();
+            document.getElementById('status-text').textContent = '需要配对';
+            document.getElementById('pair-card').style.display = 'block';
+            return;
+          }
         }
-        setTimeout(() => connect(localStorage.getItem(TOKEN_KEY)), 1500);
+        setTimeout(() => connect(getStoredToken()), 1500);
       };
     }
 
@@ -345,7 +416,8 @@
     // Bind events
     document.getElementById('btn-pair').onclick = () => exchangeCode(document.getElementById('pair-code').value);
     document.getElementById('btn-rebind').onclick = () => {
-      localStorage.removeItem(TOKEN_KEY);
+      clearStoredToken();
+      if (ws) { try { ws.close(); } catch {} }
       document.getElementById('pair-card').style.display = 'block';
     };
     document.getElementById('btn-send-text').onclick = () => {
@@ -407,18 +479,24 @@
     document.getElementById('m-fwd').onclick = () => send('media.control', { action: 'seek_by', value: 10 });
     document.getElementById('m-seek').onchange = (e) => send('media.control', { action: 'seek_to', value: Number(e.target.value) });
 
-    // Auto-pair if ?code= present
-    const params = new URLSearchParams(location.search);
-    const urlCode = params.get('code');
-    const saved = localStorage.getItem(TOKEN_KEY);
-    if (urlCode) {
-      document.getElementById('pair-code').value = urlCode;
-      exchangeCode(urlCode);
-    } else if (saved) {
-      connect(saved);
-    } else {
-      document.getElementById('pair-card').style.display = 'block';
-    }
+    // Bootstrap: verify existing token (localStorage or 1-year Cookie) FIRST before trying ?code=
+    (async function bootstrap() {
+      const params = new URLSearchParams(location.search);
+      const urlCode = params.get('code');
+      const validToken = await verifySavedToken(getStoredToken());
+      if (validToken) {
+        if (urlCode) history.replaceState({}, '', '/');
+        connect(validToken);
+        return;
+      }
+      clearStoredToken();
+      if (urlCode) {
+        document.getElementById('pair-code').value = urlCode;
+        await exchangeCode(urlCode);
+      } else {
+        document.getElementById('pair-card').style.display = 'block';
+      }
+    })();
   </script>
 </body>
 </html>

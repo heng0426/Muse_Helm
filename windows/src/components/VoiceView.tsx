@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
@@ -57,9 +57,14 @@ export function VoiceView({
   const [newTo, setNewTo] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const asrSnapshot = JSON.stringify(asr);
+  const lastSyncedAsrRef = useRef(asrSnapshot);
+
   useEffect(() => {
+    if (asrSnapshot === lastSyncedAsrRef.current) return;
+    lastSyncedAsrRef.current = asrSnapshot;
     setForm(asr);
-  }, [asr]);
+  }, [asrSnapshot, asr]);
 
   const handleSave = async () => {
     setSaving(true);

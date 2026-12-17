@@ -159,7 +159,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _pairingBusy.value = true
             _pairError.value = null
-            val res = client.pairWithCode(host, port, code)
+            val res = client.pairWithCode(host, port, code, clientKey = prefs.clientKey)
             _pairingBusy.value = false
             res.onSuccess { (token, serverName, _) ->
                 prefs.host = host
@@ -186,7 +186,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             _pairError.value = null
             var lastErr: String? = null
             for (candidateIp in parsed.ips) {
-                val res = client.pairWithCode(candidateIp, parsed.port, parsed.code)
+                val res = client.pairWithCode(candidateIp, parsed.port, parsed.code, clientKey = prefs.clientKey)
                 if (res.isSuccess) {
                     val (token, serverName, _) = res.getOrThrow()
                     prefs.host = candidateIp
