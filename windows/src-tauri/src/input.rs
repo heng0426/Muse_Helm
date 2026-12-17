@@ -14,8 +14,8 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::SystemServices::SECURITY_MANDATORY_HIGH_RID;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
@@ -29,8 +29,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    SW_SHOWNORMAL,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -591,6 +592,143 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     BOOL(1)
 }
 
+fn force_foreground(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let fg = GetForegroundWindow();
+        let fg_tid = if fg.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+}
+
+struct MediaWindowSearch {
+    proc_hint: String,
+    title_hint: String,
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn enum_media_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut MediaWindowSearch);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let mut title_buf = [0u16; 256];
+    let title_len = GetWindowTextW(hwnd, &mut title_buf);
+    let title = if title_len > 0 {
+        String::from_utf16_lossy(&title_buf[..title_len as usize])
+    } else {
+        String::new()
+    };
+    if title.trim().is_empty() {
+        return BOOL(1);
+    }
+    let title_low = title.to_lowercase();
+
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let proc_low = process_name_by_pid(pid).unwrap_or_default().to_lowercase();
+
+    if !ctx.proc_hint.is_empty() && proc_low.contains(&ctx.proc_hint) {
+        ctx.found = Some(hwnd);
+        return BOOL(0);
+    }
+    if !ctx.title_hint.is_empty()
+        && (title_low.contains(&ctx.title_hint) || proc_low.contains(&ctx.title_hint))
+    {
+        ctx.found = Some(hwnd);
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+/// Fallback previous/next video controller for players whose Windows SMTC reports IsNextEnabled=false
+/// (such as Douyin Desktop `douyin.exe` and WebView2 short-drama players like `短剧播放器.exe`).
+/// Focuses the player window briefly, sends the native next/prev hotkey, and restores previous focus.
+pub fn send_media_skip_to_window(raw_app_id: &str, title_hint: &str, is_next: bool) -> bool {
+    let raw_low = raw_app_id.to_lowercase();
+    let proc_hint = if raw_low.contains("douyin") {
+        "douyin.exe".to_string()
+    } else if raw_low.contains("potplayer") {
+        "potplayer".to_string()
+    } else if raw_low.contains("vlc") {
+        "vlc.exe".to_string()
+    } else if raw_low.contains("bilibili") {
+        "bilibili".to_string()
+    } else if raw_low.contains("msedgewebview2") {
+        // WebView2 apps report msedgewebview2.exe as SMTC AppId; match by host window title / exe stem!
+        String::new()
+    } else {
+        raw_low
+            .rsplit('\\')
+            .next()
+            .unwrap_or(&raw_low)
+            .split('!')
+            .next()
+            .unwrap_or(&raw_low)
+            .to_string()
+    };
+
+    let clean_title = title_hint.trim().to_lowercase();
+    let title_match = if clean_title == "正在播放媒体" {
+        String::new()
+    } else {
+        clean_title
+    };
+
+    let mut ctx = MediaWindowSearch {
+        proc_hint,
+        title_hint: title_match,
+        found: None,
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_media_window_proc),
+            LPARAM(&mut ctx as *mut MediaWindowSearch as isize),
+        );
+    }
+
+    let Some(target) = ctx.found else {
+        return false;
+    };
+
+    let prev_fg = unsafe { GetForegroundWindow() };
+    let need_switch = prev_fg != target;
+    if need_switch {
+        force_foreground(target);
+        thread::sleep(Duration::from_millis(55));
+    }
+
+    // PotPlayer / VLC use PageDown / PageUp; Douyin Desktop & short-drama players use ArrowDown / ArrowUp
+    let vk = if raw_low.contains("potplayer") || raw_low.contains("vlc") {
+        if is_next { VK_NEXT } else { VK_PRIOR }
+    } else if is_next {
+        VK_DOWN
+    } else {
+        VK_UP
+    };
+    send_chord(&[vk]);
+
+    if need_switch && !prev_fg.0.is_null() && unsafe { IsWindow(prev_fg).as_bool() } {
+        thread::sleep(Duration::from_millis(75));
+        force_foreground(prev_fg);
+    }
+    true
+}
+
 fn focus_window_by_process_name(target_lower: &str) -> bool {
     let mut ctx = EnumSearch {
         target_lower: target_lower.to_string(),
@@ -602,12 +740,7 @@ fn focus_window_by_process_name(target_lower: &str) -> bool {
             LPARAM(&mut ctx as *mut EnumSearch as isize),
         );
         if let Some(hwnd) = ctx.found {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            } else {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-            }
-            let _ = SetForegroundWindow(hwnd);
+            force_foreground(hwnd);
             return true;
         }
     }

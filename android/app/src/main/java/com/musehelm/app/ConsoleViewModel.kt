@@ -261,12 +261,14 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         prefs.autoEnter = enabled
         _autoEnter.value = enabled
         haptics.buttonClick()
+        showBanner(if (enabled) "自动回车已开：语音上屏后自动按回车" else "自动回车已关：语音仅输入文字", 1800L)
     }
 
     fun setDraftMode(enabled: Boolean) {
         prefs.draftMode = enabled
         _draftMode.value = enabled
         haptics.buttonClick()
+        showBanner(if (enabled) "草稿模式已开：语音先在手机修改确认再上屏" else "草稿模式已关：松手直接打入电脑光标", 2200L)
     }
 
     fun setThemeMode(mode: ThemeMode) {

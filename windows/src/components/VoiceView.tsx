@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
+import { open } from '@tauri-apps/plugin-dialog';
 import {
   CheckCircle2,
   Cloud,
   Download,
+  FolderOpen,
   HardDrive,
   Plus,
   Save,
@@ -100,6 +102,18 @@ export function VoiceView({
     }
   };
 
+  const handlePickModelDir = async () => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: form.modelDir || undefined,
+      title: '选择 SenseVoice 模型存储目录',
+    });
+    if (typeof selected === 'string' && selected.trim()) {
+      setForm({ ...form, modelDir: selected });
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4 backdrop-blur-md">
@@ -164,11 +178,23 @@ export function VoiceView({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">模型存储目录（严格落 D 盘）</div>
-              <GlassInput
-                size="sm"
-                value={form.modelDir}
-                onValueChange={(v) => setForm({ ...form, modelDir: v })}
-              />
+              <div className="flex items-center gap-2">
+                <GlassInput
+                  size="sm"
+                  clearable={false}
+                  value={form.modelDir}
+                  onValueChange={(v) => setForm({ ...form, modelDir: v })}
+                  className="w-full min-w-0 flex-1"
+                />
+                <GlassButton
+                  size="sm"
+                  onClick={() => void handlePickModelDir()}
+                  icon={<FolderOpen />}
+                  iconPosition="start"
+                >
+                  选择目录
+                </GlassButton>
+              </div>
             </div>
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">识别语言</div>

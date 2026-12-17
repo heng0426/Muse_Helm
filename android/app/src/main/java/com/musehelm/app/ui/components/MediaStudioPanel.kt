@@ -2,14 +2,18 @@ package com.musehelm.app.ui.components
 
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -159,11 +163,13 @@ fun MediaStudioPanel(
 
             Spacer(Modifier.height(12.dp))
 
+            // Key strictly on source ID so 1s timeline ticks never re-trigger card crossfade flicker!
             AnimatedContent(
-                targetState = active,
+                targetState = active?.id,
                 transitionSpec = { (fadeIn(tween(180)) + scaleIn(initialScale = 0.97f)) togetherWith fadeOut(tween(110)) },
                 label = "nowPlayingCard",
-            ) { cur ->
+            ) { activeId ->
+                val cur = if (activeId != null) media.sources.find { it.id == activeId } ?: active else null
                 if (cur == null) {
                     Box(
                         modifier = Modifier
@@ -377,51 +383,99 @@ fun MediaStudioPanel(
             }
 
             if (showPerAppMixer && volume.sessions.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "应用独立音量",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = p.inkMuted,
+                var mixerExpanded by rememberSaveable { mutableStateOf(false) }
+                val chevronRot by animateFloatAsState(
+                    targetValue = if (mixerExpanded) 180f else 0f,
+                    animationSpec = ExpressiveMotion.snappy(),
+                    label = "mixerChevron",
                 )
-                Spacer(Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    volume.sessions.take(6).forEach { sess ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            MiniTactileKey(
-                                label = "",
-                                icon = if (sess.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.Audiotrack,
-                                active = sess.muted,
-                                accent = p.accentDanger,
-                                minHeight = 38.dp,
-                                modifier = Modifier.width(40.dp).height(38.dp),
-                                onClick = { onSetAppVolume(sess.pid, null, !sess.muted) },
-                            )
-                            ChunkyCapsuleFader(
-                                value = if (sess.muted) 0f else sess.volume,
-                                onValueChange = { onSetAppVolume(sess.pid, it, false) },
-                                restHeight = 36.dp,
-                                activeHeight = 42.dp,
-                                accentStart = p.accentSecondary,
-                                accentEnd = p.accentMint,
-                                leadingContent = {
-                                    Text(
-                                        text = sess.displayName,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (sess.volume > 0.35f && !sess.muted) Color.White else p.inkPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 140.dp),
-                                    )
-                                },
-                                trailingText = "${(sess.volume * 100).toInt()}%",
-                                modifier = Modifier.weight(1f),
-                            )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(p.deckRecessed)
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            mixerExpanded = !mixerExpanded
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = p.accentPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "应用独立音量 (${volume.sessions.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = p.inkPrimary,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (mixerExpanded) "收起" else "展开",
+                        tint = p.inkSecondary,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer { rotationZ = chevronRot },
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = mixerExpanded,
+                    enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(160)),
+                    exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(110)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        volume.sessions.take(8).forEach { sess ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MiniTactileKey(
+                                    label = "",
+                                    icon = if (sess.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.Audiotrack,
+                                    active = sess.muted,
+                                    accent = p.accentDanger,
+                                    minHeight = 38.dp,
+                                    modifier = Modifier.width(40.dp).height(38.dp),
+                                    onClick = { onSetAppVolume(sess.pid, null, !sess.muted) },
+                                )
+                                ChunkyCapsuleFader(
+                                    value = if (sess.muted) 0f else sess.volume,
+                                    onValueChange = { onSetAppVolume(sess.pid, it, false) },
+                                    restHeight = 36.dp,
+                                    activeHeight = 42.dp,
+                                    accentStart = p.accentSecondary,
+                                    accentEnd = p.accentMint,
+                                    leadingContent = {
+                                        Text(
+                                            text = sess.displayName,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (sess.volume > 0.35f && !sess.muted) Color.White else p.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 140.dp),
+                                        )
+                                    },
+                                    trailingText = "${(sess.volume * 100).toInt()}%",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }

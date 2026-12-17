@@ -8,10 +8,19 @@ use windows::Media::Control::{
 
 const TICKS_PER_SEC: f64 = 10_000_000.0;
 
-fn map_smtc_app(raw_id: &str) -> (String, String, Option<&'static str>) {
+fn map_smtc_app(raw_id: &str, title: &str) -> (String, String, Option<&'static str>) {
     let low = raw_id.to_lowercase();
     if low.contains("douyin") {
         ("抖音桌面版".to_string(), "抖音".to_string(), Some("douyin"))
+    } else if low.contains("msedgewebview2") {
+        // Desktop apps embedded with Edge WebView2 (e.g. 短剧播放器) must NOT be mislabeled as Edge browser!
+        let clean_title = title.trim();
+        let label = if clean_title.is_empty() {
+            "桌面播放器".to_string()
+        } else {
+            clean_title.to_string()
+        };
+        (label.clone(), label, Some("webview2_video"))
     } else if low.contains("msedge") {
         ("Microsoft Edge".to_string(), "Edge".to_string(), None)
     } else if low.contains("chrome") {
@@ -47,6 +56,9 @@ fn map_smtc_app(raw_id: &str) -> (String, String, Option<&'static str>) {
 
 fn is_browser_app_id(raw_id: &str, browser_name: &str) -> bool {
     let low = raw_id.to_lowercase();
+    if low.contains("msedgewebview2") {
+        return false;
+    }
     match browser_name.to_lowercase().as_str() {
         "edge" => low.contains("msedge") || low.contains("edge"),
         "chrome" => low.contains("chrome"),
@@ -77,7 +89,6 @@ pub fn read_smtc_sources() -> Vec<MediaSource> {
             .map(|h| h.to_string())
             .unwrap_or_else(|_| format!("smtc-{idx}"));
 
-        let (app_name, badge, adapter) = map_smtc_app(&raw_id);
         let props = session
             .TryGetMediaPropertiesAsync()
             .ok()
@@ -93,6 +104,8 @@ pub fn read_smtc_sources() -> Vec<MediaSource> {
             .map(|h| h.to_string())
             .unwrap_or_default();
 
+        let (app_name, badge, adapter) = map_smtc_app(&raw_id, &title);
+
         let playback_info = session.GetPlaybackInfo().ok();
         let status = match playback_info.as_ref().and_then(|i| i.PlaybackStatus().ok()) {
             Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing) => "playing",
@@ -104,12 +117,9 @@ pub fn read_smtc_sources() -> Vec<MediaSource> {
             .as_ref()
             .and_then(|c| c.IsPlaybackPositionEnabled().ok())
             .unwrap_or(false);
-        let can_skip = controls
-            .as_ref()
-            .map(|c| {
-                c.IsNextEnabled().unwrap_or(false) || c.IsPreviousEnabled().unwrap_or(false)
-            })
-            .unwrap_or(true);
+        // Always allow prev/next on desktop SMTC sources because players like Douyin Desktop &
+        // WebView2 short-drama players report IsNextEnabled=false and are handled via smart window key fallback!
+        let can_skip = true;
 
         let (position_sec, duration_sec) = match session.GetTimelineProperties() {
             Ok(tl) => {
@@ -302,7 +312,12 @@ pub fn aggregate_media_state(state: &AppState, smtc: Vec<MediaSource>, vol: &Vol
     }
 }
 
-pub fn control_smtc_session(raw_app_id: &str, action: &str, value: Option<f64>) -> Result<(), String> {
+pub fn control_smtc_session(
+    raw_app_id: &str,
+    title_hint: &str,
+    action: &str,
+    value: Option<f64>,
+) -> Result<(), String> {
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .map_err(|e| format!("SMTC 不可用: {e}"))?
         .get()
@@ -323,6 +338,7 @@ pub fn control_smtc_session(raw_app_id: &str, action: &str, value: Option<f64>) 
         if id != raw_app_id {
             continue;
         }
+        let controls = session.GetPlaybackInfo().ok().and_then(|i| i.Controls().ok());
         match action {
             "play_pause" => {
                 let _ = session.TryTogglePlayPauseAsync().and_then(|o| o.get());
@@ -334,10 +350,30 @@ pub fn control_smtc_session(raw_app_id: &str, action: &str, value: Option<f64>) 
                 let _ = session.TryPauseAsync().and_then(|o| o.get());
             }
             "next" => {
-                let _ = session.TrySkipNextAsync().and_then(|o| o.get());
+                let smtc_ok = controls
+                    .as_ref()
+                    .and_then(|c| c.IsNextEnabled().ok())
+                    .unwrap_or(false)
+                    && session
+                        .TrySkipNextAsync()
+                        .and_then(|o| o.get())
+                        .unwrap_or(false);
+                if !smtc_ok {
+                    let _ = crate::input::send_media_skip_to_window(raw_app_id, title_hint, true);
+                }
             }
             "prev" => {
-                let _ = session.TrySkipPreviousAsync().and_then(|o| o.get());
+                let smtc_ok = controls
+                    .as_ref()
+                    .and_then(|c| c.IsPreviousEnabled().ok())
+                    .unwrap_or(false)
+                    && session
+                        .TrySkipPreviousAsync()
+                        .and_then(|o| o.get())
+                        .unwrap_or(false);
+                if !smtc_ok {
+                    let _ = crate::input::send_media_skip_to_window(raw_app_id, title_hint, false);
+                }
             }
             "seek_to" => {
                 if let Some(sec) = value {
@@ -408,7 +444,7 @@ pub fn dispatch_media_control(
                 .raw_app_id
                 .clone()
                 .ok_or_else(|| "缺少 SMTC 会话标识".to_string())?;
-            control_smtc_session(&raw_id, action, value)
+            control_smtc_session(&raw_id, &src.title, action, value)
         }
         "wasapi_only" => {
             if action == "play_pause" {

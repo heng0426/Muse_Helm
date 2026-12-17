@@ -33,9 +33,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -200,14 +200,13 @@ fun MagneticTrackpad(
 
                     awaitPointerEventScope {
                         while (true) {
-                            val firstEvent = awaitPointerEvent(PointerEventPass.Main)
-                            val firstDown = firstEvent.changes.firstOrNull { it.pressed } ?: continue
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
                             firstDown.consume()
                             latestInteraction()
 
                             val downTimeMs = SystemClock.uptimeMillis()
                             val startPos = firstDown.position
-                            var maxPointers = firstEvent.changes.count { it.pressed }
+                            var maxPointers = 1
                             var totalTravel = 0f
                             var draggingLeftButton = false
 
@@ -276,13 +275,13 @@ fun MagneticTrackpad(
                                 }
 
                                 maxPointers = maxOf(maxPointers, pressedChanges.size)
-                                pressedChanges.forEach { it.consume() }
                                 latestInteraction()
 
                                 if (pressedChanges.size >= 2) {
                                     // Two-finger smooth scroll (works in BOTH Mouse & Cursor modes!)
                                     val p0 = pressedChanges[0].position
                                     val p1 = pressedChanges[1].position
+                                    pressedChanges.forEach { it.consume() }
                                     val centerY = (p0.y + p1.y) * 0.5f
                                     if (!twoFingerActive) {
                                         twoFingerActive = true
@@ -314,7 +313,9 @@ fun MagneticTrackpad(
                                         remY = 0f
                                     }
                                     val primary = pressedChanges[0]
-                                    val delta = primary.positionChange()
+                                    // Read exact raw displacement BEFORE consuming the pointer change!
+                                    val delta = primary.position - primary.previousPosition
+                                    primary.consume()
                                     val dist = hypot(delta.x, delta.y)
                                     totalTravel += dist
                                     visual.pushFinger(primary.position)

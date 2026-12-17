@@ -444,15 +444,6 @@ export function MacrosView({
                           ? '待输入文本 / Prompt'
                           : '目标命令或动作 ID'}
                   </span>
-                  {editingBtn.actionType === 'launch_app' && (
-                    <button
-                      type="button"
-                      onClick={() => void pickExecutable()}
-                      className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" /> 浏览文件
-                    </button>
-                  )}
                   {editingBtn.actionType === 'hotkey' && (
                     <button
                       type="button"
@@ -463,27 +454,39 @@ export function MacrosView({
                     </button>
                   )}
                 </div>
-                <input
-                  value={editingBtn.target}
-                  onChange={(e) => setEditingBtn({ ...editingBtn, target: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (!recordingKey) return;
-                    e.preventDefault();
-                    const parts: string[] = [];
-                    if (e.ctrlKey) parts.push('Ctrl');
-                    if (e.altKey) parts.push('Alt');
-                    if (e.shiftKey) parts.push('Shift');
-                    if (e.metaKey) parts.push('Win');
-                    const k = e.key.length === 1 ? e.key.toUpperCase() : e.key;
-                    if (!['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) {
-                      parts.push(k);
-                      setEditingBtn({ ...editingBtn, target: parts.join('+') });
-                      setRecordingKey(false);
-                    }
-                  }}
-                  placeholder={recordingKey ? '按下目标组合键...' : '输入路径、快捷键或文本'}
-                  className="h-9 w-full rounded-xl border border-[var(--hairline)] bg-[var(--surface-card-solid)] px-3 font-mono text-[12px]"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    value={editingBtn.target}
+                    onChange={(e) => setEditingBtn({ ...editingBtn, target: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (!recordingKey) return;
+                      e.preventDefault();
+                      const parts: string[] = [];
+                      if (e.ctrlKey) parts.push('Ctrl');
+                      if (e.altKey) parts.push('Alt');
+                      if (e.shiftKey) parts.push('Shift');
+                      if (e.metaKey) parts.push('Win');
+                      const k = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+                      if (!['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) {
+                        parts.push(k);
+                        setEditingBtn({ ...editingBtn, target: parts.join('+') });
+                        setRecordingKey(false);
+                      }
+                    }}
+                    placeholder={recordingKey ? '按下目标组合键...' : '输入路径、快捷键或文本'}
+                    className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--hairline)] bg-[var(--surface-card-solid)] px-3 font-mono text-[12px]"
+                  />
+                  {editingBtn.actionType === 'launch_app' && (
+                    <GlassButton
+                      size="sm"
+                      onClick={() => void pickExecutable()}
+                      icon={<FolderOpen />}
+                      iconPosition="start"
+                    >
+                      选择文件
+                    </GlassButton>
+                  )}
+                </div>
               </div>
 
               {editingBtn.actionType === 'inject_text' && (

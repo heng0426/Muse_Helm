@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { Copy, FolderOpen, Monitor, Moon, Save, Shield, Sun } from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
@@ -68,6 +69,18 @@ export function SettingsView({
   }, [serverSnapshot, config]);
 
   const webhookCmd = `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${config.port}/api/notify" -ContentType "application/json" -Body '{"title":"Agent 已完成","body":"可以回来验收了","level":"success","vibrate":true,"wakeScreen":true}'`;
+
+  const handlePickAdbPath = async () => {
+    const selected = await open({
+      multiple: false,
+      defaultPath: adbPath || undefined,
+      title: '选择 adb.exe 可执行文件',
+      filters: [{ name: '可执行文件', extensions: ['exe'] }],
+    });
+    if (typeof selected === 'string' && selected.trim()) {
+      setAdbPath(selected);
+    }
+  };
 
   const handleSave = async () => {
     const parsedPort = Number(port);
@@ -144,7 +157,23 @@ export function SettingsView({
 
         <div>
           <div className="mb-1 text-[12px] text-[var(--text-muted)]">ADB 可执行路径（USB 极速隧道）</div>
-          <GlassInput size="sm" value={adbPath} onValueChange={setAdbPath} />
+          <div className="flex items-center gap-2">
+            <GlassInput
+              size="sm"
+              clearable={false}
+              value={adbPath}
+              onValueChange={setAdbPath}
+              className="w-full min-w-0 flex-1"
+            />
+            <GlassButton
+              size="sm"
+              onClick={() => void handlePickAdbPath()}
+              icon={<FolderOpen />}
+              iconPosition="start"
+            >
+              选择文件
+            </GlassButton>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4 pt-1">

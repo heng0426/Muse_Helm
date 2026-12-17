@@ -72,14 +72,17 @@ class MuseHelmClient(private val scope: CoroutineScope) {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val errors = _errors.asSharedFlow()
 
+    private val socketLock = Any()
+    @Volatile
     private var ws: WebSocket? = null
     private var currentHost: String = ""
     private var currentPort: Int = 28910
     private var currentToken: String = ""
+    @Volatile
     private var shouldReconnect = false
     private var reconnectJob: Job? = null
     private var pingJob: Job? = null
-    private var backoffMs = 350L
+    private var backoffMs = 400L
     private val seqCounter = AtomicInteger(1)
 
     suspend fun pairWithCode(
@@ -115,92 +118,129 @@ class MuseHelmClient(private val scope: CoroutineScope) {
     }
 
     fun connect(host: String, port: Int, token: String) {
-        if (host.isBlank() || token.isBlank()) return
-        currentHost = host.trim()
-        currentPort = port
-        currentToken = token.trim()
-        shouldReconnect = true
-        backoffMs = 350L
+        val h = host.trim()
+        val t = token.trim()
+        if (h.isBlank() || t.isBlank()) return
+        synchronized(socketLock) {
+            val sameTarget = currentHost == h && currentPort == port && currentToken == t
+            val curState = _connectionState.value
+            if (sameTarget && ws != null && (curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING)) {
+                return
+            }
+            currentHost = h
+            currentPort = port
+            currentToken = t
+            shouldReconnect = true
+            backoffMs = 400L
+        }
         openSocket()
     }
 
     fun disconnect() {
-        shouldReconnect = false
-        reconnectJob?.cancel()
-        pingJob?.cancel()
-        ws?.close(1000, "user_disconnect")
-        ws = null
+        val old: WebSocket?
+        synchronized(socketLock) {
+            shouldReconnect = false
+            reconnectJob?.cancel()
+            pingJob?.cancel()
+            old = ws
+            ws = null
+        }
+        old?.close(1000, "user_disconnect")
         _connectionState.value = ConnectionState.DISCONNECTED
         _rttMs.value = null
     }
 
     fun reconnectNow() {
-        if (!shouldReconnect || currentHost.isBlank() || currentToken.isBlank()) return
-        if (_connectionState.value == ConnectionState.CONNECTED) return
-        backoffMs = 350L
+        synchronized(socketLock) {
+            if (!shouldReconnect || currentHost.isBlank() || currentToken.isBlank()) return
+            val cur = _connectionState.value
+            if (ws != null && (cur == ConnectionState.CONNECTED || cur == ConnectionState.CONNECTING)) return
+            backoffMs = 400L
+        }
         openSocket()
     }
 
     private fun openSocket() {
-        reconnectJob?.cancel()
-        pingJob?.cancel()
-        ws?.cancel()
-        ws = null
+        val old: WebSocket?
+        val req: Request
+        synchronized(socketLock) {
+            reconnectJob?.cancel()
+            pingJob?.cancel()
+            old = ws
+            ws = null
 
-        _connectionState.value = if (_connectionState.value == ConnectionState.RECONNECTING) {
-            ConnectionState.RECONNECTING
-        } else {
-            ConnectionState.CONNECTING
-        }
+            _connectionState.value = if (_connectionState.value == ConnectionState.RECONNECTING) {
+                ConnectionState.RECONNECTING
+            } else {
+                ConnectionState.CONNECTING
+            }
 
-        val url = "ws://$currentHost:$currentPort/ws/console?token=$currentToken"
-        val req = Request.Builder().url(url).build()
-        ws = client.newWebSocket(
-            req,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    backoffMs = 350L
-                    _connectionState.value = ConnectionState.CONNECTED
-                    sendJson(
-                        "hello",
-                        JSONObject().apply {
-                            put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-                            put("platform", "android")
-                            put("capabilities", org.json.JSONArray(listOf("voice.pcm_v1", "haptics.linear", "oled.standby")))
-                        },
-                    )
-                    startPingLoop()
-                }
+            val url = "ws://$currentHost:$currentPort/ws/console?token=$currentToken"
+            req = Request.Builder().url(url).build()
+            ws = client.newWebSocket(
+                req,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (webSocket !== ws) {
+                            webSocket.close(1000, "stale")
+                            return
+                        }
+                        backoffMs = 400L
+                        _connectionState.value = ConnectionState.CONNECTED
+                        sendJson(
+                            "hello",
+                            JSONObject().apply {
+                                put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                                put("platform", "android")
+                                put("capabilities", org.json.JSONArray(listOf("voice.pcm_v1", "haptics.linear", "oled.standby")))
+                            },
+                        )
+                        startPingLoop()
+                    }
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    handleServerJson(text)
-                }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (webSocket !== ws) return
+                        handleServerJson(text)
+                    }
 
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    webSocket.close(1000, null)
-                }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(1000, null)
+                    }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    pingJob?.cancel()
-                    if (code == 4401) {
-                        shouldReconnect = false
-                        _connectionState.value = ConnectionState.AUTH_EXPIRED
-                    } else {
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        if (webSocket !== ws) return
+                        synchronized(socketLock) {
+                            if (webSocket !== ws) return
+                            ws = null
+                            pingJob?.cancel()
+                        }
+                        if (code == 4401) {
+                            shouldReconnect = false
+                            _connectionState.value = ConnectionState.AUTH_EXPIRED
+                        } else {
+                            scheduleReconnect()
+                        }
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (webSocket !== ws) return
+                        synchronized(socketLock) {
+                            if (webSocket !== ws) return
+                            ws = null
+                            pingJob?.cancel()
+                        }
+                        if (response?.code == 401) {
+                            shouldReconnect = false
+                            _connectionState.value = ConnectionState.AUTH_EXPIRED
+                            return
+                        }
                         scheduleReconnect()
                     }
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    pingJob?.cancel()
-                    if (response?.code == 401) {
-                        shouldReconnect = false
-                        _connectionState.value = ConnectionState.AUTH_EXPIRED
-                        return
-                    }
-                    scheduleReconnect()
-                }
-            },
-        )
+                },
+            )
+        }
+        // Close replaced socket AFTER detaching `ws` so its async onClosed/onFailure is safely ignored
+        old?.close(1000, "replaced")
     }
 
     private fun startPingLoop() {
