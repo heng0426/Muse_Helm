@@ -1,0 +1,219 @@
+import { useCallback, useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { setGlassTempo } from '@/components/liquid-glass/engine';
+import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { TitleBar, type NavTab } from '@/components/TitleBar';
+import { ConnectView } from '@/components/ConnectView';
+import { MacrosView } from '@/components/MacrosView';
+import { VoiceView } from '@/components/VoiceView';
+import { MediaView } from '@/components/MediaView';
+import { SettingsView } from '@/components/SettingsView';
+import type {
+  AdbTunnelResult,
+  AsrConfig,
+  DashboardPayload,
+  SceneProfile,
+} from '@/types';
+
+setGlassTempo('quick');
+
+function applyTheme(mode: 'system' | 'light' | 'dark') {
+  const root = document.documentElement;
+  if (mode === 'dark') {
+    root.classList.add('dark');
+  } else if (mode === 'light') {
+    root.classList.remove('dark');
+  } else {
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.classList.toggle('dark', prefersDark);
+  }
+}
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('connect');
+  const [data, setData] = useState<DashboardPayload | null>(null);
+
+  const fetchState = useCallback(async () => {
+    try {
+      const payload = await invoke<DashboardPayload>('get_dashboard_state');
+      setData(payload);
+      applyTheme(payload.config.theme);
+    } catch (e) {
+      console.error('Failed to load state:', e);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchState();
+    const timer = window.setInterval(() => {
+      void fetchState();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [fetchState]);
+
+  // Global disable default WebView2 right-click menu outside editable fields
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener('contextmenu', handler);
+    return () => window.removeEventListener('contextmenu', handler);
+  }, []);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      if (data?.config.theme === 'system') applyTheme('system');
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [data?.config.theme]);
+
+  const onlineCount = data?.devices.filter((d) => d.online).length ?? 0;
+
+  return (
+    <div className="app-ambient-bg flex h-full w-full flex-col overflow-hidden">
+      <TitleBar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        onlineCount={onlineCount}
+      />
+
+      <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        {!data ? (
+          <div className="flex h-full items-center justify-center text-[13px] text-[var(--text-muted)]">
+            正在初始化 Muse_Helm 中枢...
+          </div>
+        ) : (
+          <div className="mx-auto h-full max-w-6xl">
+            {activeTab === 'connect' && (
+              <ConnectView
+                data={data}
+                onRotateCode={async () => {
+                  await invoke('rotate_pair_code');
+                  await fetchState();
+                }}
+                onRevokeDevice={async (deviceId) => {
+                  await invoke('revoke_device', { deviceId });
+                  await fetchState();
+                  toast.success('已撤销设备授权');
+                }}
+                onEnableAdb={async () => invoke<AdbTunnelResult>('trigger_adb_tunnel')}
+                onTestNotify={async () => {
+                  await invoke('test_notify_phone', {
+                    title: 'Muse_Helm 任务完成提醒',
+                    body: '来自电脑端的测试唤醒通知，点击确认即可。',
+                  });
+                }}
+                onRelaunchAdmin={async () => {
+                  try {
+                    await invoke('desktop_relaunch_admin');
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
+                }}
+              />
+            )}
+
+            {activeTab === 'macros' && (
+              <MacrosView
+                profiles={data.config.profiles}
+                activeProfileId={data.config.activeProfileId}
+                autoSwitchProfiles={data.config.autoSwitchProfiles}
+                onSaveProfiles={async (
+                  profiles: SceneProfile[],
+                  activeProfileId: string,
+                  autoSwitchProfiles: boolean,
+                ) => {
+                  await invoke('save_profiles', {
+                    profiles,
+                    activeProfileId,
+                    autoSwitchProfiles,
+                  });
+                  await fetchState();
+                }}
+              />
+            )}
+
+            {activeTab === 'voice' && (
+              <VoiceView
+                asr={data.config.asr}
+                localReady={data.localModelReady}
+                installProgress={data.modelProgress}
+                onSaveAsr={async (next: AsrConfig) => {
+                  await invoke('save_asr_config', { asrCfg: next });
+                  await fetchState();
+                }}
+                onInstallLocalModel={async () => {
+                  await invoke('start_local_model_install');
+                  await fetchState();
+                }}
+              />
+            )}
+
+            {activeTab === 'media' && (
+              <MediaView
+                volume={data.volume}
+                media={data.media}
+                onSetMasterVolume={async (volume) => {
+                  await invoke('desktop_set_master_volume', { volume });
+                  await fetchState();
+                }}
+                onSetAppVolume={async (pid, volume, muted) => {
+                  await invoke('desktop_set_app_volume', { pid, volume, muted });
+                  await fetchState();
+                }}
+                onSelectSource={async (sourceId) => {
+                  await invoke('desktop_media_select', { sourceId });
+                  await fetchState();
+                }}
+                onMediaControl={async (action, value, sourceId) => {
+                  await invoke('desktop_media_control', { action, value, sourceId });
+                  await fetchState();
+                }}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsView
+                config={data.config}
+                configDir={data.configDir}
+                appVersion={data.appVersion}
+                selfElevated={data.selfElevated}
+                onSaveSettings={async (payload) => {
+                  await invoke('save_general_settings', payload);
+                  await fetchState();
+                }}
+                onRelaunchAdmin={async () => {
+                  try {
+                    await invoke('desktop_relaunch_admin');
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
+                }}
+              />
+            )}
+          </div>
+        )}
+      </main>
+
+      <GlassToaster
+        side="bottom"
+        align="end"
+        title="通知"
+        aria-label="通知提示"
+        labels={{ less: '收起', clear: '清空' }}
+      />
+    </div>
+  );
+}
+export default App;

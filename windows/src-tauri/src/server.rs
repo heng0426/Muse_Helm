@@ -1,0 +1,713 @@
+use crate::asr;
+use crate::audio;
+use crate::config::{
+    save_config, DevicePlatform, PairedDevice, APP_VERSION, PROTOCOL_VERSION,
+};
+use crate::discovery::list_local_ips;
+use crate::input;
+use crate::media;
+use crate::state::{ActiveVoiceSession, AppState, BrowserTabMedia, NotifyPayload};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Json};
+use axum::routing::{get, post};
+use axum::Router;
+use chrono::{Duration, Utc};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const WEB_LITE_HTML: &str = include_str!("../../../web-lite/index.html");
+const BINARY_FRAME_PCM_16K: u8 = 0x01;
+const MAX_PCM_BYTES: usize = 16000 * 2 * 120; // 120 seconds safety cap
+
+pub fn start_http_ws_server(state: Arc<AppState>) {
+    let port = state.config.read().unwrap().port;
+    tokio::spawn(async move {
+        let app = Router::new()
+            .route("/", get(serve_web_lite))
+            .route("/api/info", get(api_info))
+            .route("/api/pair/exchange", post(api_pair_exchange))
+            .route("/api/notify", post(api_notify))
+            .route("/ws/console", get(ws_console_upgrade))
+            .route("/ws/extension", get(ws_extension_upgrade))
+            .with_state(state);
+
+        let addr = SocketAddr::from(([0, 0, 0, 0], port));
+        if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        }
+    });
+}
+
+async fn serve_web_lite() -> Html<&'static str> {
+    Html(WEB_LITE_HTML)
+}
+
+async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let (lan_ips, tailscale_ip) = list_local_ips();
+    let cfg = state.config.read().unwrap();
+    Json(serde_json::json!({
+        "name": cfg.server_name,
+        "version": APP_VERSION,
+        "protocolVersion": PROTOCOL_VERSION,
+        "port": cfg.port,
+        "ips": lan_ips,
+        "tailscaleIp": tailscale_ip,
+        "pairingRequired": true,
+        "capabilities": [
+            "voice.pcm_v1",
+            "voice.glossary_v1",
+            "cursor.v1",
+            "macros.v1",
+            "volume.wasapi_v1",
+            "media.smtc_v1",
+            "media.browser_ext_v1",
+            "notify.webhook_v1"
+        ]
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairExchangeReq {
+    code: String,
+    device_name: String,
+    platform: DevicePlatform,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairExchangeResp {
+    device_id: String,
+    device_token: String,
+    server_name: String,
+    protocol_version: u32,
+}
+
+async fn api_pair_exchange(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PairExchangeReq>,
+) -> impl IntoResponse {
+    let pairing = state.pairing.read().unwrap().clone();
+    if pairing.expires_at < Utc::now() {
+        return (StatusCode::GONE, "配对码已过期，请在 PC 端刷新").into_response();
+    }
+    if req.code.trim().to_uppercase() != pairing.code {
+        return (StatusCode::UNAUTHORIZED, "配对码错误").into_response();
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let device_id = Uuid::new_v4().to_string();
+    let device_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+
+    let server_name = {
+        let mut cfg = state.config.write().unwrap();
+        cfg.paired_devices.push(PairedDevice {
+            id: device_id.clone(),
+            name: if req.device_name.trim().is_empty() {
+                "未命名设备".to_string()
+            } else {
+                req.device_name.trim().to_string()
+            },
+            platform: req.platform,
+            token: device_token.clone(),
+            paired_at: now.clone(),
+            last_seen_at: now,
+        });
+        let _ = save_config(&cfg);
+        cfg.server_name.clone()
+    };
+
+    // Rotate code after pairing to prevent replay
+    state.rotate_pairing();
+
+    (
+        StatusCode::OK,
+        Json(PairExchangeResp {
+            device_id,
+            device_token,
+            server_name,
+            protocol_version: PROTOCOL_VERSION,
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotifyReq {
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default = "default_notify_level")]
+    level: String,
+    #[serde(default = "default_true")]
+    vibrate: bool,
+    #[serde(default = "default_true")]
+    wake_screen: bool,
+}
+
+fn default_notify_level() -> String {
+    "info".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+async fn api_notify(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<NotifyReq>,
+) -> impl IntoResponse {
+    let is_loopback = addr.ip().is_loopback();
+    if !is_loopback {
+        let cfg = state.config.read().unwrap();
+        if !cfg.allow_lan_webhook {
+            return (StatusCode::FORBIDDEN, "Webhook 仅允许本机 127.0.0.1 调用").into_response();
+        }
+        let expected = format!("Bearer {}", cfg.webhook_token);
+        let got = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if got != expected {
+            return (StatusCode::UNAUTHORIZED, "无效的 Webhook Token").into_response();
+        }
+    }
+
+    let payload = NotifyPayload {
+        id: Uuid::new_v4().to_string(),
+        title: req.title,
+        body: req.body,
+        level: req.level,
+        vibrate: req.vibrate,
+        wake_screen: req.wake_screen,
+        timestamp: Utc::now().timestamp_millis(),
+    };
+    state.broadcast_event("notify.push", serde_json::to_value(&payload).unwrap_or_default());
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "id": payload.id }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct WsTokenQuery {
+    token: Option<String>,
+}
+
+async fn ws_console_upgrade(
+    ws: WebSocketUpgrade,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let token = q.token.unwrap_or_default();
+    let matched_device = {
+        let mut cfg = state.config.write().unwrap();
+        let found = cfg
+            .paired_devices
+            .iter_mut()
+            .find(|d| d.token == token)
+            .map(|d| {
+                d.last_seen_at = Utc::now().to_rfc3339();
+                d.id.clone()
+            });
+        if found.is_some() {
+            let _ = save_config(&cfg);
+        }
+        found
+    };
+
+    let Some(device_id) = matched_device else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    };
+
+    ws.on_upgrade(move |socket| handle_console_ws(socket, state, device_id))
+        .into_response()
+}
+
+async fn handle_console_ws(socket: WebSocket, state: Arc<AppState>, device_id: String) {
+    state.online_devices.write().unwrap().insert(device_id.clone());
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<String>();
+    let mut bcast_rx = state.console_tx.subscribe();
+
+    // Immediately push full state snapshot
+    let init_snap = serde_json::json!({
+        "v": PROTOCOL_VERSION,
+        "type": "state.snapshot",
+        "ts": Utc::now().timestamp_millis(),
+        "payload": state.snapshot_payload(),
+    });
+    let _ = direct_tx.send(init_snap.to_string());
+
+    let send_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(msg) = direct_rx.recv() => {
+                    if ws_tx.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                }
+                res = bcast_rx.recv() => {
+                    match res {
+                        Ok(msg) => {
+                            if ws_tx.send(Message::Text(msg.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    let mut voice_sessions: HashMap<u32, ActiveVoiceSession> = HashMap::new();
+
+    while let Some(Ok(frame)) = ws_rx.next().await {
+        match frame {
+            Message::Text(txt) => {
+                handle_console_json(&state, &direct_tx, &mut voice_sessions, txt.as_str()).await;
+            }
+            Message::Binary(bin) => {
+                if bin.len() >= 5 && bin[0] == BINARY_FRAME_PCM_16K {
+                    let sid = u32::from_le_bytes([bin[1], bin[2], bin[3], bin[4]]);
+                    if let Some(sess) = voice_sessions.get_mut(&sid) {
+                        if sess.pcm_bytes.len() + (bin.len() - 5) <= MAX_PCM_BYTES {
+                            sess.pcm_bytes.extend_from_slice(&bin[5..]);
+                        }
+                    }
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    send_task.abort();
+    state.online_devices.write().unwrap().remove(&device_id);
+}
+
+fn send_direct(tx: &mpsc::UnboundedSender<String>, event_type: &str, payload: serde_json::Value) {
+    let env = serde_json::json!({
+        "v": PROTOCOL_VERSION,
+        "type": event_type,
+        "ts": Utc::now().timestamp_millis(),
+        "payload": payload,
+    });
+    let _ = tx.send(env.to_string());
+}
+
+fn handle_input_error(tx: &mpsc::UnboundedSender<String>, err: String) {
+    if let Some(app) = err.strip_prefix("UIPI_BLOCKED:") {
+        send_direct(
+            tx,
+            "input.blocked_uipi",
+            serde_json::json!({
+                "foregroundApp": app,
+                "message": format!("前台窗口（{app}）以管理员权限运行，普通权限无法注入输入；请在 PC 端点击「以管理员权限重启」。")
+            }),
+        );
+    } else {
+        send_direct(
+            tx,
+            "error",
+            serde_json::json!({ "code": "INPUT_ERROR", "message": err }),
+        );
+    }
+}
+
+async fn handle_console_json(
+    state: &Arc<AppState>,
+    tx: &mpsc::UnboundedSender<String>,
+    voice_sessions: &mut HashMap<u32, ActiveVoiceSession>,
+    raw: &str,
+) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return;
+    };
+    let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let payload = val
+        .get("payload")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    match msg_type {
+        "ping" => {
+            let client_ts = payload.get("clientTs").and_then(|v| v.as_i64()).unwrap_or(0);
+            send_direct(
+                tx,
+                "pong",
+                serde_json::json!({
+                    "clientTs": client_ts,
+                    "serverTs": Utc::now().timestamp_millis(),
+                }),
+            );
+        }
+        "hello" | "state.request" => {
+            send_direct(tx, "state.snapshot", state.snapshot_payload());
+        }
+        "cursor.step" => {
+            let dir = payload
+                .get("direction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("right")
+                .to_string();
+            let count = payload.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+            let word = payload.get("word").and_then(|v| v.as_bool()).unwrap_or(false);
+            let select = payload.get("select").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Err(e) = input::cursor_step(&dir, count, word, select) {
+                handle_input_error(tx, e);
+            }
+        }
+        "cursor.key" => {
+            let key = payload.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            if let Err(e) = input::cursor_key(key) {
+                handle_input_error(tx, e);
+            }
+        }
+        "mouse.move" => {
+            let dx = payload.get("dx").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let dy = payload.get("dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            input::mouse_move(dx, dy);
+        }
+        "mouse.click" => {
+            let btn = payload.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            let act = payload.get("action").and_then(|v| v.as_str()).unwrap_or("click");
+            input::mouse_click(btn, act);
+        }
+        "mouse.scroll" => {
+            let dy = payload.get("dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            input::mouse_scroll(dy);
+        }
+        "text.inject" => {
+            let text = payload
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let auto_enter = payload
+                .get("autoEnter")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !text.is_empty() {
+                let res = tokio::task::spawn_blocking(move || {
+                    input::inject_unicode_text(&text, auto_enter)
+                })
+                .await
+                .unwrap_or(Ok(()));
+                if let Err(e) = res {
+                    handle_input_error(tx, e);
+                }
+            }
+        }
+        "macro.run" => {
+            let profile_id = payload.get("profileId").and_then(|v| v.as_str()).unwrap_or("");
+            let button_id = payload.get("buttonId").and_then(|v| v.as_str()).unwrap_or("");
+            let button = {
+                let cfg = state.config.read().unwrap();
+                cfg.profiles
+                    .iter()
+                    .find(|p| p.id == profile_id)
+                    .and_then(|p| p.buttons.iter().find(|b| b.id == button_id))
+                    .cloned()
+            };
+            if let Some(btn) = button {
+                let res = tokio::task::spawn_blocking(move || input::execute_custom_button(&btn))
+                    .await
+                    .unwrap_or(Ok(()));
+                if let Err(e) = res {
+                    handle_input_error(tx, e);
+                }
+            }
+        }
+        "profile.select" => {
+            let profile_id = payload
+                .get("profileId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let lock_auto = payload
+                .get("lockAutoSwitch")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let mut updated = None;
+            {
+                let mut cfg = state.config.write().unwrap();
+                if cfg.profiles.iter().any(|p| p.id == profile_id) {
+                    cfg.active_profile_id = profile_id;
+                    let _ = save_config(&cfg);
+                    updated = Some(serde_json::json!({
+                        "profiles": cfg.profiles,
+                        "activeProfileId": cfg.active_profile_id,
+                        "autoSwitchProfiles": cfg.auto_switch_profiles,
+                    }));
+                }
+            }
+            if lock_auto {
+                *state.profile_manual_lock_until.write().unwrap() =
+                    Some(Utc::now() + Duration::seconds(20));
+            }
+            if let Some(p) = updated {
+                state.broadcast_event("profiles.updated", p);
+            }
+        }
+        "volume.set_master" => {
+            let v = payload.get("volume").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32;
+            if let Ok(Ok(vol)) = tokio::task::spawn_blocking(move || audio::set_master_volume(v)).await {
+                *state.volume.write().unwrap() = vol.clone();
+                state.broadcast_event("volume.updated", serde_json::json!({ "volume": vol }));
+            }
+        }
+        "volume.toggle_mute" => {
+            if let Ok(Ok(vol)) = tokio::task::spawn_blocking(audio::toggle_master_mute).await {
+                *state.volume.write().unwrap() = vol.clone();
+                state.broadcast_event("volume.updated", serde_json::json!({ "volume": vol }));
+            }
+        }
+        "volume.set_app" => {
+            let pid = payload.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let vol_opt = payload.get("volume").and_then(|x| x.as_f64()).map(|v| v as f32);
+            let muted_opt = payload.get("muted").and_then(|x| x.as_bool());
+            if pid > 0 {
+                if let Ok(Ok(vol)) =
+                    tokio::task::spawn_blocking(move || audio::set_app_audio(pid, vol_opt, muted_opt))
+                        .await
+                {
+                    *state.volume.write().unwrap() = vol.clone();
+                    state.broadcast_event("volume.updated", serde_json::json!({ "volume": vol }));
+                }
+            }
+        }
+        "media.select" => {
+            let source_id = payload
+                .get("sourceId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let mut med = state.media.write().unwrap();
+            if let Some(ref sid) = source_id {
+                if med.sources.iter().any(|s| &s.id == sid) {
+                    med.active_source_id = Some(sid.clone());
+                    med.locked = true;
+                }
+            }
+            let cloned = med.clone();
+            drop(med);
+            state.broadcast_event("media.updated", serde_json::json!({ "media": cloned }));
+        }
+        "media.control" => {
+            let source_id = payload
+                .get("sourceId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let action = payload
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("play_pause")
+                .to_string();
+            let value = payload.get("value").and_then(|v| v.as_f64());
+            let st_clone = Arc::clone(state);
+            let res = tokio::task::spawn_blocking(move || {
+                media::dispatch_media_control(&st_clone, source_id, &action, value)
+            })
+            .await
+            .unwrap_or(Ok(()));
+            if let Err(e) = res {
+                send_direct(tx, "error", serde_json::json!({ "code": "MEDIA_ERROR", "message": e }));
+            }
+        }
+        "voice.start" => {
+            let sid = payload.get("sessionId").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let auto_enter = payload.get("autoEnter").and_then(|v| v.as_bool()).unwrap_or(false);
+            let draft_mode = payload.get("draftMode").and_then(|v| v.as_bool()).unwrap_or(false);
+            voice_sessions.insert(
+                sid,
+                ActiveVoiceSession {
+                    session_id: sid,
+                    auto_enter,
+                    draft_mode,
+                    pcm_bytes: Vec::with_capacity(16000 * 2 * 6),
+                },
+            );
+            send_direct(
+                tx,
+                "voice.status",
+                serde_json::json!({ "sessionId": sid, "state": "listening" }),
+            );
+        }
+        "voice.cancel" => {
+            let sid = payload.get("sessionId").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            voice_sessions.remove(&sid);
+            send_direct(
+                tx,
+                "voice.status",
+                serde_json::json!({ "sessionId": sid, "state": "cancelled" }),
+            );
+        }
+        "voice.stop" => {
+            let sid = payload.get("sessionId").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+            let Some(sess) = voice_sessions.remove(&sid) else {
+                return;
+            };
+            send_direct(
+                tx,
+                "voice.status",
+                serde_json::json!({ "sessionId": sid, "state": "recognizing" }),
+            );
+            let asr_cfg = state.config.read().unwrap().asr.clone();
+            let tx_clone = tx.clone();
+            tokio::spawn(async move {
+                let t0 = Instant::now();
+                match asr::transcribe_pcm(&asr_cfg, &sess.pcm_bytes).await {
+                    Ok((raw_text, final_text)) => {
+                        let elapsed = t0.elapsed().as_millis() as u64;
+                        let mut injected = false;
+                        if !sess.draft_mode {
+                            let inject_text = final_text.clone();
+                            let auto_enter = sess.auto_enter;
+                            let res = tokio::task::spawn_blocking(move || {
+                                input::inject_unicode_text(&inject_text, auto_enter)
+                            })
+                            .await
+                            .unwrap_or(Ok(()));
+                            match res {
+                                Ok(()) => injected = true,
+                                Err(e) => handle_input_error(&tx_clone, e),
+                            }
+                        }
+                        send_direct(
+                            &tx_clone,
+                            "voice.result",
+                            serde_json::json!({
+                                "sessionId": sess.session_id,
+                                "rawText": raw_text,
+                                "finalText": final_text,
+                                "injected": injected,
+                                "draftMode": sess.draft_mode,
+                                "elapsedMs": elapsed,
+                            }),
+                        );
+                    }
+                    Err(e) => {
+                        send_direct(
+                            &tx_clone,
+                            "voice.status",
+                            serde_json::json!({
+                                "sessionId": sess.session_id,
+                                "state": "error",
+                                "message": e,
+                            }),
+                        );
+                    }
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+async fn ws_extension_upgrade(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    // Hard security boundary: browser extension channel is loopback-only.
+    if !addr.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, "Browser extension WebSocket is loopback-only").into_response();
+    }
+    ws.on_upgrade(move |socket| handle_extension_ws(socket, state))
+        .into_response()
+}
+
+async fn handle_extension_ws(socket: WebSocket, state: Arc<AppState>) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let mut browser_key = format!("Browser-{}", Uuid::new_v4().simple());
+
+    let send_task = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if ws_tx.send(Message::Text(msg.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Some(Ok(Message::Text(txt))) = ws_rx.next().await {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(txt.as_str()) else {
+            continue;
+        };
+        let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let payload = val.get("payload").cloned().unwrap_or_default();
+
+        match msg_type {
+            "ext.hello" => {
+                if let Some(name) = payload.get("browserName").and_then(|v| v.as_str()) {
+                    if !name.trim().is_empty() {
+                        state.extension_tx.write().unwrap().remove(&browser_key);
+                        browser_key = name.trim().to_string();
+                    }
+                }
+                state
+                    .extension_tx
+                    .write()
+                    .unwrap()
+                    .insert(browser_key.clone(), tx.clone());
+            }
+            "ext.tabs_update" => {
+                if let Some(name) = payload.get("browserName").and_then(|v| v.as_str()) {
+                    if !name.trim().is_empty() && name != browser_key {
+                        state.extension_tx.write().unwrap().remove(&browser_key);
+                        browser_key = name.trim().to_string();
+                    }
+                }
+                state
+                    .extension_tx
+                    .write()
+                    .unwrap()
+                    .insert(browser_key.clone(), tx.clone());
+
+                if let Some(tabs_val) = payload.get("tabs") {
+                    if let Ok(tabs) = serde_json::from_value::<Vec<BrowserTabMedia>>(tabs_val.clone()) {
+                        state
+                            .browser_tabs
+                            .write()
+                            .unwrap()
+                            .insert(browser_key.clone(), tabs);
+
+                        // Trigger immediate media broadcast for snappy tab-switch feedback
+                        let vol = state.volume.read().unwrap().clone();
+                        let st_clone = Arc::clone(&state);
+                        tokio::spawn(async move {
+                            let smtc = tokio::task::spawn_blocking(media::read_smtc_sources)
+                                .await
+                                .unwrap_or_default();
+                            let med = media::aggregate_media_state(&st_clone, smtc, &vol);
+                            *st_clone.media.write().unwrap() = med.clone();
+                            st_clone.broadcast_event(
+                                "media.updated",
+                                serde_json::json!({ "media": med }),
+                            );
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    send_task.abort();
+    state.extension_tx.write().unwrap().remove(&browser_key);
+    state.browser_tabs.write().unwrap().remove(&browser_key);
+}

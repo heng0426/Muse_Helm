@@ -1,0 +1,27 @@
+# Node & Frontend
+node_modules/
+dist/
+*.local
+
+# Rust / Tauri (local build path redirect stays per-machine)
+target/
+windows/src-tauri/.cargo/config.toml
+windows/src-tauri/target/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+android/dist/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
