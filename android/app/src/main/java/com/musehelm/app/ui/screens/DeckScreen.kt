@@ -6,21 +6,27 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,16 +40,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.musehelm.app.ConsoleViewModel
 import com.musehelm.app.model.ConnectionState
+import com.musehelm.app.model.CustomButton
 import com.musehelm.app.model.VoiceUiState
 import com.musehelm.app.ui.components.*
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 
-private enum class ConsoleTab { MACROS, CURSOR, MEDIA }
-private enum class LandscapeRightMode { CURSOR, MEDIA }
+private enum class ConsoleTab(val index: Int) { DECK(0), TRACKPAD(1), MEDIA(2) }
+private enum class LandscapeRightMode(val index: Int) { TRACKPAD(0), MEDIA(1) }
 
 @Composable
 fun DeckScreen(
@@ -67,6 +72,7 @@ fun DeckScreen(
     val themeMode by vm.themeMode.collectAsState()
     val standbyMins by vm.standbyMinutes.collectAsState()
     val stepPx by vm.trackpadStepPx.collectAsState()
+    val mouseSpeed by vm.mouseSpeed.collectAsState()
     val keepOn by vm.keepScreenOn.collectAsState()
     val inStandby by vm.inStandby.collectAsState()
     val banner by vm.bannerMessage.collectAsState()
@@ -79,8 +85,8 @@ fun DeckScreen(
 
     var showConnect by remember { mutableStateOf(!vm.prefs.hasCredentials()) }
     var showSettings by remember { mutableStateOf(false) }
-    var portraitTab by remember { mutableStateOf(ConsoleTab.MACROS) }
-    var landscapeRight by remember { mutableStateOf(LandscapeRightMode.CURSOR) }
+    var portraitTab by remember { mutableStateOf(ConsoleTab.DECK) }
+    var landscapeRight by remember { mutableStateOf(LandscapeRightMode.TRACKPAD) }
     var mouseMode by remember { mutableStateOf(false) }
     var shiftLocked by remember { mutableStateOf(false) }
 
@@ -105,37 +111,41 @@ fun DeckScreen(
     } else {
         if (snap.voice.cloudConfigured) "云端 ASR API" else "云端未配置"
     }
-
     val isRecording = voiceState == VoiceUiState.LISTENING_PTT || voiceState == VoiceUiState.LISTENING_LOCKED
 
     Box(modifier = Modifier.fillMaxSize()) {
-        ExpressiveAuroraBackground(isRecording = isRecording) {
+        StudioAuroraBackdrop(isRecording = isRecording) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = if (isLandscape) 12.dp else 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = if (isLandscape) 14.dp else 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // ---------------- TOP HUD STRIP ----------------
-                ExpressiveCard(
-                    cornerRadius = 999.dp,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                // ---------------- CLEAN MINIMAL STUDIO TOP HUD ----------------
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    // Connection & Active Host Capsule
+                    Surface(
+                        modifier = Modifier
+                            .weight(if (isLandscape) 0.9f else 1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .clickable {
+                                vm.noteUserInteraction()
+                                vm.haptics.buttonClick()
+                                showConnect = true
+                            },
+                        shape = CircleShape,
+                        color = p.deckSurface,
+                        border = BorderStroke(1.dp, p.deckBorder),
                     ) {
-                        // Left: Connection dot + host / fg app + RTT
                         Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    vm.noteUserInteraction()
-                                    showConnect = true
-                                },
+                            modifier = Modifier.padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -155,20 +165,22 @@ fun DeckScreen(
                                 text = when (connState) {
                                     ConnectionState.CONNECTED ->
                                         snap.hud.foregroundApp.ifBlank { snap.serverName.ifBlank { "已连接" } }
-                                    ConnectionState.RECONNECTING -> "自动重连中..."
+                                    ConnectionState.RECONNECTING -> "重连中..."
                                     ConnectionState.CONNECTING -> "连接中..."
-                                    else -> "点此连接电脑"
+                                    else -> "连接电脑"
                                 },
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = p.inkPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             if (connState == ConnectionState.CONNECTED && rttMs != null) {
                                 Text(
                                     text = "${rttMs}ms",
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
                                     color = p.accentPrimary,
                                     modifier = Modifier
@@ -180,80 +192,77 @@ fun DeckScreen(
                             if (isLandscape && connState == ConnectionState.CONNECTED) {
                                 Text(
                                     text = "CPU ${snap.hud.cpuPercent.toInt()}% · RAM ${snap.hud.memoryPercent.toInt()}%",
-                                    fontSize = 10.sp,
+                                    fontSize = 10.5.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = p.inkMuted,
-                                )
-                            }
-                        }
-
-                        // Center (Landscape only): Scene profile sliding pills
-                        if (isLandscape && snap.profiles.isNotEmpty()) {
-                            ExpressivePillTabs(
-                                items = snap.profiles.map { it.id to it.name },
-                                selectedId = activeProfile?.id.orEmpty(),
-                                onSelect = { id ->
-                                    vm.noteUserInteraction()
-                                    vm.haptics.buttonClick()
-                                    vm.client.selectProfile(id, lockAutoSwitch = true)
-                                },
-                                modifier = Modifier.padding(horizontal = 8.dp),
-                            )
-                        }
-
-                        // Right: Quick toggles (Auto-Enter, Draft, Standby, Settings)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            SmallToggleChip(
-                                label = "回车",
-                                active = autoEnter,
-                                onClick = { vm.setAutoEnter(!autoEnter) },
-                            )
-                            SmallToggleChip(
-                                label = "草稿",
-                                active = draftMode,
-                                onClick = { vm.setDraftMode(!draftMode) },
-                            )
-                            IconButton(
-                                onClick = { vm.enterStandbyNow() },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Bedtime,
-                                    contentDescription = "进入防烧屏待机",
-                                    tint = p.inkMuted,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    vm.noteUserInteraction()
-                                    showSettings = true
-                                },
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Tune,
-                                    contentDescription = "设置",
-                                    tint = p.inkPrimary,
-                                    modifier = Modifier.size(18.dp),
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
+
+                    // Landscape Center: Scene Profile Sliding Switcher
+                    if (isLandscape && snap.profiles.isNotEmpty()) {
+                        SlidingCapsuleBar(
+                            items = snap.profiles.map { CapsuleTabItem(it.id, it.name) },
+                            selectedId = activeProfile?.id.orEmpty(),
+                            onSelect = { id ->
+                                vm.noteUserInteraction()
+                                vm.haptics.buttonClick()
+                                vm.client.selectProfile(id, lockAutoSwitch = true)
+                            },
+                            height = 42.dp,
+                            modifier = Modifier.weight(1.25f),
+                        )
+                    }
+
+                    // Right Controls: Auto-Enter, Draft, Standby, Settings
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TactileToggleChip(
+                            label = "回车",
+                            icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                            active = autoEnter,
+                            onClick = { vm.setAutoEnter(!autoEnter) },
+                        )
+                        TactileToggleChip(
+                            label = "草稿",
+                            icon = Icons.Rounded.EditNote,
+                            active = draftMode,
+                            activeColor = p.accentSecondary,
+                            onClick = { vm.setDraftMode(!draftMode) },
+                        )
+                        TopCircleButton(
+                            icon = Icons.Rounded.Bedtime,
+                            contentDescription = "防烧屏待机",
+                            onClick = {
+                                vm.haptics.buttonClick()
+                                vm.enterStandbyNow()
+                            },
+                        )
+                        TopCircleButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "设置",
+                            onClick = {
+                                vm.noteUserInteraction()
+                                vm.haptics.buttonClick()
+                                showSettings = true
+                            },
+                        )
+                    }
                 }
 
-                // ---------------- MAIN ADAPTIVE DECK ----------------
+                // ---------------- MAIN ADAPTIVE STAGE ----------------
                 if (isLandscape) {
-                    // LANDSCAPE DESKTOP DECK: 3-column golden layout
+                    // LANDSCAPE DESKTOP DECK (3-column studio workstation)
                     Row(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Left: Voice Core
-                        LiveVoiceCoreButton(
+                        // Left Column: Tall Studio Voice Pillar
+                        StudioVoiceDock(
                             voiceState = voiceState,
                             amplitude = amp,
                             engineLabel = engineLabel,
@@ -263,77 +272,80 @@ fun DeckScreen(
                             onToggleLockRecord = { onEnsureMicPermission { vm.toggleLockVoice() } },
                             onCancel = { vm.cancelVoice() },
                             onOpenIme = { vm.openImeDraft("") },
-                            modifier = Modifier.weight(0.25f).fillMaxHeight(),
+                            modifier = Modifier.weight(0.24f).fillMaxHeight(),
                         )
 
-                        // Center: Custom Macro Buttons Grid
-                        ExpressiveCard(
+                        // Center Column: Bento 3D Tactile Keycap Deck
+                        StudioDeckPanel(
                             modifier = Modifier.weight(0.41f).fillMaxHeight(),
-                            cornerRadius = 24.dp,
-                            contentPadding = PaddingValues(10.dp),
+                            cornerRadius = 26.dp,
+                            contentPadding = PaddingValues(12.dp),
                         ) {
-                            if (activeProfile == null || activeProfile.buttons.isEmpty()) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text("连接 PC 后将自动同步自定义场景按键", fontSize = 12.sp, color = p.inkMuted)
-                                }
-                            } else {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    items(activeProfile.buttons, key = { it.id }) { btn ->
-                                        SpringMacroTile(
-                                            button = btn,
-                                            compact = true,
-                                            modifier = Modifier.height(62.dp),
-                                            onClick = {
-                                                vm.noteUserInteraction()
-                                                vm.haptics.buttonClick()
-                                                vm.client.runMacro(activeProfile.id, btn.id)
-                                            },
-                                        )
+                            BentoMacroGrid(
+                                profileId = activeProfile?.id.orEmpty(),
+                                buttons = activeProfile?.buttons.orEmpty(),
+                                compact = true,
+                                connected = connState == ConnectionState.CONNECTED,
+                                onOpenConnect = { showConnect = true },
+                                onPressDown = { vm.haptics.keyDown() },
+                                onTrigger = { btn ->
+                                    vm.noteUserInteraction()
+                                    vm.haptics.buttonClick()
+                                    if (activeProfile != null) {
+                                        vm.client.runMacro(activeProfile.id, btn.id)
                                     }
-                                }
-                            }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         }
 
-                        // Right: Switchable Precision Cursor Pad / Multi-Source Media & Volume
+                        // Right Column: Sliding Switcher (Trackpad <-> Media Studio)
                         Column(
-                            modifier = Modifier.weight(0.34f).fillMaxHeight(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(0.35f).fillMaxHeight(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            ExpressivePillTabs(
+                            SlidingCapsuleBar(
                                 items = listOf(
-                                    LandscapeRightMode.CURSOR.name to "光标滑板",
-                                    LandscapeRightMode.MEDIA.name to "影音 / 混音 (${snap.media.sources.size})",
+                                    CapsuleTabItem(LandscapeRightMode.TRACKPAD.name, "触控板", Icons.Rounded.TouchApp),
+                                    CapsuleTabItem(
+                                        LandscapeRightMode.MEDIA.name,
+                                        "影音",
+                                        Icons.Rounded.GraphicEq,
+                                        badgeCount = snap.media.sources.size,
+                                    ),
                                 ),
                                 selectedId = landscapeRight.name,
                                 onSelect = {
                                     vm.noteUserInteraction()
+                                    vm.haptics.buttonClick()
                                     landscapeRight = LandscapeRightMode.valueOf(it)
                                 },
+                                height = 42.dp,
                                 modifier = Modifier.fillMaxWidth(),
                             )
 
                             AnimatedContent(
                                 targetState = landscapeRight,
-                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                                transitionSpec = {
+                                    val dir = if (targetState.index >= initialState.index) 1 else -1
+                                    (slideInHorizontally(tween(220)) { dir * it / 5 } + fadeIn(tween(180))) togetherWith
+                                        (slideOutHorizontally(tween(160)) { -dir * it / 6 } + fadeOut(tween(120)))
+                                },
                                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                                label = "landscapeRightSwitch",
+                                label = "landscapeRightPane",
                             ) { mode ->
-                                if (mode == LandscapeRightMode.CURSOR) {
-                                    PrecisionCursorPad(
+                                if (mode == LandscapeRightMode.TRACKPAD) {
+                                    MagneticTrackpad(
                                         stepPx = stepPx,
+                                        mouseSpeed = mouseSpeed,
                                         mouseMode = mouseMode,
                                         shiftLocked = shiftLocked,
-                                        onToggleMouse = {
-                                            vm.haptics.buttonClick()
-                                            mouseMode = !mouseMode
+                                        onToggleMouse = { next ->
+                                            vm.haptics.modeToggle()
+                                            mouseMode = next
                                         },
                                         onToggleShift = {
-                                            vm.haptics.buttonClick()
+                                            vm.haptics.modeToggle()
                                             shiftLocked = !shiftLocked
                                         },
                                         onCursorStep = { dir, word, sel ->
@@ -345,17 +357,18 @@ fun DeckScreen(
                                             vm.client.cursorKey(key)
                                         },
                                         onMouseMove = { dx, dy -> vm.client.mouseMove(dx, dy) },
-                                        onMouseClick = { b ->
+                                        onMouseClick = { b, act ->
                                             vm.haptics.buttonClick()
-                                            vm.client.mouseClick(b)
+                                            vm.client.mouseClick(b, act)
                                         },
                                         onMouseScroll = { dy -> vm.client.mouseScroll(dy) },
+                                        onMouseScrollSmooth = { delta -> vm.client.mouseScrollSmooth(delta) },
                                         onInteraction = { vm.noteUserInteraction() },
                                         showExtendedKeys = false,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 } else {
-                                    MultiSourceMediaPanel(
+                                    MediaStudioPanel(
                                         media = snap.media,
                                         volume = snap.volume,
                                         onSelectSource = {
@@ -368,7 +381,7 @@ fun DeckScreen(
                                         },
                                         onSetMasterVolume = { vm.client.setMasterVolume(it) },
                                         onToggleMute = {
-                                            vm.haptics.buttonClick()
+                                            vm.haptics.modeToggle()
                                             vm.client.toggleMasterMute()
                                         },
                                         onSetAppVolume = { pid, vol, muted ->
@@ -377,7 +390,8 @@ fun DeckScreen(
                                         showPerAppMixer = true,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .verticalScroll(rememberScrollState()),
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(bottom = 8.dp),
                                     )
                                 }
                             }
@@ -385,129 +399,152 @@ fun DeckScreen(
                     }
                 } else {
                     // PORTRAIT HANDHELD / STAND LAYOUT
-                    // Compact active media capsule at top when not already on Media tab
                     val activeMedia = snap.media.sources.find { it.id == snap.media.activeSourceId }
                         ?: snap.media.sources.firstOrNull()
-                    if (portraitTab != ConsoleTab.MEDIA && activeMedia != null) {
-                        ExpressiveCard(
-                            cornerRadius = 20.dp,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = activeMedia.badge.ifBlank { activeMedia.appName },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = p.pillActiveText,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(p.accentPrimary)
-                                        .clickable { portraitTab = ConsoleTab.MEDIA }
-                                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                                )
-                                Text(
-                                    text = activeMedia.title,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = p.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f).clickable { portraitTab = ConsoleTab.MEDIA },
-                                )
-                                IconButton(
-                                    onClick = {
+
+                    // Compact Now-Playing Capsule (only shown when media exists & user is on Deck)
+                    AnimatedVisibility(
+                        visible = portraitTab == ConsoleTab.DECK && activeMedia != null,
+                        enter = fadeIn(tween(180)) + slideInVertically { -it / 2 },
+                        exit = fadeOut(tween(120)),
+                    ) {
+                        if (activeMedia != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable {
                                         vm.haptics.buttonClick()
-                                        vm.client.mediaControl("play_pause", null, activeMedia.id)
+                                        portraitTab = ConsoleTab.MEDIA
                                     },
-                                    modifier = Modifier.size(30.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                color = p.deckSurface,
+                                border = BorderStroke(1.dp, p.deckBorder),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = if (activeMedia.status == "playing") Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(p.accentPrimary),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        LiveEqualizerBars(
+                                            playing = activeMedia.status == "playing",
+                                            color = Color.White,
+                                            modifier = Modifier.size(width = 14.dp, height = 12.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = activeMedia.title.ifBlank { activeMedia.appName },
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = p.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = activeMedia.badge.ifBlank { activeMedia.appName },
+                                            fontSize = 10.5.sp,
+                                            color = p.inkMuted,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    TopCircleButton(
+                                        icon = if (activeMedia.status == "playing") Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = "播停",
                                         tint = p.accentPrimary,
+                                        onClick = {
+                                            vm.haptics.buttonClick()
+                                            vm.client.mediaControl("play_pause", null, activeMedia.id)
+                                        },
                                     )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        vm.haptics.buttonClick()
-                                        vm.client.mediaControl("next", null, activeMedia.id)
-                                    },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(Icons.Rounded.SkipNext, contentDescription = "下一集", tint = p.inkPrimary)
+                                    TopCircleButton(
+                                        icon = Icons.Rounded.SkipNext,
+                                        contentDescription = "下一集",
+                                        onClick = {
+                                            vm.haptics.buttonClick()
+                                            vm.client.mediaControl("next", null, activeMedia.id)
+                                        },
+                                    )
                                 }
                             }
                         }
                     }
 
-                    // Middle Workspace
+                    // Middle Stage with Directional Spring Slide
                     AnimatedContent(
                         targetState = portraitTab,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                        transitionSpec = {
+                            val dir = if (targetState.index >= initialState.index) 1 else -1
+                            (slideInHorizontally(tween(240)) { dir * it / 5 } + fadeIn(tween(180)) + scaleIn(initialScale = 0.97f)) togetherWith
+                                (slideOutHorizontally(tween(160)) { -dir * it / 6 } + fadeOut(tween(120)))
+                        },
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        label = "portraitWorkspace",
+                        label = "portraitStage",
                     ) { tab ->
                         when (tab) {
-                            ConsoleTab.MACROS -> {
-                                ExpressiveCard(
+                            ConsoleTab.DECK -> {
+                                Column(
                                     modifier = Modifier.fillMaxSize(),
-                                    cornerRadius = 24.dp,
-                                    contentPadding = PaddingValues(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     if (snap.profiles.isNotEmpty()) {
-                                        ExpressivePillTabs(
-                                            items = snap.profiles.map { it.id to it.name },
+                                        SlidingCapsuleBar(
+                                            items = snap.profiles.map { CapsuleTabItem(it.id, it.name) },
                                             selectedId = activeProfile?.id.orEmpty(),
                                             onSelect = { id ->
                                                 vm.noteUserInteraction()
                                                 vm.haptics.buttonClick()
                                                 vm.client.selectProfile(id, lockAutoSwitch = true)
                                             },
+                                            height = 42.dp,
+                                            modifier = Modifier.fillMaxWidth(),
                                         )
-                                        Spacer(Modifier.height(10.dp))
                                     }
-                                    if (activeProfile == null || activeProfile.buttons.isEmpty()) {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            Text("连接 PC 后将自动加载场景按键", fontSize = 13.sp, color = p.inkMuted)
-                                        }
-                                    } else {
-                                        LazyVerticalGrid(
-                                            columns = GridCells.Fixed(2),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+
+                                    StudioDeckPanel(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        cornerRadius = 26.dp,
+                                        contentPadding = PaddingValues(12.dp),
+                                    ) {
+                                        BentoMacroGrid(
+                                            profileId = activeProfile?.id.orEmpty(),
+                                            buttons = activeProfile?.buttons.orEmpty(),
+                                            compact = false,
+                                            connected = connState == ConnectionState.CONNECTED,
+                                            onOpenConnect = { showConnect = true },
+                                            onPressDown = { vm.haptics.keyDown() },
+                                            onTrigger = { btn ->
+                                                vm.noteUserInteraction()
+                                                vm.haptics.buttonClick()
+                                                if (activeProfile != null) {
+                                                    vm.client.runMacro(activeProfile.id, btn.id)
+                                                }
+                                            },
                                             modifier = Modifier.fillMaxSize(),
-                                        ) {
-                                            items(activeProfile.buttons, key = { it.id }) { btn ->
-                                                SpringMacroTile(
-                                                    button = btn,
-                                                    modifier = Modifier.height(78.dp),
-                                                    onClick = {
-                                                        vm.noteUserInteraction()
-                                                        vm.haptics.buttonClick()
-                                                        vm.client.runMacro(activeProfile.id, btn.id)
-                                                    },
-                                                )
-                                            }
-                                        }
+                                        )
                                     }
                                 }
                             }
 
-                            ConsoleTab.CURSOR -> {
-                                PrecisionCursorPad(
+                            ConsoleTab.TRACKPAD -> {
+                                MagneticTrackpad(
                                     stepPx = stepPx,
+                                    mouseSpeed = mouseSpeed,
                                     mouseMode = mouseMode,
                                     shiftLocked = shiftLocked,
-                                    onToggleMouse = {
-                                        vm.haptics.buttonClick()
-                                        mouseMode = !mouseMode
+                                    onToggleMouse = { next ->
+                                        vm.haptics.modeToggle()
+                                        mouseMode = next
                                     },
                                     onToggleShift = {
-                                        vm.haptics.buttonClick()
+                                        vm.haptics.modeToggle()
                                         shiftLocked = !shiftLocked
                                     },
                                     onCursorStep = { dir, word, sel ->
@@ -519,11 +556,12 @@ fun DeckScreen(
                                         vm.client.cursorKey(key)
                                     },
                                     onMouseMove = { dx, dy -> vm.client.mouseMove(dx, dy) },
-                                    onMouseClick = { b ->
+                                    onMouseClick = { b, act ->
                                         vm.haptics.buttonClick()
-                                        vm.client.mouseClick(b)
+                                        vm.client.mouseClick(b, act)
                                     },
                                     onMouseScroll = { dy -> vm.client.mouseScroll(dy) },
+                                    onMouseScrollSmooth = { delta -> vm.client.mouseScrollSmooth(delta) },
                                     onInteraction = { vm.noteUserInteraction() },
                                     showExtendedKeys = true,
                                     modifier = Modifier.fillMaxSize(),
@@ -531,7 +569,7 @@ fun DeckScreen(
                             }
 
                             ConsoleTab.MEDIA -> {
-                                MultiSourceMediaPanel(
+                                MediaStudioPanel(
                                     media = snap.media,
                                     volume = snap.volume,
                                     onSelectSource = {
@@ -544,7 +582,7 @@ fun DeckScreen(
                                     },
                                     onSetMasterVolume = { vm.client.setMasterVolume(it) },
                                     onToggleMute = {
-                                        vm.haptics.buttonClick()
+                                        vm.haptics.modeToggle()
                                         vm.client.toggleMasterMute()
                                     },
                                     onSetAppVolume = { pid, vol, muted ->
@@ -559,8 +597,8 @@ fun DeckScreen(
                         }
                     }
 
-                    // Bottom Thumb Zone: Voice Bar + Floating M3 Expressive Nav
-                    LiveVoiceCoreButton(
+                    // Sleek Single-Row Bottom Voice Studio Bar
+                    StudioVoiceDock(
                         voiceState = voiceState,
                         amplitude = amp,
                         engineLabel = engineLabel,
@@ -573,11 +611,17 @@ fun DeckScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    ExpressivePillTabs(
+                    // Floating Physics-Spring Bottom Dock
+                    SlidingCapsuleBar(
                         items = listOf(
-                            ConsoleTab.MACROS.name to "场景按键",
-                            ConsoleTab.CURSOR.name to "光标滑板",
-                            ConsoleTab.MEDIA.name to "影音与混音 (${snap.media.sources.size})",
+                            CapsuleTabItem(ConsoleTab.DECK.name, "控制台", Icons.Rounded.GridView),
+                            CapsuleTabItem(ConsoleTab.TRACKPAD.name, "触控板", Icons.Rounded.TouchApp),
+                            CapsuleTabItem(
+                                ConsoleTab.MEDIA.name,
+                                "影音",
+                                Icons.Rounded.GraphicEq,
+                                badgeCount = snap.media.sources.size,
+                            ),
                         ),
                         selectedId = portraitTab.name,
                         onSelect = {
@@ -585,13 +629,15 @@ fun DeckScreen(
                             vm.haptics.buttonClick()
                             portraitTab = ConsoleTab.valueOf(it)
                         },
-                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        height = 50.dp,
+                        accentIndicator = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
         }
 
-        // Top Floating Feedback / Webhook / UIPI Toast
+        // Top Floating Feedback / Webhook / UIPI Pill
         AnimatedVisibility(
             visible = !banner.isNullOrBlank(),
             enter = slideInVertically { -it } + fadeIn(),
@@ -599,77 +645,34 @@ fun DeckScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 56.dp, start = 20.dp, end = 20.dp),
+                .padding(top = 58.dp, start = 20.dp, end = 20.dp),
         ) {
             Surface(
                 shape = CircleShape,
                 color = p.inkPrimary,
-                shadowElevation = 10.dp,
+                shadowElevation = 12.dp,
             ) {
                 Text(
                     text = banner.orEmpty(),
                     color = if (p.isDark) Color(0xFF0F172A) else Color.White,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                 )
             }
         }
 
-        // Voice Draft / Phone IME Direct Input Dialog
+        // Voice Draft / Phone IME Direct Input Sheet
         if (draftText != null) {
-            var editValue by remember(draftText) { mutableStateOf(draftText.orEmpty()) }
-            Dialog(
-                onDismissRequest = { vm.closeDraft() },
-                properties = DialogProperties(usePlatformDefaultWidth = false),
-            ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 500.dp),
-                    shape = RoundedCornerShape(26.dp),
-                    color = p.cardSurface,
-                    border = BorderStroke(1.2.dp, p.cardBorder),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            "草稿确认 / 手机输入法直输",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = p.inkPrimary,
-                        )
-                        OutlinedTextField(
-                            value = editValue,
-                            onValueChange = { editValue = it },
-                            placeholder = { Text("可用讯飞/豆包/Gboard 语音输入或修改草稿...") },
-                            minLines = 3,
-                            maxLines = 6,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            TextButton(onClick = { vm.closeDraft() }) { Text("取消") }
-                            Spacer(Modifier.weight(1f))
-                            OutlinedButton(
-                                onClick = { vm.sendDraftText(editValue, withEnter = false) },
-                                shape = RoundedCornerShape(14.dp),
-                            ) { Text("仅上屏") }
-                            Button(
-                                onClick = { vm.sendDraftText(editValue, withEnter = true) },
-                                shape = RoundedCornerShape(14.dp),
-                            ) { Text("上屏 + 回车") }
-                        }
-                    }
-                }
-            }
+            ImeDraftBottomSheet(
+                initialText = draftText.orEmpty(),
+                onSend = { text, withEnter -> vm.sendDraftText(text, withEnter) },
+                onDismiss = { vm.closeDraft() },
+            )
         }
 
         if (showConnect) {
-            ConnectDialog(
+            ConnectBottomSheet(
                 initialHost = vm.prefs.host,
                 initialPort = vm.prefs.port,
                 discovered = discovered,
@@ -689,14 +692,16 @@ fun DeckScreen(
         }
 
         if (showSettings) {
-            SettingsDialog(
+            SettingsBottomSheet(
                 themeMode = themeMode,
                 standbyMinutes = standbyMins,
                 trackpadStepPx = stepPx,
+                mouseSpeed = mouseSpeed,
                 keepScreenOn = keepOn,
                 onChangeTheme = { vm.setThemeMode(it) },
                 onChangeStandby = { vm.setStandbyMinutes(it) },
                 onChangeTrackpadStep = { vm.setTrackpadStepPx(it) },
+                onChangeMouseSpeed = { vm.setMouseSpeed(it) },
                 onChangeKeepScreenOn = { vm.setKeepScreenOn(it) },
                 onOpenConnect = { showConnect = true },
                 onDismiss = { showSettings = false },
@@ -706,13 +711,132 @@ fun DeckScreen(
         // Pure-Black AMOLED Burn-In Standby Overlay
         AnimatedVisibility(
             visible = inStandby,
-            enter = fadeIn(tween(450)),
-            exit = fadeOut(tween(220)),
+            enter = fadeIn(tween(420)),
+            exit = fadeOut(tween(200)),
         ) {
             OledStandbyOverlay(
                 connected = connState == ConnectionState.CONNECTED,
                 serverName = snap.serverName.ifBlank { vm.prefs.serverName.ifBlank { "Muse_Helm" } },
                 onWake = { vm.noteUserInteraction() },
+            )
+        }
+    }
+}
+
+/**
+ * Bento 3D Keycap Grid:
+ * - Top 2 priority actions get taller Featured Hero Keycaps (in Portrait) so the eye lands immediately.
+ * - Clean uniform 10-12dp gutters, zero text overlap, staggered spring switch animation per profile.
+ */
+@Composable
+private fun BentoMacroGrid(
+    profileId: String,
+    buttons: List<CustomButton>,
+    compact: Boolean,
+    connected: Boolean,
+    onOpenConnect: () -> Unit,
+    onPressDown: () -> Unit,
+    onTrigger: (CustomButton) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalExpressivePalette.current
+    if (buttons.isEmpty()) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (connected) Icons.Rounded.GridView else Icons.Rounded.PhonelinkSetup,
+                    contentDescription = null,
+                    tint = p.accentPrimary.copy(alpha = 0.7f),
+                    modifier = Modifier.size(38.dp),
+                )
+                Text(
+                    text = if (connected) "当前场景暂无按键，请在 PC 端添加" else "配对电脑后将自动同步按键面板",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.inkSecondary,
+                )
+                if (!connected) {
+                    Button(
+                        onClick = onOpenConnect,
+                        shape = CircleShape,
+                    ) {
+                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("立即配对电脑")
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    key(profileId) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+            contentPadding = PaddingValues(2.dp),
+            modifier = modifier,
+        ) {
+            itemsIndexed(
+                items = buttons,
+                key = { _, b -> "${profileId}_${b.id}" },
+                span = { idx, _ ->
+                    // If there's an odd count > 2 and it's the sole top featured key, span 2; else clean 2-col Bento!
+                    if (!compact && buttons.size % 2 == 1 && idx == 0) GridItemSpan(2) else GridItemSpan(1)
+                },
+            ) { idx, btn ->
+                val isFeatured = !compact && idx < 2
+                TactileKeycap(
+                    button = btn,
+                    featured = isFeatured,
+                    compact = compact,
+                    staggerIndex = idx,
+                    onPressDown = onPressDown,
+                    onClick = { onTrigger(btn) },
+                    modifier = Modifier.height(
+                        when {
+                            compact -> 72.dp
+                            isFeatured -> 98.dp
+                            else -> 86.dp
+                        },
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    tint: Color? = null,
+) {
+    val p = LocalExpressivePalette.current
+    Surface(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = true, color = p.accentPrimary),
+                onClick = onClick,
+            ),
+        shape = CircleShape,
+        color = p.deckSurface,
+        border = BorderStroke(1.dp, p.deckBorder),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint ?: p.inkPrimary,
+                modifier = Modifier.size(19.dp),
             )
         }
     }

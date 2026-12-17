@@ -26,7 +26,7 @@
 - `cursor.step` `{ direction: "left"|"right"|"up"|"down", count?: number, word?: boolean, select?: boolean }`
 - `cursor.key` `{ key: "backspace"|"delete_word"|"enter"|"home"|"end"|"undo"|"redo"|"select_all"|"copy"|"paste"|"escape"|"tab" }`
 - `mouse.move` `{ dx: number, dy: number }`
-- `mouse.click` `{ button: "left"|"right"|"middle", action?: "click"|"double" }`
+- `mouse.click` `{ button: "left"|"right"|"middle", action?: "click"|"double"|"down"|"up" }`
 - `mouse.scroll` `{ dy: number }`
 - `text.inject` `{ text: string, autoEnter?: boolean, source?: "ime"|"draft" }`
 - `macro.run` `{ profileId: string, buttonId: string }`
@@ -39,7 +39,10 @@
 - `voice.start` `{ sessionId: number, autoEnter: boolean, draftMode: boolean }`
 - `voice.stop` `{ sessionId: number }`
 - `voice.cancel` `{ sessionId: number }`
-- **Binary Frame**: `[0x01][sessionId: u32 LE][PCM 16kHz 16-bit LE mono]`
+- **Binary Frames**:
+  - `[0x01][sessionId: u32 LE][PCM 16kHz 16-bit LE mono]` — real-time voice audio stream
+  - `[0x02][dx: i16 LE][dy: i16 LE]` — 5-byte low-latency mouse delta (120Hz)
+  - `[0x03][wheelDelta: i16 LE]` — 3-byte high-resolution smooth mouse scroll
 
 ### Server → Client (`type`)
 

@@ -159,7 +159,7 @@ fn trigger_adb_tunnel(state: State<'_, Arc<AppState>>) -> AdbTunnelResult {
 }
 
 #[tauri::command]
-fn start_local_model_install(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn start_local_model_install(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     asr::spawn_local_model_install(Arc::clone(&state))
 }
 

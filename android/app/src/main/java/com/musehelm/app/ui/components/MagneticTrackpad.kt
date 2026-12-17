@@ -1,0 +1,643 @@
+package com.musehelm.app.ui.components
+
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.musehelm.app.ui.theme.ExpressiveMotion
+import com.musehelm.app.ui.theme.LocalExpressivePalette
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * Draw-phase only mutable visual state so 120Hz/240Hz finger tracking triggers ZERO recompositions.
+ */
+private class TrackpadVisualState {
+    var activeFinger: Offset? = null
+    var secondFinger: Offset? = null
+    var lastTapPos: Offset? = null
+    var lastTapTimeMs: Long = 0L
+    val trail = ArrayDeque<Offset>(16)
+    var drawTick by mutableLongStateOf(0L)
+
+    fun pushFinger(pos: Offset, second: Offset? = null) {
+        activeFinger = pos
+        secondFinger = second
+        if (trail.size >= 14) trail.removeFirst()
+        trail.addLast(pos)
+        drawTick++
+    }
+
+    fun clearFinger() {
+        activeFinger = null
+        secondFinger = null
+        trail.clear()
+        drawTick++
+    }
+
+    fun flashTap(pos: Offset) {
+        lastTapPos = pos
+        lastTapTimeMs = SystemClock.uptimeMillis()
+        drawTick++
+    }
+}
+
+/**
+ * High-Precision 120Hz Magnetic Dot-Grid Trackpad:
+ * - Single raw `awaitPointerEventScope` with ZERO touchSlop deadzone.
+ * - Sub-pixel floating-point residual accumulator + natural macOS-style velocity acceleration curve.
+ * - Frame-coalesced (~7ms / 120Hz) binary transport with zero GC churn.
+ * - Multi-touch gestures:
+ *     * 1-finger move: pixel-accurate mouse (Mouse mode) or caret step (Cursor mode)
+ *     * 1-finger tap: Left click (Mouse mode)
+ *     * 2-finger tap: Right click (Mouse mode)
+ *     * 2-finger vertical drag: Silky smooth high-resolution scrolling in BOTH modes!
+ *     * Double-tap & hold drag: Left-button drag-to-select / window drag (Mouse mode)!
+ * - Reactive magnetic dot-grid & luminous comet trail rendered purely in Canvas draw phase.
+ */
+@Composable
+fun MagneticTrackpad(
+    stepPx: Float,
+    mouseSpeed: Float,
+    mouseMode: Boolean,
+    shiftLocked: Boolean,
+    onToggleMouse: (Boolean) -> Unit,
+    onToggleShift: () -> Unit,
+    onCursorStep: (dir: String, word: Boolean, select: Boolean) -> Unit,
+    onCursorKey: (key: String) -> Unit,
+    onMouseMove: (dx: Int, dy: Int) -> Unit,
+    onMouseClick: (button: String, action: String) -> Unit,
+    onMouseScroll: (dy: Int) -> Unit,
+    onMouseScrollSmooth: (wheelDelta: Int) -> Unit,
+    onInteraction: () -> Unit,
+    modifier: Modifier = Modifier,
+    showExtendedKeys: Boolean = true,
+) {
+    val p = LocalExpressivePalette.current
+    val view = LocalView.current
+    val density = LocalDensity.current.density
+    val visual = remember { TrackpadVisualState() }
+
+    var isDragLocked by remember { mutableStateOf(false) }
+    var isTwoFingerScrolling by remember { mutableStateOf(false) }
+
+    // Always read freshest callbacks/settings inside long-lived pointerInput(Unit)
+    val latestMouseMode by rememberUpdatedState(mouseMode)
+    val latestShiftLocked by rememberUpdatedState(shiftLocked)
+    val latestStepPx by rememberUpdatedState(stepPx)
+    val latestMouseSpeed by rememberUpdatedState(mouseSpeed)
+    val latestCursorStep by rememberUpdatedState(onCursorStep)
+    val latestMouseMove by rememberUpdatedState(onMouseMove)
+    val latestMouseClick by rememberUpdatedState(onMouseClick)
+    val latestScrollSmooth by rememberUpdatedState(onMouseScrollSmooth)
+    val latestInteraction by rememberUpdatedState(onInteraction)
+
+    StudioDeckPanel(
+        modifier = modifier,
+        cornerRadius = 26.dp,
+        contentPadding = PaddingValues(12.dp),
+    ) {
+        // Header: Sliding Cursor <-> Mouse Mode Switcher + Shift / Middle-Click toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SlidingCapsuleBar(
+                items = listOf(
+                    CapsuleTabItem("cursor", "文字光标", Icons.Rounded.TextFields),
+                    CapsuleTabItem("mouse", "顺滑鼠标", Icons.Rounded.Mouse),
+                ),
+                selectedId = if (mouseMode) "mouse" else "cursor",
+                onSelect = { id -> onToggleMouse(id == "mouse") },
+                height = 40.dp,
+                accentIndicator = true,
+                indicatorColor = if (mouseMode) p.accentCoral else p.accentPrimary,
+                modifier = Modifier.weight(1f),
+            )
+
+            if (!mouseMode) {
+                TactileToggleChip(
+                    label = "Shift",
+                    icon = Icons.Rounded.SelectAll,
+                    active = shiftLocked,
+                    activeColor = p.accentSecondary,
+                    onClick = onToggleShift,
+                )
+            } else {
+                TactileToggleChip(
+                    label = "中键",
+                    icon = Icons.Rounded.RadioButtonChecked,
+                    active = false,
+                    activeColor = p.accentCoral,
+                    onClick = { onMouseClick("middle", "click") },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Giant Magnetic Dot-Grid Touch Surface
+        val padShape = RoundedCornerShape(22.dp)
+        val borderCol by animateColorAsState(
+            targetValue = when {
+                isDragLocked -> p.accentMint
+                mouseMode -> p.padGlowMouse.copy(alpha = 0.55f)
+                else -> p.padGlowCursor.copy(alpha = 0.42f)
+            },
+            animationSpec = ExpressiveMotion.snappy(),
+            label = "padBorderColor",
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(padShape)
+                .background(p.padSurface)
+                .border(1.5.dp, borderCol, padShape)
+                .pointerInput(Unit) {
+                    var lastTapUpMs = 0L
+                    var lastTapUpPos = Offset.Zero
+
+                    awaitPointerEventScope {
+                        while (true) {
+                            val firstEvent = awaitPointerEvent(PointerEventPass.Main)
+                            val firstDown = firstEvent.changes.firstOrNull { it.pressed } ?: continue
+                            firstDown.consume()
+                            latestInteraction()
+
+                            val downTimeMs = SystemClock.uptimeMillis()
+                            val startPos = firstDown.position
+                            var maxPointers = firstEvent.changes.count { it.pressed }
+                            var totalTravel = 0f
+                            var draggingLeftButton = false
+
+                            // Double-tap-and-hold drag engagement in Mouse mode
+                            if (
+                                latestMouseMode &&
+                                maxPointers == 1 &&
+                                downTimeMs - lastTapUpMs <= 240L &&
+                                (startPos - lastTapUpPos).getDistance() <= 52f * density
+                            ) {
+                                draggingLeftButton = true
+                                isDragLocked = true
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                latestMouseClick("left", "down")
+                            }
+
+                            var remX = 0f
+                            var remY = 0f
+                            var cursorAccX = 0f
+                            var cursorAccY = 0f
+                            var scrollAccY = 0f
+                            var pendingSendX = 0
+                            var pendingSendY = 0
+                            var lastFlushMs = downTimeMs
+                            var lastScrollTickMs = downTimeMs
+                            var prevTwoFingerCenterY = 0f
+                            var twoFingerActive = false
+
+                            visual.pushFinger(startPos)
+
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Main)
+                                val pressedChanges = ev.changes.filter { it.pressed }
+                                val now = SystemClock.uptimeMillis()
+
+                                if (pressedChanges.isEmpty()) {
+                                    // Flush any remaining mouse delta immediately on finger lift
+                                    if (pendingSendX != 0 || pendingSendY != 0) {
+                                        latestMouseMove(pendingSendX, pendingSendY)
+                                        pendingSendX = 0
+                                        pendingSendY = 0
+                                    }
+                                    if (draggingLeftButton) {
+                                        latestMouseClick("left", "up")
+                                        isDragLocked = false
+                                    } else {
+                                        val elapsed = now - downTimeMs
+                                        if (latestMouseMode && elapsed < 260L && totalTravel < 14f * density) {
+                                            visual.flashTap(startPos)
+                                            if (maxPointers >= 2) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                latestMouseClick("right", "click")
+                                            } else {
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                                latestMouseClick("left", "click")
+                                                lastTapUpMs = now
+                                                lastTapUpPos = startPos
+                                            }
+                                        }
+                                    }
+                                    if (twoFingerActive) {
+                                        isTwoFingerScrolling = false
+                                    }
+                                    visual.clearFinger()
+                                    break
+                                }
+
+                                maxPointers = maxOf(maxPointers, pressedChanges.size)
+                                pressedChanges.forEach { it.consume() }
+                                latestInteraction()
+
+                                if (pressedChanges.size >= 2) {
+                                    // Two-finger smooth scroll (works in BOTH Mouse & Cursor modes!)
+                                    val p0 = pressedChanges[0].position
+                                    val p1 = pressedChanges[1].position
+                                    val centerY = (p0.y + p1.y) * 0.5f
+                                    if (!twoFingerActive) {
+                                        twoFingerActive = true
+                                        isTwoFingerScrolling = true
+                                        prevTwoFingerCenterY = centerY
+                                        scrollAccY = 0f
+                                    } else {
+                                        val dy = centerY - prevTwoFingerCenterY
+                                        prevTwoFingerCenterY = centerY
+                                        totalTravel += abs(dy)
+                                        // Natural scroll direction: swipe fingers up -> scroll page down (negative wheel)
+                                        scrollAccY += (-dy / density) * 4.4f
+                                        val wheel = scrollAccY.roundToInt()
+                                        if (abs(wheel) >= 12) {
+                                            scrollAccY -= wheel
+                                            latestScrollSmooth(wheel)
+                                            if (now - lastScrollTickMs >= 65L) {
+                                                lastScrollTickMs = now
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                        }
+                                    }
+                                    visual.pushFinger(p0, p1)
+                                } else {
+                                    if (twoFingerActive) {
+                                        twoFingerActive = false
+                                        isTwoFingerScrolling = false
+                                        remX = 0f
+                                        remY = 0f
+                                    }
+                                    val primary = pressedChanges[0]
+                                    val delta = primary.positionChange()
+                                    val dist = hypot(delta.x, delta.y)
+                                    totalTravel += dist
+                                    visual.pushFinger(primary.position)
+
+                                    if (dist > 0.01f) {
+                                        if (latestMouseMode) {
+                                            // Ignore only microscopic finger jitter on initial tap (< 2.5dp)
+                                            if (totalTravel >= 2.5f * density || draggingLeftButton) {
+                                                val speedDp = dist / density
+                                                val accel = when {
+                                                    speedDp < 1.1f -> 0.82f
+                                                    speedDp < 5.5f -> 0.82f + (speedDp - 1.1f) * 0.25f
+                                                    else -> (1.92f + (speedDp - 5.5f) * 0.14f).coerceAtMost(3.2f)
+                                                }
+                                                val gain = (latestMouseSpeed * accel * 1.45f) / density
+                                                remX += delta.x * gain
+                                                remY += delta.y * gain
+                                                val ix = remX.toInt()
+                                                val iy = remY.toInt()
+                                                if (ix != 0 || iy != 0) {
+                                                    remX -= ix
+                                                    remY -= iy
+                                                    pendingSendX += ix
+                                                    pendingSendY += iy
+                                                }
+                                                // Coalesce to 120Hz (~7ms) to prevent Wi-Fi/TCP micro-stutter
+                                                if ((pendingSendX != 0 || pendingSendY != 0) && (now - lastFlushMs >= 7L)) {
+                                                    latestMouseMove(pendingSendX, pendingSendY)
+                                                    pendingSendX = 0
+                                                    pendingSendY = 0
+                                                    lastFlushMs = now
+                                                }
+                                            }
+                                        } else {
+                                            // Precision Caret Stepping Mode
+                                            val curStep = latestStepPx
+                                            cursorAccX += delta.x
+                                            cursorAccY += delta.y
+                                            val fastWord = abs(delta.x) > curStep * 1.65f
+                                            while (abs(cursorAccX) >= curStep) {
+                                                val dir = if (cursorAccX > 0f) "right" else "left"
+                                                latestCursorStep(dir, fastWord, latestShiftLocked)
+                                                cursorAccX -= if (cursorAccX > 0f) curStep else -curStep
+                                            }
+                                            val rowStep = curStep * 1.32f
+                                            while (abs(cursorAccY) >= rowStep) {
+                                                val dir = if (cursorAccY > 0f) "down" else "up"
+                                                latestCursorStep(dir, false, latestShiftLocked)
+                                                cursorAccY -= if (cursorAccY > 0f) rowStep else -rowStep
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+        ) {
+            // 120Hz Draw-Phase Magnetic Dot Grid + Luminous Comet Trail
+            val accentCol = if (mouseMode) p.padGlowMouse else p.padGlowCursor
+            val baseDotColor = p.padDot
+            val isDark = p.isDark
+
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // Subscribe to visual.drawTick ONLY inside Canvas draw lambda (0 recompositions!)
+                val _tick = visual.drawTick
+                val finger = visual.activeFinger
+                val finger2 = visual.secondFinger
+                val spacing = 18.dp.toPx()
+                val magnetRadius = 74.dp.toPx()
+                val baseRadius = 1.4.dp.toPx()
+                val maxBoost = 2.2.dp.toPx()
+                val baseAlpha = if (isDark) 0.22f else 0.16f
+
+                var x = spacing
+                while (x < size.width - spacing * 0.4f) {
+                    var y = spacing
+                    while (y < size.height - spacing * 0.4f) {
+                        var influence = 0f
+                        if (finger != null) {
+                            val d = hypot(x - finger.x, y - finger.y)
+                            if (d < magnetRadius) {
+                                influence = (1f - d / magnetRadius)
+                            }
+                        }
+                        if (finger2 != null) {
+                            val d2 = hypot(x - finger2.x, y - finger2.y)
+                            if (d2 < magnetRadius) {
+                                influence = maxOf(influence, 1f - d2 / magnetRadius)
+                            }
+                        }
+                        val col = if (influence > 0.05f) {
+                            accentCol.copy(alpha = (baseAlpha + influence * 0.72f).coerceIn(0f, 0.95f))
+                        } else {
+                            baseDotColor.copy(alpha = baseAlpha)
+                        }
+                        drawCircle(
+                            color = col,
+                            radius = baseRadius + maxBoost * influence * influence,
+                            center = Offset(x, y),
+                        )
+                        y += spacing
+                    }
+                    x += spacing
+                }
+
+                // Comet trail behind finger
+                val pts = visual.trail
+                if (pts.size >= 2) {
+                    for (i in 1 until pts.size) {
+                        val frac = i.toFloat() / pts.size
+                        drawLine(
+                            color = accentCol.copy(alpha = frac * 0.36f),
+                            start = pts[i - 1],
+                            end = pts[i],
+                            strokeWidth = (2.dp.toPx() + 5.dp.toPx() * frac),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+
+                // Luminous radial halo under active finger(s)
+                if (finger != null) {
+                    val haloR = 62.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accentCol.copy(alpha = 0.34f), Color.Transparent),
+                            center = finger,
+                            radius = haloR,
+                        ),
+                        radius = haloR,
+                        center = finger,
+                    )
+                }
+                if (finger2 != null) {
+                    val haloR = 52.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(p.accentSecondary.copy(alpha = 0.32f), Color.Transparent),
+                            center = finger2,
+                            radius = haloR,
+                        ),
+                        radius = haloR,
+                        center = finger2,
+                    )
+                }
+
+                // Subtle click confirmation ring
+                val tapPos = visual.lastTapPos
+                if (tapPos != null && SystemClock.uptimeMillis() - visual.lastTapTimeMs < 240L) {
+                    drawCircle(
+                        color = accentCol.copy(alpha = 0.40f),
+                        radius = 22.dp.toPx(),
+                        center = tapPos,
+                    )
+                }
+            }
+
+            // Corner Active Mode Badge (Drag Lock / Two-Finger Scroll)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isDragLocked || isTwoFingerScrolling,
+                enter = fadeIn(tween(100)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+            ) {
+                Text(
+                    text = if (isDragLocked) "左键拖拽中" else "双指平滑滚动",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isDragLocked) p.accentMint else p.accentSecondary)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+
+            // Clean unobtrusive gesture cue anchored softly at bottom-center of pad
+            Text(
+                text = if (mouseMode) {
+                    "单指移动 · 轻点左键 · 双指轻点右键 · 双指滚动 · 双击拖拽"
+                } else {
+                    "单指滑移光标 · 快滑按词跳 · 双指上下滚动"
+                },
+                fontSize = 10.5.sp,
+                color = p.inkMuted.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp, start = 12.dp, end = 12.dp),
+                maxLines = 1,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Bottom Physical Key Strip (>=48dp touch height, clean 3D keycaps)
+        AnimatedContent(
+            targetState = mouseMode,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+            label = "padKeysSwitch",
+        ) { isMouse ->
+            if (isMouse) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MiniTactileKey(
+                            label = "左 键",
+                            icon = Icons.Rounded.TouchApp,
+                            accent = p.accentCoral,
+                            minHeight = 52.dp,
+                            modifier = Modifier.weight(1.2f),
+                            onClick = { onMouseClick("left", "click") },
+                        )
+                        MiniTactileKey(
+                            label = "右 键",
+                            icon = Icons.Rounded.AdsClick,
+                            accent = p.accentPrimary,
+                            minHeight = 52.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onMouseClick("right", "click") },
+                        )
+                    }
+                    if (showExtendedKeys) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MiniTactileKey(
+                                label = "双击",
+                                minHeight = 46.dp,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onMouseClick("left", "double") },
+                            )
+                            MiniTactileKey(
+                                label = "上滚",
+                                icon = Icons.Rounded.KeyboardArrowUp,
+                                minHeight = 46.dp,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onMouseScroll(3) },
+                            )
+                            MiniTactileKey(
+                                label = "下滚",
+                                icon = Icons.Rounded.KeyboardArrowDown,
+                                minHeight = 46.dp,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onMouseScroll(-3) },
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        MiniTactileKey(
+                            label = "",
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(0.9f),
+                            onClick = { onCursorStep("left", false, shiftLocked) },
+                        )
+                        MiniTactileKey(
+                            label = "",
+                            icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(0.9f),
+                            onClick = { onCursorStep("right", false, shiftLocked) },
+                        )
+                        MiniTactileKey(
+                            label = "退格",
+                            icon = Icons.AutoMirrored.Rounded.Backspace,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(1.2f),
+                            onClick = { onCursorKey("backspace") },
+                        )
+                        MiniTactileKey(
+                            label = "删词",
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onCursorKey("delete_word") },
+                        )
+                        MiniTactileKey(
+                            label = "回车",
+                            icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                            active = true,
+                            accent = p.accentPrimary,
+                            minHeight = 48.dp,
+                            modifier = Modifier.weight(1.15f),
+                            onClick = { onCursorKey("enter") },
+                        )
+                    }
+                    if (showExtendedKeys) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            MiniTactileKey("Home", { onCursorKey("home") }, Modifier.weight(1f), minHeight = 46.dp)
+                            MiniTactileKey("End", { onCursorKey("end") }, Modifier.weight(1f), minHeight = 46.dp)
+                            MiniTactileKey("全选", { onCursorKey("select_all") }, Modifier.weight(1f), minHeight = 46.dp)
+                            MiniTactileKey(
+                                label = "撤销",
+                                icon = Icons.AutoMirrored.Rounded.Undo,
+                                minHeight = 46.dp,
+                                modifier = Modifier.weight(1.05f),
+                                onClick = { onCursorKey("undo") },
+                            )
+                            MiniTactileKey(
+                                label = "重做",
+                                icon = Icons.AutoMirrored.Rounded.Redo,
+                                minHeight = 46.dp,
+                                modifier = Modifier.weight(1.05f),
+                                onClick = { onCursorKey("redo") },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

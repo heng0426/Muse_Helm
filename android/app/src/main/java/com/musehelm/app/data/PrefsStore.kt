@@ -53,8 +53,12 @@ class PrefsStore(context: Context) {
         set(v) = prefs.edit().putInt("standby_minutes", v).apply()
 
     var trackpadStepPx: Float
-        get() = prefs.getFloat("trackpad_step_px", 36f)
+        get() = prefs.getFloat("trackpad_step_px", 34f)
         set(v) = prefs.edit().putFloat("trackpad_step_px", v.coerceIn(18f, 72f)).apply()
+
+    var mouseSpeed: Float
+        get() = prefs.getFloat("mouse_speed", 1.55f)
+        set(v) = prefs.edit().putFloat("mouse_speed", v.coerceIn(0.6f, 3.2f)).apply()
 
     var keepScreenOn: Boolean
         get() = prefs.getBoolean("keep_screen_on", true)

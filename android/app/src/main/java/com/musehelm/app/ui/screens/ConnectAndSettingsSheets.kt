@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package com.musehelm.app.ui.screens
 
 import android.content.ComponentName
@@ -21,15 +23,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.musehelm.app.model.DiscoveredHost
 import com.musehelm.app.model.ThemeMode
-import com.musehelm.app.ui.components.ExpressivePillTabs
+import com.musehelm.app.ui.components.CapsuleTabItem
+import com.musehelm.app.ui.components.ChunkyCapsuleFader
+import com.musehelm.app.ui.components.SlidingCapsuleBar
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 
 @Composable
-fun ConnectDialog(
+fun ConnectBottomSheet(
     initialHost: String,
     initialPort: Int,
     discovered: List<DiscoveredHost>,
@@ -42,138 +44,303 @@ fun ConnectDialog(
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var host by remember(initialHost) { mutableStateOf(initialHost) }
     var portStr by remember(initialPort) { mutableStateOf(initialPort.toString()) }
     var code by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) { onScanLan() }
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = p.deckElevated,
+        contentColor = p.inkPrimary,
     ) {
-        Surface(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 520.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = p.cardSurface,
-            border = BorderStroke(1.2.dp, p.cardBorder),
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            Text(
+                text = "连接到电脑端 Muse_Helm",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.inkPrimary,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onOpenQrScanner,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
                 ) {
-                    Text("连接到电脑端 Muse_Helm", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.inkPrimary)
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = p.inkMuted)
-                    }
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("扫码配对", fontWeight = FontWeight.Bold)
                 }
-
-                // Quick actions: QR Scan + LAN Auto Discover
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = onOpenQrScanner,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("扫码一键配对")
-                    }
-                    OutlinedButton(
-                        onClick = onScanLan,
-                        enabled = !scanning,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (scanning) "搜索中..." else "局域网扫描")
-                    }
+                FilledTonalButton(
+                    onClick = onScanLan,
+                    enabled = !scanning,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (scanning) "搜索中..." else "扫描局域网", fontWeight = FontWeight.Bold)
                 }
+            }
 
-                // Discovered hosts
-                if (discovered.isNotEmpty()) {
-                    Text("已发现的电脑", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.inkMuted)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        discovered.forEach { item ->
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        host = item.host
-                                        portStr = item.port.toString()
-                                    },
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (item.viaUsb) p.tileTertiaryBg else p.tileSecondaryBg,
+            if (discovered.isNotEmpty()) {
+                Text("附近已发现的电脑", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.inkMuted)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    discovered.forEach { item ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    host = item.host
+                                    portStr = item.port.toString()
+                                },
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (item.viaUsb) p.keyTertiary.face else p.keySecondary.face,
+                            border = BorderStroke(1.dp, p.deckBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column {
-                                        Text(item.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = p.inkPrimary)
-                                        Text("${item.host}:${item.port}", fontSize = 11.sp, color = p.inkMuted)
-                                    }
-                                    Icon(
-                                        imageVector = if (item.viaUsb) Icons.Rounded.Usb else Icons.Rounded.Wifi,
-                                        contentDescription = null,
-                                        tint = p.accentPrimary,
-                                    )
+                                Column {
+                                    Text(item.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.inkPrimary)
+                                    Text("${item.host}:${item.port}", fontSize = 11.5.sp, color = p.inkSecondary)
                                 }
+                                Icon(
+                                    imageVector = if (item.viaUsb) Icons.Rounded.Usb else Icons.Rounded.Wifi,
+                                    contentDescription = null,
+                                    tint = p.accentPrimary,
+                                )
                             }
                         }
                     }
                 }
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it },
-                        label = { Text("电脑 IP / Tailscale") },
-                        singleLine = true,
-                        modifier = Modifier.weight(2f),
-                        shape = RoundedCornerShape(16.dp),
-                    )
-                    OutlinedTextField(
-                        value = portStr,
-                        onValueChange = { portStr = it },
-                        label = { Text("端口") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(16.dp),
-                    )
-                }
-
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.uppercase() },
-                    label = { Text("PC 端 6 位配对码") },
+                    value = host,
+                    onValueChange = { host = it },
+                    label = { Text("电脑 IP / Tailscale") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(2f),
                     shape = RoundedCornerShape(16.dp),
                 )
-
-                if (!errorText.isNullOrBlank()) {
-                    Text(errorText, fontSize = 12.sp, color = p.accentDanger)
-                }
-
-                Button(
-                    onClick = { onPair(host.trim(), portStr.toIntOrNull() ?: 28910, code.trim()) },
-                    enabled = !pairingBusy && host.isNotBlank() && code.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                OutlinedTextField(
+                    value = portStr,
+                    onValueChange = { portStr = it },
+                    label = { Text("端口") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(16.dp),
+                )
+            }
+
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it.uppercase() },
+                label = { Text("PC 端 6 位配对码") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+            )
+
+            if (!errorText.isNullOrBlank()) {
+                Text(errorText, fontSize = 12.sp, color = p.accentDanger, fontWeight = FontWeight.Medium)
+            }
+
+            Button(
+                onClick = { onPair(host.trim(), portStr.toIntOrNull() ?: 28910, code.trim()) },
+                enabled = !pairingBusy && host.isNotBlank() && code.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                Text(if (pairingBusy) "正在配对..." else "配对并连接", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsBottomSheet(
+    themeMode: ThemeMode,
+    standbyMinutes: Int,
+    trackpadStepPx: Float,
+    mouseSpeed: Float,
+    keepScreenOn: Boolean,
+    onChangeTheme: (ThemeMode) -> Unit,
+    onChangeStandby: (Int) -> Unit,
+    onChangeTrackpadStep: (Float) -> Unit,
+    onChangeMouseSpeed: (Float) -> Unit,
+    onChangeKeepScreenOn: (Boolean) -> Unit,
+    onOpenConnect: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = p.deckElevated,
+        contentColor = p.inkPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text("控制台设置", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.inkPrimary)
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("主题风格（M3 Expressive 柔彩）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.inkMuted)
+                SlidingCapsuleBar(
+                    items = listOf(
+                        CapsuleTabItem(ThemeMode.LIGHT.name, "柔彩浅色"),
+                        CapsuleTabItem(ThemeMode.DARK.name, "绒紫深色"),
+                        CapsuleTabItem(ThemeMode.SYSTEM.name, "跟随系统"),
+                    ),
+                    selectedId = themeMode.name,
+                    onSelect = { onChangeTheme(ThemeMode.valueOf(it)) },
+                    height = 42.dp,
+                    accentIndicator = true,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("闲置 AMOLED 防烧屏待机超时", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.inkMuted)
+                SlidingCapsuleBar(
+                    items = listOf(
+                        CapsuleTabItem("0", "关闭"),
+                        CapsuleTabItem("2", "2 分钟"),
+                        CapsuleTabItem("5", "5 分钟"),
+                        CapsuleTabItem("10", "10 分钟"),
+                    ),
+                    selectedId = standbyMinutes.toString(),
+                    onSelect = { onChangeStandby(it.toIntOrNull() ?: 5) },
+                    height = 42.dp,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("鼠标滑板速度", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.inkMuted)
+                val speedFrac = ((mouseSpeed - 0.6f) / (3.2f - 0.6f)).coerceIn(0f, 1f)
+                ChunkyCapsuleFader(
+                    value = speedFrac,
+                    onValueChange = { f -> onChangeMouseSpeed(0.6f + f * (3.2f - 0.6f)) },
+                    restHeight = 40.dp,
+                    activeHeight = 46.dp,
+                    accentStart = p.accentCoral,
+                    accentEnd = p.accentPrimary,
+                    leadingContent = {
+                        Text(
+                            "鼠标灵敏度",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (speedFrac > 0.35f) androidx.compose.ui.graphics.Color.White else p.inkPrimary,
+                        )
+                    },
+                    trailingText = String.format("%.1fx", mouseSpeed),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("文字光标步进灵敏度（越大越精细）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.inkMuted)
+                val stepFrac = ((trackpadStepPx - 18f) / (64f - 18f)).coerceIn(0f, 1f)
+                ChunkyCapsuleFader(
+                    value = stepFrac,
+                    onValueChange = { f -> onChangeTrackpadStep(18f + f * (64f - 18f)) },
+                    restHeight = 40.dp,
+                    activeHeight = 46.dp,
+                    leadingContent = {
+                        Text(
+                            "步进像素",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (stepFrac > 0.35f) androidx.compose.ui.graphics.Color.White else p.inkPrimary,
+                        )
+                    },
+                    trailingText = "${trackpadStepPx.toInt()}px",
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("插电常亮防熄屏", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.inkPrimary)
+                    Text("配合超时纯黑极暗时钟实现安全长亮", fontSize = 11.5.sp, color = p.inkMuted)
+                }
+                Switch(checked = keepScreenOn, onCheckedChange = onChangeKeepScreenOn)
+            }
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = p.keySecondary.face,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (pairingBusy) "正在配对..." else "配对并连接")
+                    Text(
+                        "小米 MIUI / HyperOS 稳连保活",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = p.keySecondary.ink,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = { openMiuiBatteryPolicy(context) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("省电无限制", fontSize = 12.sp)
+                        }
+                        FilledTonalButton(
+                            onClick = { openMiuiAutoStart(context) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("允许自启动", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Muse_Helm Android V1.0.0", fontSize = 12.sp, color = p.inkMuted)
+                TextButton(onClick = {
+                    onDismiss()
+                    onOpenConnect()
+                }) {
+                    Text("切换主机 / 重新配对", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -181,141 +348,60 @@ fun ConnectDialog(
 }
 
 @Composable
-fun SettingsDialog(
-    themeMode: ThemeMode,
-    standbyMinutes: Int,
-    trackpadStepPx: Float,
-    keepScreenOn: Boolean,
-    onChangeTheme: (ThemeMode) -> Unit,
-    onChangeStandby: (Int) -> Unit,
-    onChangeTrackpadStep: (Float) -> Unit,
-    onChangeKeepScreenOn: (Boolean) -> Unit,
-    onOpenConnect: () -> Unit,
+fun ImeDraftBottomSheet(
+    initialText: String,
+    onSend: (text: String, withEnter: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
-    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var editValue by remember(initialText) { mutableStateOf(initialText) }
 
-    Dialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = p.deckElevated,
+        contentColor = p.inkPrimary,
     ) {
-        Surface(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 520.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = p.cardSurface,
-            border = BorderStroke(1.2.dp, p.cardBorder),
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Text(
+                text = "草稿确认 / 手机输入法直输",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.inkPrimary,
+            )
+            OutlinedTextField(
+                value = editValue,
+                onValueChange = { editValue = it },
+                placeholder = { Text("可使用讯飞 / 豆包 / Gboard 语音输入或编辑草稿...") },
+                minLines = 3,
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("控制台设置", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = p.inkPrimary)
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = p.inkMuted)
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("主题风格（M3 Expressive 柔彩）", fontSize = 12.sp, color = p.inkMuted)
-                    ExpressivePillTabs(
-                        items = listOf(
-                            ThemeMode.LIGHT.name to "柔彩浅色",
-                            ThemeMode.DARK.name to "绒紫深色",
-                            ThemeMode.SYSTEM.name to "跟随系统",
-                        ),
-                        selectedId = themeMode.name,
-                        onSelect = { onChangeTheme(ThemeMode.valueOf(it)) },
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("闲置 AMOLED 防烧屏待机超时", fontSize = 12.sp, color = p.inkMuted)
-                    ExpressivePillTabs(
-                        items = listOf("0" to "关闭", "2" to "2 分钟", "5" to "5 分钟", "10" to "10 分钟"),
-                        selectedId = standbyMinutes.toString(),
-                        onSelect = { onChangeStandby(it.toIntOrNull() ?: 5) },
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("光标滑板步进灵敏度（越小越灵敏）", fontSize = 12.sp, color = p.inkMuted)
-                    Slider(
-                        value = trackpadStepPx,
-                        onValueChange = onChangeTrackpadStep,
-                        valueRange = 18f..64f,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text("插电常亮防熄屏", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.inkPrimary)
-                        Text("配合超时极暗时钟实现安全长亮", fontSize = 11.sp, color = p.inkMuted)
-                    }
-                    Switch(checked = keepScreenOn, onCheckedChange = onChangeKeepScreenOn)
-                }
-
-                // Xiaomi / MIUI background keep-alive helper
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = p.tileSecondaryBg,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            "小米 MIUI 稳连保活快捷入口",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = p.tileSecondaryInk,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = { openMiuiBatteryPolicy(context) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("省电无限制", fontSize = 12.sp)
-                            }
-                            FilledTonalButton(
-                                onClick = { openMiuiAutoStart(context) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("MIUI 自启动", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Muse_Helm Android V1.0.0", fontSize = 12.sp, color = p.inkMuted)
-                    TextButton(onClick = {
-                        onDismiss()
-                        onOpenConnect()
-                    }) {
-                        Text("切换主机 / 重新配对")
-                    }
-                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+                Spacer(Modifier.weight(1f))
+                FilledTonalButton(
+                    onClick = { onSend(editValue, false) },
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("仅上屏") }
+                Button(
+                    onClick = { onSend(editValue, true) },
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("上屏 + 回车") }
             }
         }
     }

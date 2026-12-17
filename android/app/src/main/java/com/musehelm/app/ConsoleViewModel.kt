@@ -40,6 +40,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _trackpadStepPx = MutableStateFlow(prefs.trackpadStepPx)
     val trackpadStepPx = _trackpadStepPx.asStateFlow()
 
+    private val _mouseSpeed = MutableStateFlow(prefs.mouseSpeed)
+    val mouseSpeed = _mouseSpeed.asStateFlow()
+
     private val _keepScreenOn = MutableStateFlow(prefs.keepScreenOn)
     val keepScreenOn = _keepScreenOn.asStateFlow()
 
@@ -67,6 +70,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _wakePulse = MutableStateFlow(0L)
     val wakePulse = _wakePulse.asStateFlow()
 
+    @Volatile
     private var lastTouchAt = System.currentTimeMillis()
 
     init {
@@ -278,6 +282,11 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun setTrackpadStepPx(px: Float) {
         prefs.trackpadStepPx = px
         _trackpadStepPx.value = px
+    }
+
+    fun setMouseSpeed(speed: Float) {
+        prefs.mouseSpeed = speed
+        _mouseSpeed.value = speed
     }
 
     fun setKeepScreenOn(on: Boolean) {

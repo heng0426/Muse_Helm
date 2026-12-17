@@ -2,72 +2,126 @@ package com.musehelm.app.haptics
 
 import android.content.Context
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 
 /**
- * Tactile feedback tuned for Xiaomi 11's flagship X-Axis Linear Motor (Android 11 / API 30+).
+ * Tactile feedback engine tuned for Xiaomi 11's flagship X-Axis Linear Motor (Android 14 / HyperOS)
+ * with USAGE_TOUCH attributes so system haptic channels always deliver crisp mechanical clicks.
  */
 class HapticEngine(context: Context) {
-    @Suppress("DEPRECATION")
-    private val vibrator: Vibrator? = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    private val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+    } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+    }
 
-    fun cursorTick() {
+    private fun vibrateTouch(effect: VibrationEffect) {
         val v = vibrator ?: return
         if (!v.hasVibrator()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val comp = VibrationEffect.startComposition()
-                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.45f)
-                .compose()
-            v.vibrate(comp)
-        } else {
-            v.vibrate(VibrationEffect.createOneShot(10, 60))
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_TOUCH)
+                    .build()
+                v.vibrate(effect, attrs)
+            } else {
+                v.vibrate(effect)
+            }
         }
     }
 
-    fun buttonClick() {
-        val v = vibrator ?: return
-        if (!v.hasVibrator()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val comp = VibrationEffect.startComposition()
-                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.72f)
-                .compose()
-            v.vibrate(comp)
-        } else {
-            v.vibrate(VibrationEffect.createOneShot(16, 120))
+    private fun supportsPrimitive(primitive: Int): Boolean {
+        val v = vibrator ?: return false
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            runCatching { v.areAllPrimitivesSupported(primitive) }.getOrDefault(false)
+    }
+
+    /** Crisp mechanical keycap press-down feedback. */
+    fun keyDown() {
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK) ->
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.65f)
+                    .compose()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            else -> VibrationEffect.createOneShot(8, 90)
         }
+        vibrateTouch(effect)
+    }
+
+    /** Ultra-subtle caret stepping detent on the dot-grid trackpad. */
+    fun cursorTick() {
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK) ->
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.42f)
+                    .compose()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            else -> VibrationEffect.createOneShot(7, 65)
+        }
+        vibrateTouch(effect)
+    }
+
+    /** Satisfying tactile confirmation click for macros, tabs, and mouse clicks. */
+    fun buttonClick() {
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK) ->
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.78f)
+                    .compose()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+            else -> VibrationEffect.createOneShot(14, 140)
+        }
+        vibrateTouch(effect)
+    }
+
+    /** Distinct heavier snap when toggling mode (Cursor <-> Mouse, Shift lock, Mute). */
+    fun modeToggle() {
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+            else -> VibrationEffect.createOneShot(18, 175)
+        }
+        vibrateTouch(effect)
     }
 
     fun voiceStart() {
-        val v = vibrator ?: return
-        if (!v.hasVibrator()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val comp = VibrationEffect.startComposition()
-                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.78f)
-                .compose()
-            v.vibrate(comp)
-        } else {
-            v.vibrate(VibrationEffect.createOneShot(24, 160))
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE) ->
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.82f)
+                    .compose()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+            else -> VibrationEffect.createOneShot(24, 170)
         }
+        vibrateTouch(effect)
     }
 
     fun voiceDone() {
-        val v = vibrator ?: return
-        if (!v.hasVibrator()) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val comp = VibrationEffect.startComposition()
-                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.55f)
-                .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.75f, 55)
-                .compose()
-            v.vibrate(comp)
-        } else {
-            v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 18, 45, 16), -1))
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK) &&
+                supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK) ->
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.62f)
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.80f, 50)
+                    .compose()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK)
+            else -> VibrationEffect.createWaveform(longArrayOf(0, 16, 45, 16), -1)
         }
+        vibrateTouch(effect)
     }
 
     fun notifyAlert() {
-        val v = vibrator ?: return
-        if (!v.hasVibrator()) return
-        v.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 110, 80, 140, 80, 160), -1))
+        vibrateTouch(VibrationEffect.createWaveform(longArrayOf(0, 90, 70, 120, 70, 140), -1))
     }
 }

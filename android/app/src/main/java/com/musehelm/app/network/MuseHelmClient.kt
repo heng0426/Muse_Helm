@@ -12,13 +12,34 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ByteString
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.SocketFactory
+
+/** Forces TCP_NODELAY on every socket so 120Hz trackpad/mouse frames never stall in Nagle buffers. */
+private class NoDelaySocketFactory : SocketFactory() {
+    private val delegate = getDefault()
+
+    private fun Socket.tune(): Socket = apply {
+        runCatching { tcpNoDelay = true }
+    }
+
+    override fun createSocket(): Socket = delegate.createSocket().tune()
+    override fun createSocket(host: String?, port: Int): Socket = delegate.createSocket(host, port).tune()
+    override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+        delegate.createSocket(host, port, localHost, localPort).tune()
+    override fun createSocket(host: InetAddress?, port: Int): Socket = delegate.createSocket(host, port).tune()
+    override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+        delegate.createSocket(address, port, localAddress, localPort).tune()
+}
 
 class MuseHelmClient(private val scope: CoroutineScope) {
     private val client = OkHttpClient.Builder()
+        .socketFactory(NoDelaySocketFactory())
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
@@ -328,12 +349,44 @@ class MuseHelmClient(private val scope: CoroutineScope) {
 
     fun cursorKey(key: String) = sendJson("cursor.key", JSONObject().put("key", key))
 
-    fun mouseMove(dx: Int, dy: Int) = sendJson("mouse.move", JSONObject().put("dx", dx).put("dy", dy))
+    /**
+     * Zero-allocation 5-byte binary frame `[0x02][dx: i16 LE][dy: i16 LE]` for 120Hz butter-smooth mouse motion.
+     */
+    fun mouseMove(dx: Int, dy: Int) {
+        if (dx == 0 && dy == 0) return
+        val socket = ws ?: return
+        val cx = dx.coerceIn(-32000, 32000)
+        val cy = dy.coerceIn(-32000, 32000)
+        socket.send(
+            ByteString.of(
+                0x02.toByte(),
+                (cx and 0xFF).toByte(),
+                ((cx shr 8) and 0xFF).toByte(),
+                (cy and 0xFF).toByte(),
+                ((cy shr 8) and 0xFF).toByte(),
+            ),
+        )
+    }
 
     fun mouseClick(button: String = "left", action: String = "click") =
         sendJson("mouse.click", JSONObject().put("button", button).put("action", action))
 
+    /** Discrete wheel clicks (1 = 120 wheel units). */
     fun mouseScroll(dy: Int) = sendJson("mouse.scroll", JSONObject().put("dy", dy))
+
+    /** Smooth high-resolution 3-byte binary wheel frame `[0x03][wheelDelta: i16 LE]` for 2-finger trackpad scroll. */
+    fun mouseScrollSmooth(wheelDelta: Int) {
+        if (wheelDelta == 0) return
+        val socket = ws ?: return
+        val d = wheelDelta.coerceIn(-32000, 32000)
+        socket.send(
+            ByteString.of(
+                0x03.toByte(),
+                (d and 0xFF).toByte(),
+                ((d shr 8) and 0xFF).toByte(),
+            ),
+        )
+    }
 
     fun injectText(text: String, autoEnter: Boolean, source: String = "ime") {
         sendJson(

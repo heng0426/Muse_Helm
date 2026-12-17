@@ -1,5 +1,6 @@
 package com.musehelm.app.model
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -27,6 +28,7 @@ enum class ThemeMode {
     SYSTEM,
 }
 
+@Immutable
 data class DiscoveredHost(
     val name: String,
     val host: String,
@@ -84,6 +86,7 @@ data class PairQrPayload(
     }
 }
 
+@Immutable
 data class CustomButton(
     val id: String,
     val label: String,
@@ -94,6 +97,7 @@ data class CustomButton(
     val target: String,
 )
 
+@Immutable
 data class SceneProfile(
     val id: String,
     val name: String,
@@ -101,6 +105,7 @@ data class SceneProfile(
     val buttons: List<CustomButton>,
 )
 
+@Immutable
 data class AppAudioSession(
     val id: String,
     val pid: Int,
@@ -111,12 +116,14 @@ data class AppAudioSession(
     val active: Boolean,
 )
 
+@Immutable
 data class VolumeState(
     val master: Float = 0.5f,
     val muted: Boolean = false,
     val sessions: List<AppAudioSession> = emptyList(),
 )
 
+@Immutable
 data class MediaSource(
     val id: String,
     val kind: String,
@@ -135,6 +142,7 @@ data class MediaSource(
     val siteAdapter: String?,
 )
 
+@Immutable
 data class MediaState(
     val activeSourceId: String? = null,
     val locked: Boolean = false,
@@ -142,6 +150,7 @@ data class MediaState(
     val sources: List<MediaSource> = emptyList(),
 )
 
+@Immutable
 data class HudStats(
     val foregroundApp: String = "",
     val foregroundTitle: String = "",
@@ -152,6 +161,7 @@ data class HudStats(
     val autoSwitchProfiles: Boolean = true,
 )
 
+@Immutable
 data class VoiceSummary(
     val engine: String = "sensevoice_local",
     val localModelReady: Boolean = false,
@@ -159,6 +169,7 @@ data class VoiceSummary(
     val glossaryCount: Int = 0,
 )
 
+@Immutable
 data class NotifyBanner(
     val id: String,
     val title: String,
@@ -169,6 +180,7 @@ data class NotifyBanner(
     val timestamp: Long,
 )
 
+@Immutable
 data class VoiceResultBanner(
     val sessionId: Int,
     val rawText: String,
@@ -178,6 +190,7 @@ data class VoiceResultBanner(
     val elapsedMs: Long,
 )
 
+@Immutable
 data class ConsoleSnapshot(
     val serverName: String = "",
     val profiles: List<SceneProfile> = emptyList(),

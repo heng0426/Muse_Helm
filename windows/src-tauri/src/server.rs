@@ -26,6 +26,8 @@ use uuid::Uuid;
 
 const WEB_LITE_HTML: &str = include_str!("../../../web-lite/index.html");
 const BINARY_FRAME_PCM_16K: u8 = 0x01;
+const BINARY_FRAME_MOUSE_MOVE: u8 = 0x02;
+const BINARY_FRAME_MOUSE_SCROLL: u8 = 0x03;
 const MAX_PCM_BYTES: usize = 16000 * 2 * 120; // 120 seconds safety cap
 
 pub fn start_http_ws_server(state: Arc<AppState>) {
@@ -397,13 +399,32 @@ async fn handle_console_ws(socket: WebSocket, state: Arc<AppState>, device_id: S
                 handle_console_json(&state, &direct_tx, &mut voice_sessions, txt.as_str()).await;
             }
             Message::Binary(bin) => {
-                if bin.len() >= 5 && bin[0] == BINARY_FRAME_PCM_16K {
-                    let sid = u32::from_le_bytes([bin[1], bin[2], bin[3], bin[4]]);
-                    if let Some(sess) = voice_sessions.get_mut(&sid) {
-                        if sess.pcm_bytes.len() + (bin.len() - 5) <= MAX_PCM_BYTES {
-                            sess.pcm_bytes.extend_from_slice(&bin[5..]);
+                if bin.is_empty() {
+                    continue;
+                }
+                match bin[0] {
+                    BINARY_FRAME_PCM_16K if bin.len() >= 5 => {
+                        let sid = u32::from_le_bytes([bin[1], bin[2], bin[3], bin[4]]);
+                        if let Some(sess) = voice_sessions.get_mut(&sid) {
+                            if sess.pcm_bytes.len() + (bin.len() - 5) <= MAX_PCM_BYTES {
+                                sess.pcm_bytes.extend_from_slice(&bin[5..]);
+                            }
                         }
                     }
+                    BINARY_FRAME_MOUSE_MOVE if bin.len() >= 5 => {
+                        let dx = i16::from_le_bytes([bin[1], bin[2]]) as i32;
+                        let dy = i16::from_le_bytes([bin[3], bin[4]]) as i32;
+                        if dx != 0 || dy != 0 {
+                            input::mouse_move(dx, dy);
+                        }
+                    }
+                    BINARY_FRAME_MOUSE_SCROLL if bin.len() >= 3 => {
+                        let delta = i16::from_le_bytes([bin[1], bin[2]]) as i32;
+                        if delta != 0 {
+                            input::mouse_scroll_raw(delta);
+                        }
+                    }
+                    _ => {}
                 }
             }
             Message::Close(_) => break,

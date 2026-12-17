@@ -6,12 +6,16 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import android.graphics.Color as AndroidColor
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
+import com.musehelm.app.model.ThemeMode
 import com.musehelm.app.service.KeepAliveService
 import com.musehelm.app.ui.screens.DeckScreen
 import com.musehelm.app.ui.screens.QrScannerOverlay
@@ -60,6 +64,22 @@ class MainActivity : ComponentActivity() {
             val keepOn by vm.keepScreenOn.collectAsState()
             val inStandby by vm.inStandby.collectAsState()
             val wakePulse by vm.wakePulse.collectAsState()
+            val sysDark = isSystemInDarkTheme()
+            val isDarkUi = inStandby || when (themeMode) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> sysDark
+            }
+
+            // Keep status/nav bar icons high-contrast for both Light Pastel and Dark Indigo Studio themes
+            SideEffect {
+                val style = if (isDarkUi) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
 
             // Dynamic Keep-Screen-On & AMOLED Standby ultra-low brightness management
             LaunchedEffect(keepOn, inStandby, wakePulse) {

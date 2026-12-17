@@ -331,7 +331,7 @@ pub fn spawn_local_model_install(state: Arc<AppState>) -> Result<(), String> {
     }
     update_progress(&state, true, "正在查询 sherpa-onnx 官方 Windows 运行时...", 2, None);
 
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let model_dir = state.config.read().unwrap().asr.model_dir.clone();
         let res = run_install_pipeline(&state, Path::new(&model_dir)).await;
         match res {
@@ -349,6 +349,45 @@ pub fn spawn_local_model_install(state: Arc<AppState>) -> Result<(), String> {
     });
 
     Ok(())
+}
+
+fn pick_win64_runtime_asset(assets: &[serde_json::Value]) -> Option<String> {
+    let candidates: Vec<(String, String)> = assets
+        .iter()
+        .filter_map(|a| {
+            let name = a.get("name")?.as_str()?;
+            let url = a.get("browser_download_url")?.as_str()?;
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("win-x64")
+                && lower.ends_with(".tar.bz2")
+                && !lower.contains("cuda")
+                && !lower.contains("directml")
+                && !lower.contains("-jni")
+                && !lower.ends_with("-lib.tar.bz2")
+                && !lower.contains("debug")
+            {
+                Some((lower, url.to_string()))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Prefer self-contained static/shared MT Release no-tts runtime (contains bin/sherpa-onnx-offline.exe)
+    let preferred_patterns = [
+        "static-mt-release-no-tts.tar.bz2",
+        "shared-mt-release-no-tts.tar.bz2",
+        "static-mt-release.tar.bz2",
+        "shared-mt-release.tar.bz2",
+        "release-no-tts.tar.bz2",
+        "release.tar.bz2",
+    ];
+    for pat in preferred_patterns {
+        if let Some((_, url)) = candidates.iter().find(|(n, _)| n.contains(pat)) {
+            return Some(url.clone());
+        }
+    }
+    candidates.into_iter().next().map(|(_, u)| u)
 }
 
 async fn run_install_pipeline(state: &AppState, target_root: &Path) -> Result<(), String> {
@@ -380,22 +419,8 @@ async fn run_install_pipeline(state: &AppState, target_root: &Path) -> Result<()
         let asset_url = rel_json
             .get("assets")
             .and_then(|v| v.as_array())
-            .and_then(|arr| {
-                arr.iter().find_map(|a| {
-                    let name = a.get("name")?.as_str()?;
-                    let url = a.get("browser_download_url")?.as_str()?;
-                    if name.contains("win-x64")
-                        && name.ends_with(".tar.bz2")
-                        && !name.contains("cuda")
-                        && !name.contains("directml")
-                    {
-                        Some(url.to_string())
-                    } else {
-                        None
-                    }
-                })
-            })
-            .ok_or_else(|| "未在最新 Release 中找到 win-x64 运行时压缩包".to_string())?;
+            .and_then(|arr| pick_win64_runtime_asset(arr))
+            .ok_or_else(|| "未在最新 Release 中找到 win-x64 可执行运行时压缩包".to_string())?;
 
         let runtime_tar = dl_dir.join("sherpa-onnx-win-x64.tar.bz2");
         download_with_progress(&client, &asset_url, &runtime_tar, state, "下载推理运行时", 5, 30)
@@ -463,25 +488,33 @@ async fn download_with_progress(
     let mut file = fs::File::create(dest).map_err(|e| format!("创建目标文件失败: {e}"))?;
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
+    let mut last_ui_update = std::time::Instant::now();
 
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| format!("{label} 传输中断: {e}"))?;
         file.write_all(&bytes).map_err(|e| e.to_string())?;
         downloaded += bytes.len() as u64;
-        if total > 0 {
-            let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
-            let pct = start_pct + ((end_pct - start_pct) as f64 * ratio) as u8;
-            let mb = downloaded as f64 / (1024.0 * 1024.0);
-            let total_mb = total as f64 / (1024.0 * 1024.0);
-            update_progress(
-                state,
-                true,
-                &format!("{label} ({mb:.1} / {total_mb:.1} MB)"),
-                pct,
-                None,
-            );
+        if last_ui_update.elapsed() >= std::time::Duration::from_millis(180) {
+            last_ui_update = std::time::Instant::now();
+            if total > 0 {
+                let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
+                let pct = start_pct + ((end_pct - start_pct) as f64 * ratio) as u8;
+                let mb = downloaded as f64 / (1024.0 * 1024.0);
+                let total_mb = total as f64 / (1024.0 * 1024.0);
+                update_progress(
+                    state,
+                    true,
+                    &format!("{label} ({mb:.1} / {total_mb:.1} MB)"),
+                    pct,
+                    None,
+                );
+            } else {
+                let mb = downloaded as f64 / (1024.0 * 1024.0);
+                update_progress(state, true, &format!("{label} ({mb:.1} MB)"), start_pct, None);
+            }
         }
     }
+    update_progress(state, true, label, end_pct, None);
     Ok(())
 }
 
@@ -531,5 +564,27 @@ mod tests {
     fn parses_sherpa_json_output() {
         let sample = "utt.wav\n{\"text\": \"帮我重构一下 Tauri 后端\", \"timestamps\": []}\nElapsed: 0.2s";
         assert_eq!(parse_sherpa_stdout(sample), "帮我重构一下 Tauri 后端");
+    }
+
+    #[test]
+    fn picks_release_exe_runtime_not_jni_or_lib() {
+        let assets = vec![
+            serde_json::json!({
+                "name": "sherpa-onnx-v2.0.4-win-x64-jni.tar.bz2",
+                "browser_download_url": "https://example/jni.tar.bz2"
+            }),
+            serde_json::json!({
+                "name": "sherpa-onnx-v2.0.4-win-x64-static-MT-Release-no-tts-lib.tar.bz2",
+                "browser_download_url": "https://example/lib.tar.bz2"
+            }),
+            serde_json::json!({
+                "name": "sherpa-onnx-v2.0.4-win-x64-static-MT-Release-no-tts.tar.bz2",
+                "browser_download_url": "https://example/static-exe.tar.bz2"
+            }),
+        ];
+        assert_eq!(
+            pick_win64_runtime_asset(&assets).as_deref(),
+            Some("https://example/static-exe.tar.bz2")
+        );
     }
 }

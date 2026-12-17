@@ -403,47 +403,43 @@ pub fn mouse_click(button: &str, action: &str) {
         "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
         _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
     };
-    let repeat = if action == "double" { 2 } else { 1 };
-    let mut seq = Vec::with_capacity(repeat * 2);
-    for _ in 0..repeat {
-        seq.push(INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
-                    mouseData: 0,
-                    dwFlags: down,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
+    let make_mouse = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
             },
-        });
-        seq.push(INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
-                    mouseData: 0,
-                    dwFlags: up,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        });
+        },
+    };
+    match action {
+        "down" => send_inputs(&[make_mouse(down)]),
+        "up" => send_inputs(&[make_mouse(up)]),
+        "double" => send_inputs(&[
+            make_mouse(down),
+            make_mouse(up),
+            make_mouse(down),
+            make_mouse(up),
+        ]),
+        _ => send_inputs(&[make_mouse(down), make_mouse(up)]),
     }
-    send_inputs(&seq);
 }
 
-pub fn mouse_scroll(dy: i32) {
+pub fn mouse_scroll_raw(wheel_delta: i32) {
+    if wheel_delta == 0 {
+        return;
+    }
     let inp = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
                 dx: 0,
                 dy: 0,
-                mouseData: (dy * 120) as u32,
+                mouseData: wheel_delta as u32,
                 dwFlags: MOUSEEVENTF_WHEEL,
                 time: 0,
                 dwExtraInfo: 0,
@@ -451,6 +447,10 @@ pub fn mouse_scroll(dy: i32) {
         },
     };
     send_inputs(&[inp]);
+}
+
+pub fn mouse_scroll(dy: i32) {
+    mouse_scroll_raw(dy * 120);
 }
 
 pub fn send_chord(keys: &[VIRTUAL_KEY]) {
