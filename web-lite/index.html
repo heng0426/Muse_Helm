@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Muse_Helm Web 伴生控制台</title>
+  <style>
+    :root {
+      --bg: linear-gradient(135deg, #f4f1ff 0%, #ecfeff 52%, #f0fdf4 100%);
+      --card: rgba(255, 255, 255, 0.88);
+      --border: rgba(99, 102, 241, 0.16);
+      --text: #1e1b4b;
+      --muted: #64748b;
+      --accent: #6366f1;
+      --accent-soft: #ede9fe;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 14px;
+      box-shadow: 0 8px 24px rgba(99, 102, 241, 0.08);
+    }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .between { justify-content: space-between; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: var(--accent-soft); color: var(--accent); border: none; cursor: pointer;
+    }
+    .pill.active { background: var(--accent); color: #fff; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+    .dot.ok { background: #22c55e; }
+    .btn {
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      border-radius: 16px; padding: 11px 14px; font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: transform 140ms ease, background 140ms ease;
+    }
+    .btn:active { transform: scale(0.95); }
+    .btn.primary { background: linear-gradient(135deg, #6366f1, #06b6d4); color: #fff; border: none; }
+    .btn.danger { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+    .input {
+      width: 100%; border: 1px solid var(--border); border-radius: 14px;
+      padding: 10px 12px; font-size: 14px; background: #fff; color: var(--text);
+    }
+    .pad {
+      height: 110px; border-radius: 18px; border: 1.5px dashed rgba(99, 102, 241, 0.35);
+      background: radial-gradient(rgba(99, 102, 241, 0.14) 1px, transparent 1px);
+      background-size: 14px 14px;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 13px; touch-action: none; user-select: none;
+    }
+    .slider { width: 100%; accent-color: var(--accent); }
+    .muted { color: var(--muted); font-size: 12px; }
+    .toast {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      background: #1e1b4b; color: #fff; padding: 9px 16px; border-radius: 999px;
+      font-size: 13px; opacity: 0; pointer-events: none; transition: opacity 200ms;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- HUD -->
+    <div class="card row between">
+      <div class="row">
+        <span id="dot" class="dot"></span>
+        <strong id="status-text">未连接</strong>
+        <span id="rtt" class="muted">-- ms</span>
+      </div>
+      <div class="row">
+        <span id="fg-app" class="muted">等待状态...</span>
+        <button class="pill" id="btn-rebind">重新配对</button>
+      </div>
+    </div>
+
+    <!-- Pairing Panel -->
+    <div id="pair-card" class="card" style="display:none;">
+      <div style="font-weight:700;margin-bottom:8px;">配对到电脑端 Muse_Helm</div>
+      <div class="row">
+        <input id="pair-code" class="input" style="flex:1;min-width:140px;" placeholder="输入 PC 端 6 位配对码" />
+        <button id="btn-pair" class="btn primary">连接</button>
+      </div>
+      <div class="muted" style="margin-top:6px;">提示：扫描 PC 端 Web 二维码会自动带入配对码。</div>
+    </div>
+
+    <!-- Voice / IME Input -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>文字 / 输入法语音直输电脑</strong>
+        <label class="muted row" style="gap:4px;">
+          <input type="checkbox" id="chk-enter" checked /> 发送后自动回车
+        </label>
+      </div>
+      <div class="row">
+        <input id="text-input" class="input" style="flex:1;min-width:180px;" placeholder="点此使用手机输入法语音或键盘输入..." />
+        <button id="btn-send-text" class="btn primary">上屏</button>
+      </div>
+    </div>
+
+    <!-- Cursor Control -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>文字光标滑板与编辑键</strong>
+        <button id="btn-mouse" class="pill">切换临时鼠标</button>
+      </div>
+      <div id="touchpad" class="pad">单指左右/上下滑动移动电脑光标</div>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn" data-key="home">Home</button>
+        <button class="btn" data-key="end">End</button>
+        <button class="btn" data-key="backspace">退格</button>
+        <button class="btn" data-key="delete_word">删词</button>
+        <button class="btn" data-key="enter">回车</button>
+        <button class="btn" data-key="undo">撤销</button>
+        <button class="btn" data-key="select_all">全选</button>
+      </div>
+    </div>
+
+    <!-- Profiles & Custom Macros -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>自定义场景按键</strong>
+        <div id="scene-tabs" class="row"></div>
+      </div>
+      <div id="macro-grid" class="grid"></div>
+    </div>
+
+    <!-- Volume & Multi-Source Media -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>音量与多源媒体控制</strong>
+        <button id="btn-mute" class="pill">静音</button>
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <span class="muted">主音量</span>
+        <input id="master-vol" type="range" min="0" max="100" value="50" class="slider" style="flex:1;" />
+        <span id="master-vol-txt" class="muted" style="width:36px;text-align:right;">50%</span>
+      </div>
+      <div id="media-sources" class="row" style="margin-bottom:8px;"></div>
+      <div id="media-title" style="font-weight:600;margin-bottom:6px;" class="muted">暂无活跃媒体源</div>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn" id="m-prev">上一集</button>
+        <button class="btn primary" id="m-play">播放 / 暂停</button>
+        <button class="btn" id="m-next">下一集</button>
+        <button class="btn" id="m-back">-10s</button>
+        <button class="btn" id="m-fwd">+10s</button>
+      </div>
+      <div class="row">
+        <span id="m-pos" class="muted">00:00</span>
+        <input id="m-seek" type="range" min="0" max="100" value="0" class="slider" style="flex:1;" />
+        <span id="m-dur" class="muted">00:00</span>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const TOKEN_KEY = 'muse_helm_web_token';
+    let ws = null;
+    let snapshot = null;
+    let mouseMode = false;
+    let pingTimer = null;
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function send(type, payload = {}) {
+      if (!ws || ws.readyState !== 1) return;
+      ws.send(JSON.stringify({ v: 1, type, ts: Date.now(), payload }));
+    }
+
+    function fmtTime(sec) {
+      if (!sec || !isFinite(sec)) return '00:00';
+      const s = Math.max(0, Math.floor(sec));
+      const m = Math.floor(s / 60);
+      return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    async function exchangeCode(code) {
+      try {
+        const res = await fetch('/api/pair/exchange', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: code.trim().toUpperCase(),
+            deviceName: 'Web 浏览器 (' + (navigator.platform || 'Mobile') + ')',
+            platform: 'web'
+          })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        localStorage.setItem(TOKEN_KEY, data.deviceToken);
+        document.getElementById('pair-card').style.display = 'none';
+        history.replaceState({}, '', '/');
+        connect(data.deviceToken);
+      } catch (e) {
+        toast('配对失败：' + e.message);
+      }
+    }
+
+    function connect(token) {
+      if (!token) {
+        document.getElementById('pair-card').style.display = 'block';
+        return;
+      }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws/console?token=${encodeURIComponent(token)}`);
+      ws.onopen = () => {
+        document.getElementById('dot').classList.add('ok');
+        document.getElementById('status-text').textContent = '已连接';
+        send('hello', { deviceName: 'Web 控制台', platform: 'web', capabilities: ['web_lite'] });
+        clearInterval(pingTimer);
+        pingTimer = setInterval(() => send('ping', { clientTs: Date.now() }), 3000);
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'pong') {
+          document.getElementById('rtt').textContent = `${Date.now() - (msg.payload.clientTs || Date.now())} ms`;
+        } else if (msg.type === 'state.snapshot') {
+          snapshot = msg.payload;
+          renderAll();
+        } else if (msg.type === 'profiles.updated' && snapshot) {
+          Object.assign(snapshot, msg.payload);
+          renderProfiles();
+        } else if (msg.type === 'volume.updated' && snapshot) {
+          snapshot.volume = msg.payload.volume;
+          renderVolume();
+        } else if (msg.type === 'media.updated' && snapshot) {
+          snapshot.media = msg.payload.media;
+          renderMedia();
+        } else if (msg.type === 'hud.stats' && snapshot) {
+          snapshot.hud = msg.payload.hud;
+          renderHud();
+        } else if (msg.type === 'input.blocked_uipi') {
+          toast('前台窗口为管理员权限，请在 PC 端提权重启');
+        } else if (msg.type === 'notify.push') {
+          toast(`通知：${msg.payload.title} - ${msg.payload.body}`);
+        }
+      };
+      ws.onclose = (ev) => {
+        document.getElementById('dot').classList.remove('ok');
+        document.getElementById('status-text').textContent = '重连中...';
+        clearInterval(pingTimer);
+        if (ev.code === 4401) {
+          localStorage.removeItem(TOKEN_KEY);
+          document.getElementById('pair-card').style.display = 'block';
+          return;
+        }
+        setTimeout(() => connect(localStorage.getItem(TOKEN_KEY)), 1500);
+      };
+    }
+
+    function renderAll() {
+      renderHud();
+      renderProfiles();
+      renderVolume();
+      renderMedia();
+    }
+
+    function renderHud() {
+      if (!snapshot?.hud) return;
+      document.getElementById('fg-app').textContent =
+        `${snapshot.hud.foregroundApp || 'Desktop'} · CPU ${Math.round(snapshot.hud.cpuPercent || 0)}%`;
+    }
+
+    function renderProfiles() {
+      if (!snapshot?.profiles) return;
+      const tabs = document.getElementById('scene-tabs');
+      tabs.innerHTML = '';
+      snapshot.profiles.forEach(p => {
+        const b = document.createElement('button');
+        b.className = 'pill' + (p.id === snapshot.activeProfileId ? ' active' : '');
+        b.textContent = p.name;
+        b.onclick = () => send('profile.select', { profileId: p.id, lockAutoSwitch: true });
+        tabs.appendChild(b);
+      });
+      const active = snapshot.profiles.find(p => p.id === snapshot.activeProfileId) || snapshot.profiles[0];
+      const grid = document.getElementById('macro-grid');
+      grid.innerHTML = '';
+      (active?.buttons || []).forEach(btn => {
+        const el = document.createElement('button');
+        el.className = 'btn' + (btn.color === 'primary' ? ' primary' : btn.color === 'danger' ? ' danger' : '');
+        el.innerHTML = `<div>${btn.label}</div><div class="muted" style="font-weight:400;opacity:0.8;">${btn.subtitle || ''}</div>`;
+        el.onclick = () => send('macro.run', { profileId: active.id, buttonId: btn.id });
+        grid.appendChild(el);
+      });
+    }
+
+    function renderVolume() {
+      if (!snapshot?.volume) return;
+      const pct = Math.round((snapshot.volume.master || 0) * 100);
+      document.getElementById('master-vol').value = pct;
+      document.getElementById('master-vol-txt').textContent = pct + '%';
+      const muteBtn = document.getElementById('btn-mute');
+      muteBtn.textContent = snapshot.volume.muted ? '已静音' : '静音';
+      muteBtn.classList.toggle('active', !!snapshot.volume.muted);
+    }
+
+    function renderMedia() {
+      if (!snapshot?.media) return;
+      const wrap = document.getElementById('media-sources');
+      wrap.innerHTML = '';
+      const sources = snapshot.media.sources || [];
+      sources.forEach(s => {
+        const b = document.createElement('button');
+        b.className = 'pill' + (s.id === snapshot.media.activeSourceId ? ' active' : '');
+        b.textContent = `${s.status === 'playing' ? '▶ ' : ''}${s.badge || s.appName}`;
+        b.onclick = () => send('media.select', { sourceId: s.id });
+        wrap.appendChild(b);
+      });
+      const cur = sources.find(s => s.id === snapshot.media.activeSourceId) || sources[0];
+      const titleEl = document.getElementById('media-title');
+      if (!cur) {
+        titleEl.textContent = '暂无活跃媒体源';
+        return;
+      }
+      titleEl.textContent = `${cur.appName} · ${cur.title || '未知标题'}`;
+      document.getElementById('m-pos').textContent = fmtTime(cur.positionSec);
+      document.getElementById('m-dur').textContent = fmtTime(cur.durationSec);
+      const seek = document.getElementById('m-seek');
+      seek.disabled = !cur.canSeek || !cur.durationSec;
+      seek.max = Math.max(1, Math.round(cur.durationSec || 100));
+      seek.value = Math.round(cur.positionSec || 0);
+    }
+
+    // Bind events
+    document.getElementById('btn-pair').onclick = () => exchangeCode(document.getElementById('pair-code').value);
+    document.getElementById('btn-rebind').onclick = () => {
+      localStorage.removeItem(TOKEN_KEY);
+      document.getElementById('pair-card').style.display = 'block';
+    };
+    document.getElementById('btn-send-text').onclick = () => {
+      const inp = document.getElementById('text-input');
+      if (!inp.value) return;
+      send('text.inject', { text: inp.value, autoEnter: document.getElementById('chk-enter').checked, source: 'ime' });
+      inp.value = '';
+    };
+    document.getElementById('text-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('btn-send-text').click();
+    });
+    document.querySelectorAll('[data-key]').forEach(b => {
+      b.onclick = () => send('cursor.key', { key: b.dataset.key });
+    });
+    document.getElementById('btn-mouse').onclick = (e) => {
+      mouseMode = !mouseMode;
+      e.target.classList.toggle('active', mouseMode);
+      e.target.textContent = mouseMode ? '切回文字光标' : '切换临时鼠标';
+      document.getElementById('touchpad').textContent = mouseMode ? '单指移动鼠标 · 轻点左键' : '单指左右/上下滑动移动电脑光标';
+    };
+
+    // Touchpad
+    const pad = document.getElementById('touchpad');
+    let lx = 0, ly = 0, ax = 0, ay = 0, moved = false;
+    pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture(e.pointerId); lx = e.clientX; ly = e.clientY; ax = 0; ay = 0; moved = false; });
+    pad.addEventListener('pointermove', (e) => {
+      if (!(e.buttons & 1)) return;
+      const dx = e.clientX - lx, dy = e.clientY - ly;
+      lx = e.clientX; ly = e.clientY;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) moved = true;
+      if (mouseMode) {
+        send('mouse.move', { dx: Math.round(dx * 1.6), dy: Math.round(dy * 1.6) });
+      } else {
+        ax += dx; ay += dy;
+        while (Math.abs(ax) >= 16) {
+          send('cursor.step', { direction: ax > 0 ? 'right' : 'left', count: 1 });
+          ax -= Math.sign(ax) * 16;
+        }
+        while (Math.abs(ay) >= 22) {
+          send('cursor.step', { direction: ay > 0 ? 'down' : 'up', count: 1 });
+          ay -= Math.sign(ay) * 22;
+        }
+      }
+    });
+    pad.addEventListener('pointerup', () => {
+      if (mouseMode && !moved) send('mouse.click', { button: 'left', action: 'click' });
+    });
+
+    document.getElementById('master-vol').oninput = (e) => {
+      const v = Number(e.target.value) / 100;
+      document.getElementById('master-vol-txt').textContent = e.target.value + '%';
+      send('volume.set_master', { volume: v });
+    };
+    document.getElementById('btn-mute').onclick = () => send('volume.toggle_mute');
+    document.getElementById('m-prev').onclick = () => send('media.control', { action: 'prev' });
+    document.getElementById('m-play').onclick = () => send('media.control', { action: 'play_pause' });
+    document.getElementById('m-next').onclick = () => send('media.control', { action: 'next' });
+    document.getElementById('m-back').onclick = () => send('media.control', { action: 'seek_by', value: -10 });
+    document.getElementById('m-fwd').onclick = () => send('media.control', { action: 'seek_by', value: 10 });
+    document.getElementById('m-seek').onchange = (e) => send('media.control', { action: 'seek_to', value: Number(e.target.value) });
+
+    // Auto-pair if ?code= present
+    const params = new URLSearchParams(location.search);
+    const urlCode = params.get('code');
+    const saved = localStorage.getItem(TOKEN_KEY);
+    if (urlCode) {
+      document.getElementById('pair-code').value = urlCode;
+      exchangeCode(urlCode);
+    } else if (saved) {
+      connect(saved);
+    } else {
+      document.getElementById('pair-card').style.display = 'block';
+    }
+  </script>
+</body>
+</html>
