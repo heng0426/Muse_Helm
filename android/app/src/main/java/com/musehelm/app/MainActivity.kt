@@ -117,6 +117,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         vm.noteUserInteraction()
         vm.client.reconnectNow()
+        vm.onHostResumed(this)
     }
 
     override fun onDestroy() {

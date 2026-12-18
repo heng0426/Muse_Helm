@@ -269,6 +269,7 @@ impl AppState {
         let media = self.media.read().unwrap().clone();
         let hud = self.hud.read().unwrap().clone();
         let voice = self.voice_summary();
+        let android_update = crate::android_update::resolve_android_update().map(|(m, _)| m);
 
         serde_json::json!({
             "serverName": cfg.server_name,
@@ -279,6 +280,7 @@ impl AppState {
             "media": media,
             "voice": voice,
             "hud": hud,
+            "androidUpdate": android_update,
         })
     }
 }

@@ -163,6 +163,17 @@ export interface ModelInstallProgress {
   error: string | null;
 }
 
+export interface AndroidUpdateManifest {
+  versionCode: number;
+  versionName: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  minSdk: number;
+  changelog: string[];
+  publishedAt: string | null;
+}
+
 export interface DashboardPayload {
   config: AppConfig;
   endpoints: NetworkEndpoints;
@@ -176,6 +187,7 @@ export interface DashboardPayload {
   systemProxy: string | null;
   configDir: string;
   appVersion: string;
+  androidUpdate: AndroidUpdateManifest | null;
 }
 
 export interface AdbTunnelResult {

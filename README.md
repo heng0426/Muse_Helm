@@ -4,7 +4,7 @@
 
 ---
 
-## 核心特性（V1.0.0）
+## 核心特性（V1.2.0）
 
 1. **双模式语音输入文字**：
    - 主模式：手机原生 `AudioRecord`（16kHz PCM 二进制低延迟推流，无视局域网 HTTP 限制），支持 **按住说话（PTT）** + **点击锁定长录**，PC 端内置插件化 ASR（**本地离线 SenseVoice-Small ONNX** 一键下载至 `D:\Develop\AI-Cache\muse-helm\` + **云端 OpenAI/SiliconFlow/Groq 兼容 API**），配本地 **Vibe Coding 编程热词表** 与预留云端 LLM 口语纠偏开关。
@@ -25,6 +25,7 @@
    - **AMOLED 极暗防烧屏待机**（仅超时或手动进入时切纯黑微移时钟，正常亮屏清爽通透）。
    - **本地通知回传 Webhook（`POST /api/notify`）**：构建完成或 AI Agent 跑完后自动亮屏+震动唤醒手机提醒。
    - **无线 + USB 极速互备**：局域网 Wi-Fi（mDNS + UDP 自动发现 + 离线扫码配对 + Token 鉴权）+ Tailscale + 一键 `adb reverse` 有线极速通道。
+   - **Android 局域网无线一键升级（LAN OTA）**：PC 端自动识别同目录 `Muse_Helm-android.apk` + `android-update.json` 并通过已配对通道流式直推，手机端四重校验（大小/SHA-256/包名版本/签名指纹）后一键覆盖安装，支持取消下载与导出到下载目录手动安装兜底。
 
 ---
 

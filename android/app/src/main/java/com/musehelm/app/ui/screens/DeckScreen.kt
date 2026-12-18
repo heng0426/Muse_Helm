@@ -53,6 +53,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +70,8 @@ import com.musehelm.app.model.VoiceUiState
 import com.musehelm.app.ui.components.*
 import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.LocalExpressivePalette
+import com.musehelm.app.update.ApkInstaller
+import com.musehelm.app.update.UpdateUiState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -87,6 +90,7 @@ fun DeckScreen(
     onRequestQrScan: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
+    val hostContext = LocalContext.current
     val config = LocalConfiguration.current
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -112,6 +116,8 @@ fun DeckScreen(
     val scanning by vm.scanningLan.collectAsState()
     val pairingBusy by vm.pairingBusy.collectAsState()
     val pairError by vm.pairError.collectAsState()
+    val updateState by vm.updater.uiState.collectAsState()
+    val availableUpdate by vm.updater.availableUpdate.collectAsState()
 
     var showConnect by remember { mutableStateOf(!vm.prefs.hasCredentials()) }
     var showSettings by remember { mutableStateOf(false) }
@@ -259,15 +265,27 @@ fun DeckScreen(
                                 vm.enterStandbyNow()
                             },
                         )
-                        TopCircleButton(
-                            icon = Icons.Rounded.Tune,
-                            contentDescription = "设置",
-                            onClick = {
-                                vm.noteUserInteraction()
-                                vm.haptics.buttonClick()
-                                showSettings = true
-                            },
-                        )
+                        Box {
+                            TopCircleButton(
+                                icon = Icons.Rounded.Tune,
+                                contentDescription = "设置",
+                                onClick = {
+                                    vm.noteUserInteraction()
+                                    vm.haptics.buttonClick()
+                                    showSettings = true
+                                },
+                            )
+                            if (availableUpdate != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 3.dp, end = 3.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(p.accentCoral),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -799,8 +817,36 @@ fun DeckScreen(
                 onChangeTrackpadStep = { vm.setTrackpadStepPx(it) },
                 onChangeMouseSpeed = { vm.setMouseSpeed(it) },
                 onChangeKeepScreenOn = { vm.setKeepScreenOn(it) },
+                availableUpdate = availableUpdate,
+                updateChecking = updateState is UpdateUiState.Checking,
+                onCheckUpdate = {
+                    showSettings = false
+                    vm.checkAppUpdate()
+                },
+                onOpenUpdateDialog = { vm.updater.openAvailableDialog() },
                 onOpenConnect = { showConnect = true },
                 onDismiss = { showSettings = false },
+            )
+        }
+
+        if (updateState is UpdateUiState.Available ||
+            updateState is UpdateUiState.Downloading ||
+            updateState is UpdateUiState.Verifying ||
+            updateState is UpdateUiState.NeedsPermission ||
+            updateState is UpdateUiState.Installing ||
+            updateState is UpdateUiState.Failed
+        ) {
+            UpdateDialog(
+                state = updateState,
+                onStartUpdate = { manifest -> vm.startAppUpdate(hostContext, manifest) },
+                onCancelDownload = { vm.updater.cancelActiveTask() },
+                onSkip = { manifest -> vm.updater.skipVersion(manifest) },
+                onOpenPermission = {
+                    runCatching { hostContext.startActivity(ApkInstaller.permissionIntent(hostContext)) }
+                },
+                onExportManual = { manifest -> vm.updater.exportManualInstall(manifest) },
+                onRetryCheck = { vm.checkAppUpdate() },
+                onDismiss = { vm.updater.dismissDialog() },
             )
         }
 

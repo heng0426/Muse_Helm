@@ -1,6 +1,7 @@
 package com.musehelm.app
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.musehelm.app.audio.VoiceRecorderEngine
@@ -9,6 +10,8 @@ import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.*
 import com.musehelm.app.network.DiscoveryClient
 import com.musehelm.app.network.MuseHelmClient
+import com.musehelm.app.update.AndroidUpdateManifest
+import com.musehelm.app.update.AppUpdateController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +31,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     val discovery = DiscoveryClient(application)
     val client = MuseHelmClient(viewModelScope)
     val recorder = VoiceRecorderEngine(viewModelScope)
+    val updater = AppUpdateController(application, prefs, viewModelScope) { msg, isError ->
+        showBanner(msg, if (isError) BannerLevel.ERROR else BannerLevel.INFO, 4200L)
+    }
 
     private val voiceSessionCounter = AtomicInteger(1)
     private var activeVoiceSessionId: Int = 0
@@ -83,6 +89,17 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     init {
         if (prefs.hasCredentials()) {
             client.connect(prefs.host, prefs.port, prefs.token)
+        }
+
+        updater.consumePostUpdateNotice()?.let { notice ->
+            showBanner(notice, BannerLevel.INFO, 4200L)
+        }
+
+        // Observe passive Android OTA metadata from PC snapshots
+        viewModelScope.launch {
+            client.snapshot.collect { snap ->
+                updater.onServerManifestObserved(snap.androidUpdate)
+            }
         }
 
         // Collect voice results
@@ -328,7 +345,20 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         _draftText.value = null
     }
 
+    fun checkAppUpdate() {
+        updater.checkNow(prefs.host, prefs.port, prefs.token)
+    }
+
+    fun startAppUpdate(activityContext: Context, manifest: AndroidUpdateManifest) {
+        updater.startUpdate(activityContext, manifest, prefs.host, prefs.port, prefs.token)
+    }
+
+    fun onHostResumed(activityContext: Context) {
+        updater.onHostResumed(activityContext)
+    }
+
     override fun onCleared() {
+        updater.cancelActiveTask()
         recorder.stop()
         client.disconnect()
         super.onCleared()

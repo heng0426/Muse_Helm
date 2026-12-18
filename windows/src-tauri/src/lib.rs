@@ -1,3 +1,4 @@
+mod android_update;
 mod asr;
 mod audio;
 mod config;
@@ -40,6 +41,7 @@ struct DashboardPayload {
     system_proxy: Option<String>,
     config_dir: String,
     app_version: String,
+    android_update: Option<crate::android_update::AndroidUpdateManifest>,
 }
 
 #[tauri::command]
@@ -57,6 +59,7 @@ fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> DashboardPayload {
         system_proxy: proxy::detect_system_proxy(),
         config_dir: config_root_dir().to_string_lossy().to_string(),
         app_version: APP_VERSION.to_string(),
+        android_update: android_update::resolve_android_update().map(|(m, _)| m),
         local_model_ready,
         config: cfg,
     }

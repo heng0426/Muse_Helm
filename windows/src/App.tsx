@@ -256,6 +256,7 @@ export function App() {
                 config={data.config}
                 configDir={data.configDir}
                 appVersion={data.appVersion}
+                androidUpdate={data.androidUpdate}
                 selfElevated={data.selfElevated}
                 systemProxy={data.systemProxy}
                 onScanSystemProxy={async () => {

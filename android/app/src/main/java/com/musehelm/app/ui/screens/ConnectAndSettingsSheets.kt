@@ -30,6 +30,7 @@ import com.musehelm.app.ui.components.CapsuleTabItem
 import com.musehelm.app.ui.components.ChunkyCapsuleFader
 import com.musehelm.app.ui.components.SlidingCapsuleBar
 import com.musehelm.app.ui.theme.LocalExpressivePalette
+import com.musehelm.app.update.AndroidUpdateManifest
 
 @Composable
 fun ConnectBottomSheet(
@@ -188,6 +189,10 @@ fun SettingsBottomSheet(
     onChangeTrackpadStep: (Float) -> Unit,
     onChangeMouseSpeed: (Float) -> Unit,
     onChangeKeepScreenOn: (Boolean) -> Unit,
+    availableUpdate: AndroidUpdateManifest?,
+    updateChecking: Boolean,
+    onCheckUpdate: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onOpenConnect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -337,11 +342,43 @@ fun SettingsBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("Muse_Helm Android V${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = p.inkMuted)
-                TextButton(onClick = {
-                    onDismiss()
-                    onOpenConnect()
-                }) {
-                    Text("切换主机 / 重新配对", fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (availableUpdate != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenUpdateDialog()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text(
+                                text = "升级到 V${availableUpdate.versionName}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    } else {
+                        TextButton(
+                            onClick = onCheckUpdate,
+                            enabled = !updateChecking,
+                        ) {
+                            Text(
+                                text = if (updateChecking) "检查中..." else "检查更新",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    TextButton(onClick = {
+                        onDismiss()
+                        onOpenConnect()
+                    }) {
+                        Text("切换主机", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
