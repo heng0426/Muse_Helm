@@ -1,3 +1,4 @@
+use crate::android_update::{self, AndroidUpdateManifest};
 use crate::asr;
 use crate::audio;
 use crate::config::{
@@ -7,20 +8,27 @@ use crate::discovery::list_local_ips;
 use crate::input;
 use crate::media;
 use crate::state::{ActiveVoiceSession, AppState, BrowserTabMedia, NotifyPayload};
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
-use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE,
+    SET_COOKIE,
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::{Html, IntoResponse, Json};
+use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use chrono::{Duration, Utc};
+use futures_util::stream;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -30,18 +38,24 @@ const BINARY_FRAME_MOUSE_MOVE: u8 = 0x02;
 const BINARY_FRAME_MOUSE_SCROLL: u8 = 0x03;
 const MAX_PCM_BYTES: usize = 16000 * 2 * 120; // 120 seconds safety cap
 
+fn build_http_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(serve_web_lite))
+        .route("/api/info", get(api_info))
+        .route("/api/auth/verify", get(api_auth_verify))
+        .route("/api/pair/exchange", post(api_pair_exchange))
+        .route("/api/notify", post(api_notify))
+        .route("/api/android/update", get(api_android_update))
+        .route("/api/android/apk", get(api_android_apk))
+        .route("/ws/console", get(ws_console_upgrade))
+        .route("/ws/extension", get(ws_extension_upgrade))
+        .with_state(state)
+}
+
 pub fn start_http_ws_server(state: Arc<AppState>) {
     let port = state.config.read().unwrap().port;
     tokio::spawn(async move {
-        let app = Router::new()
-            .route("/", get(serve_web_lite))
-            .route("/api/info", get(api_info))
-            .route("/api/auth/verify", get(api_auth_verify))
-            .route("/api/pair/exchange", post(api_pair_exchange))
-            .route("/api/notify", post(api_notify))
-            .route("/ws/console", get(ws_console_upgrade))
-            .route("/ws/extension", get(ws_extension_upgrade))
-            .with_state(state);
+        let app = build_http_router(state);
 
         let addr = SocketAddr::from(([0, 0, 0, 0], port));
         if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
@@ -113,6 +127,100 @@ fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
         }
     }
     None
+}
+
+fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(AUTHORIZATION)?.to_str().ok()?.trim();
+    let token = raw.strip_prefix("Bearer ")?.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+fn is_authorized_device_token(
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    state: &AppState,
+) -> bool {
+    let candidate = query_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| extract_bearer_token(headers))
+        .or_else(|| extract_cookie_token(headers));
+
+    let Some(token) = candidate else {
+        return false;
+    };
+    let cfg = state.config.read().unwrap();
+    cfg.paired_devices.iter().any(|d| d.token == token)
+}
+
+async fn api_android_update(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    }
+    let manifest = android_update::resolve_android_update().map(|(m, _)| m);
+    Json(serde_json::json!({
+        "available": manifest.is_some(),
+        "manifest": manifest,
+    }))
+    .into_response()
+}
+
+async fn stream_apk_file_response(manifest: &AndroidUpdateManifest, apk_path: &Path) -> Response {
+    let file = match tokio::fs::File::open(apk_path).await {
+        Ok(f) => f,
+        Err(_) => return (StatusCode::NOT_FOUND, "本地 Android 安装包不可读取").into_response(),
+    };
+    let chunk_stream = stream::try_unfold(file, |mut f| async move {
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            Ok::<_, std::io::Error>(None)
+        } else {
+            buf.truncate(n);
+            Ok(Some((Bytes::from(buf), f)))
+        }
+    });
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.android.package-archive"),
+    );
+    resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(len_hv) = HeaderValue::from_str(&manifest.size_bytes.to_string()) {
+        resp_headers.insert(CONTENT_LENGTH, len_hv);
+    }
+    if let Ok(disp_hv) = HeaderValue::from_str(&format!(
+        "attachment; filename=\"{}\"",
+        manifest.file_name
+    )) {
+        resp_headers.insert(CONTENT_DISPOSITION, disp_hv);
+    }
+
+    (StatusCode::OK, resp_headers, Body::from_stream(chunk_stream)).into_response()
+}
+
+async fn api_android_apk(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    }
+    let Some((manifest, apk_path)) = android_update::resolve_android_update() else {
+        return (StatusCode::NOT_FOUND, "PC 端未放置可用的 Android 安装包").into_response();
+    };
+    stream_apk_file_response(&manifest, &apk_path).await
 }
 
 fn upsert_paired_device(
@@ -1043,5 +1151,106 @@ mod tests {
         assert_eq!(id2, id1);
         assert_ne!(tok2, tok1);
         assert_eq!(list[0].name, "Xiaomi 11 Browser");
+    }
+
+    #[tokio::test]
+    async fn android_update_endpoints_enforce_auth_and_stream_apk() {
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.paired_devices.push(PairedDevice {
+            id: "dev-1".to_string(),
+            client_key: "and-test".to_string(),
+            name: "Xiaomi 11".to_string(),
+            platform: DevicePlatform::Android,
+            token: "secret-token-123".to_string(),
+            paired_at: "2026-12-18T00:00:00Z".to_string(),
+            last_seen_at: "2026-12-18T00:00:00Z".to_string(),
+        });
+        let state = AppState::new(cfg);
+
+        // Prepare a temporary APK to test stream_apk_file_response directly
+        let tmp_dir = std::env::temp_dir().join(format!("muse_helm_srv_{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let payload = vec![0x5Au8; 150_000];
+        let apk_path = tmp_dir.join("Muse_Helm-android.apk");
+        std::fs::write(&apk_path, &payload).unwrap();
+        let manifest = AndroidUpdateManifest {
+            version_code: 3,
+            version_name: "1.2.0".to_string(),
+            file_name: "Muse_Helm-android.apk".to_string(),
+            sha256: "a".repeat(64),
+            size_bytes: payload.len() as u64,
+            min_sdk: 28,
+            changelog: vec!["test".to_string()],
+            published_at: Some("2026-12-18".to_string()),
+        };
+
+        let apk_for_route = apk_path.clone();
+        let manifest_for_route = manifest.clone();
+        let app = build_http_router(Arc::clone(&state)).route(
+            "/test/apk",
+            get(move || {
+                let m = manifest_for_route.clone();
+                let p = apk_for_route.clone();
+                async move { stream_apk_file_response(&m, &p).await }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // Unauthorized request -> 401
+        let unauth = client
+            .get(format!("http://{addr}/api/android/update"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Authorized request via Bearer header -> 200 JSON with `available`
+        let auth_ok = client
+            .get(format!("http://{addr}/api/android/update"))
+            .header("Authorization", "Bearer secret-token-123")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(auth_ok.status(), StatusCode::OK);
+        let body: serde_json::Value = auth_ok.json().await.unwrap();
+        assert!(body.get("available").and_then(|v| v.as_bool()).is_some());
+
+        // Streamed APK response preserves exact headers and multi-chunk payload
+        let streamed = client
+            .get(format!("http://{addr}/test/apk"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(streamed.status(), StatusCode::OK);
+        assert_eq!(
+            streamed
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/vnd.android.package-archive")
+        );
+        assert_eq!(
+            streamed
+                .headers()
+                .get(CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some(payload.len().to_string().as_str())
+        );
+        let downloaded = streamed.bytes().await.unwrap();
+        assert_eq!(downloaded.as_ref(), payload.as_slice());
+
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

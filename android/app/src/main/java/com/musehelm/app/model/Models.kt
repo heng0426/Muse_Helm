@@ -1,6 +1,7 @@
 package com.musehelm.app.model
 
 import androidx.compose.runtime.Immutable
+import com.musehelm.app.update.AndroidUpdateManifest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -200,6 +201,7 @@ data class ConsoleSnapshot(
     val media: MediaState = MediaState(),
     val hud: HudStats = HudStats(),
     val voice: VoiceSummary = VoiceSummary(),
+    val androidUpdate: AndroidUpdateManifest? = null,
 )
 
 object ProtocolParsers {
@@ -334,6 +336,7 @@ object ProtocolParsers {
             media = parseMedia(obj.optJSONObject("media")),
             hud = parseHud(obj.optJSONObject("hud")),
             voice = parseVoice(obj.optJSONObject("voice")),
+            androidUpdate = AndroidUpdateManifest.parseOrNull(obj.optJSONObject("androidUpdate")),
         )
     }
 }

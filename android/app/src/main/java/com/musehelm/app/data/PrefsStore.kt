@@ -69,4 +69,24 @@ class PrefsStore(context: Context) {
     fun clearToken() {
         prefs.edit().remove("token").apply()
     }
+
+    val pendingInstallVersionCode: Long
+        get() = prefs.getLong("pending_install_version_code", -1L)
+
+    /** Synchronous commit so self-update process termination never loses install handoff state. */
+    fun setPendingInstallVersionCodeSync(versionCode: Long) {
+        prefs.edit().putLong("pending_install_version_code", versionCode).commit()
+    }
+
+    fun clearPendingInstallVersionCodeSync() {
+        prefs.edit().remove("pending_install_version_code").commit()
+    }
+
+    var skippedUpdateVersionCode: Long
+        get() = prefs.getLong("skipped_update_version_code", -1L)
+        set(v) = prefs.edit().putLong("skipped_update_version_code", v).apply()
+
+    fun clearSkippedUpdateVersionCode() {
+        prefs.edit().remove("skipped_update_version_code").apply()
+    }
 }

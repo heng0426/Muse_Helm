@@ -19,12 +19,13 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import type { AppConfig, ProxyConfig, ProxyMode } from '@/types';
+import type { AndroidUpdateManifest, AppConfig, ProxyConfig, ProxyMode } from '@/types';
 
 interface SettingsViewProps {
   config: AppConfig;
   configDir: string;
   appVersion: string;
+  androidUpdate: AndroidUpdateManifest | null;
   selfElevated: boolean;
   systemProxy: string | null;
   onScanSystemProxy: () => Promise<string | null>;
@@ -46,6 +47,7 @@ export function SettingsView({
   config,
   configDir,
   appVersion,
+  androidUpdate,
   selfElevated,
   systemProxy,
   onScanSystemProxy,
@@ -348,6 +350,15 @@ export function SettingsView({
         <div className="space-y-0.5 text-[12px]">
           <div className="font-semibold">
             Muse_Helm <span className="font-mono text-[var(--accent)]">V{appVersion}</span>
+            {androidUpdate ? (
+              <span className="ml-2 font-mono text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
+                · Android OTA V{androidUpdate.versionName} ({(androidUpdate.sizeBytes / 1024 / 1024).toFixed(1)} MB)
+              </span>
+            ) : (
+              <span className="ml-2 text-[11px] font-normal text-[var(--text-muted)]">
+                · 未检测到本地 Android OTA 包
+              </span>
+            )}
           </div>
           <div className="font-mono text-[11px] text-[var(--text-muted)]">
             配置目录：{configDir}
