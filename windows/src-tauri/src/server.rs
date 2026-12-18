@@ -580,21 +580,27 @@ async fn handle_console_json(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
             let mut updated = None;
+            let mut synced_id = None;
             {
                 let mut cfg = state.config.write().unwrap();
-                if cfg.profiles.iter().any(|p| p.id == profile_id) {
-                    cfg.active_profile_id = profile_id;
+                // Only sync mobile -> PC profile switches when profile sync/auto-switch is enabled
+                if apply_mobile_profile_select(&mut cfg, &profile_id) {
                     let _ = save_config(&cfg);
+                    synced_id = Some(cfg.active_profile_id.clone());
                     updated = Some(serde_json::json!({
                         "profiles": cfg.profiles,
                         "activeProfileId": cfg.active_profile_id,
                         "autoSwitchProfiles": cfg.auto_switch_profiles,
+                        "reason": "mobile_select",
                     }));
                 }
             }
-            if lock_auto {
-                *state.profile_manual_lock_until.write().unwrap() =
-                    Some(Utc::now() + Duration::seconds(20));
+            if let Some(pid) = synced_id {
+                state.hud.write().unwrap().active_profile_id = pid;
+                if lock_auto {
+                    *state.profile_manual_lock_until.write().unwrap() =
+                        Some(Utc::now() + Duration::seconds(20));
+                }
             }
             if let Some(p) = updated {
                 state.broadcast_event("profiles.updated", p);
@@ -887,6 +893,18 @@ async fn handle_extension_ws(socket: WebSocket, state: Arc<AppState>) {
     state.browser_tabs.write().unwrap().remove(&browser_key);
 }
 
+fn apply_mobile_profile_select(cfg: &mut crate::config::AppConfig, profile_id: &str) -> bool {
+    if !cfg.auto_switch_profiles {
+        return false;
+    }
+    if cfg.profiles.iter().any(|p| p.id == profile_id) {
+        cfg.active_profile_id = profile_id.to_string();
+        true
+    } else {
+        false
+    }
+}
+
 fn reorder_profile_buttons(buttons: &mut Vec<CustomButton>, ordered_ids: &[String]) -> bool {
     if buttons.len() <= 1 || ordered_ids.is_empty() {
         return false;
@@ -946,6 +964,22 @@ mod tests {
         ));
         let ids: Vec<&str> = btns.iter().map(|b| b.id.as_str()).collect();
         assert_eq!(ids, vec!["c", "a", "b", "d"]);
+    }
+
+    #[test]
+    fn mobile_profile_select_respects_sync_toggle() {
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.active_profile_id = "vibe-coding".to_string();
+        cfg.auto_switch_profiles = false;
+        assert!(!apply_mobile_profile_select(&mut cfg, "media-chill"));
+        assert_eq!(cfg.active_profile_id, "vibe-coding");
+
+        cfg.auto_switch_profiles = true;
+        assert!(apply_mobile_profile_select(&mut cfg, "media-chill"));
+        assert_eq!(cfg.active_profile_id, "media-chill");
+
+        assert!(!apply_mobile_profile_select(&mut cfg, "non-existent"));
+        assert_eq!(cfg.active_profile_id, "media-chill");
     }
 
     #[test]

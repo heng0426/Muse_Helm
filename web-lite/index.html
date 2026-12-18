@@ -305,7 +305,11 @@
           snapshot = msg.payload;
           renderAll();
         } else if (msg.type === 'profiles.updated' && snapshot) {
+          const prevActive = snapshot.activeProfileId;
           Object.assign(snapshot, msg.payload);
+          if (snapshot.autoSwitchProfiles === false && prevActive && (snapshot.profiles || []).some(p => p.id === prevActive)) {
+            snapshot.activeProfileId = prevActive;
+          }
           renderProfiles();
         } else if (msg.type === 'volume.updated' && snapshot) {
           snapshot.volume = msg.payload.volume;
@@ -361,7 +365,13 @@
         const b = document.createElement('button');
         b.className = 'pill' + (p.id === snapshot.activeProfileId ? ' active' : '');
         b.textContent = p.name;
-        b.onclick = () => send('profile.select', { profileId: p.id, lockAutoSwitch: true });
+        b.onclick = () => {
+          snapshot.activeProfileId = p.id;
+          renderProfiles();
+          if (snapshot.autoSwitchProfiles !== false) {
+            send('profile.select', { profileId: p.id, lockAutoSwitch: true });
+          }
+        };
         tabs.appendChild(b);
       });
       const active = snapshot.profiles.find(p => p.id === snapshot.activeProfileId) || snapshot.profiles[0];

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { setGlassTempo } from '@/components/liquid-glass/engine';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { TitleBar, type NavTab } from '@/components/TitleBar';
@@ -75,9 +76,16 @@ export function App() {
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
+    let unlistenProfiles: (() => void) | null = null;
+    void listen('profiles-updated', () => {
+      void fetchState();
+    }).then((fn) => {
+      unlistenProfiles = fn;
+    });
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      unlistenProfiles?.();
     };
   }, [fetchState]);
 
@@ -175,8 +183,14 @@ export function App() {
                   });
                   await fetchState();
                 }}
-                onToggleAutoSwitch={async (enabled: boolean) => {
-                  await invoke<boolean>('set_auto_switch_profiles', { enabled });
+                onToggleAutoSwitch={async (
+                  enabled: boolean,
+                  activeProfileId?: string,
+                ) => {
+                  await invoke<boolean>('set_auto_switch_profiles', {
+                    enabled,
+                    activeProfileId: enabled ? activeProfileId ?? null : null,
+                  });
                   await fetchState();
                 }}
               />

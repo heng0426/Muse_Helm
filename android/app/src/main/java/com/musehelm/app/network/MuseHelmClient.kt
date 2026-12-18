@@ -281,16 +281,32 @@ class MuseHelmClient(private val scope: CoroutineScope) {
                 }
             }
             "state.snapshot" -> {
-                _snapshot.value = ProtocolParsers.parseSnapshot(payload)
+                val cur = _snapshot.value
+                val incoming = ProtocolParsers.parseSnapshot(payload)
+                val keepLocal = !incoming.autoSwitchProfiles &&
+                    cur.activeProfileId.isNotBlank() &&
+                    incoming.profiles.any { it.id == cur.activeProfileId }
+                _snapshot.value = if (keepLocal) {
+                    incoming.copy(activeProfileId = cur.activeProfileId)
+                } else {
+                    incoming
+                }
             }
             "profiles.updated" -> {
                 val cur = _snapshot.value
+                val parsedProfiles = ProtocolParsers.parseProfiles(payload.optJSONArray("profiles"))
                 val nextAuto = payload.optBoolean("autoSwitchProfiles", cur.autoSwitchProfiles)
-                val reason = payload.optString("reason", "")
                 val incomingActive = payload.optString("activeProfileId", cur.activeProfileId)
-                val nextActive = if (reason == "auto_switch" && !nextAuto) cur.activeProfileId else incomingActive
+                val curStillExists = cur.activeProfileId.isNotBlank() &&
+                    parsedProfiles.any { it.id == cur.activeProfileId }
+                // When sync/auto-switch is OFF, keep phone's active scene independent from desktop
+                val nextActive = if (!nextAuto) {
+                    if (curStillExists) cur.activeProfileId else incomingActive
+                } else {
+                    incomingActive
+                }
                 _snapshot.value = cur.copy(
-                    profiles = ProtocolParsers.parseProfiles(payload.optJSONArray("profiles")),
+                    profiles = parsedProfiles,
                     activeProfileId = nextActive,
                     autoSwitchProfiles = nextAuto,
                 )
@@ -451,10 +467,15 @@ class MuseHelmClient(private val scope: CoroutineScope) {
     }
 
     fun selectProfile(profileId: String, lockAutoSwitch: Boolean = true) {
-        sendJson(
-            "profile.select",
-            JSONObject().put("profileId", profileId).put("lockAutoSwitch", lockAutoSwitch),
-        )
+        val cur = _snapshot.value
+        if (cur.profiles.none { it.id == profileId }) return
+        _snapshot.value = cur.copy(activeProfileId = profileId)
+        if (cur.autoSwitchProfiles) {
+            sendJson(
+                "profile.select",
+                JSONObject().put("profileId", profileId).put("lockAutoSwitch", lockAutoSwitch),
+            )
+        }
     }
 
     fun reorderProfileButtons(profileId: String, orderedButtonIds: List<String>) {

@@ -20,7 +20,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use uuid::Uuid;
 
@@ -123,19 +123,34 @@ fn save_profiles(
 }
 
 #[tauri::command]
-fn set_auto_switch_profiles(state: State<'_, Arc<AppState>>, enabled: bool) -> Result<bool, String> {
+fn set_auto_switch_profiles(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    active_profile_id: Option<String>,
+) -> Result<bool, String> {
     let (profiles, active_id) = {
         let mut cfg = state.config.write().unwrap();
         let mut next = cfg.clone();
         next.auto_switch_profiles = enabled;
+        if enabled {
+            if let Some(pid) = active_profile_id {
+                if next.profiles.iter().any(|p| p.id == pid) {
+                    next.active_profile_id = pid;
+                }
+            }
+        }
         save_config(&next)?;
         let snap = (next.profiles.clone(), next.active_profile_id.clone());
         *cfg = next;
         snap
     };
+    if enabled {
+        *state.profile_manual_lock_until.write().unwrap() = None;
+    }
     {
         let mut hud = state.hud.write().unwrap();
         hud.auto_switch_profiles = enabled;
+        hud.active_profile_id = active_id.clone();
     }
     let hud_snap = state.hud.read().unwrap().clone();
     state.broadcast_event(
@@ -338,6 +353,16 @@ pub fn run() {
         .manage(app_state)
         .setup(move |app| {
             // Start wireless server, LAN discovery, and system watchers inside Tauri runtime
+            let app_handle_for_events = app.handle().clone();
+            let mut rx_for_ui = state_for_setup.console_tx.subscribe();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(msg) = rx_for_ui.recv().await {
+                    if msg.contains("\"type\":\"profiles.updated\"") {
+                        let _ = app_handle_for_events.emit("profiles-updated", ());
+                    }
+                }
+            });
+
             tauri::async_runtime::spawn({
                 let st = Arc::clone(&state_for_setup);
                 async move {

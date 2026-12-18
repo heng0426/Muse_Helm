@@ -39,7 +39,10 @@ interface MacrosViewProps {
     profiles: SceneProfile[],
     activeProfileId: string,
   ) => Promise<void>;
-  onToggleAutoSwitch: (enabled: boolean) => Promise<void>;
+  onToggleAutoSwitch: (
+    enabled: boolean,
+    activeProfileId?: string,
+  ) => Promise<void>;
 }
 
 const ACTION_LABELS: Record<MacroActionType, string> = {
@@ -88,7 +91,10 @@ export function MacrosView({
   const [selectedProfileId, setSelectedProfileId] = useState(
     activeProfileId || profiles[0]?.id || '',
   );
+  const lastSyncedActiveRef = useRef(activeProfileId);
   const [autoSwitch, setAutoSwitch] = useState(autoSwitchProfiles);
+  const autoSwitchRef = useRef(autoSwitch);
+  autoSwitchRef.current = autoSwitch;
   const lastSyncedAutoRef = useRef(autoSwitchProfiles);
 
   const [editingBtn, setEditingBtn] = useState<CustomButton | null>(null);
@@ -121,6 +127,15 @@ export function MacrosView({
     lastSyncedAutoRef.current = autoSwitchProfiles;
     setAutoSwitch(autoSwitchProfiles);
   }, [autoSwitchProfiles]);
+
+  // When sync/auto-switch is ON, follow scene switches from phone or foreground window immediately
+  useEffect(() => {
+    if (activeProfileId === lastSyncedActiveRef.current) return;
+    lastSyncedActiveRef.current = activeProfileId;
+    if (autoSwitchRef.current && activeProfileId) {
+      setSelectedProfileId(activeProfileId);
+    }
+  }, [activeProfileId]);
 
   useEffect(() => {
     return () => {
@@ -238,12 +253,18 @@ export function MacrosView({
   const handleToggleAutoSwitch = async (checked: boolean) => {
     setAutoSwitch(checked);
     lastSyncedAutoRef.current = checked;
+    if (checked && selectedProfileId) {
+      lastSyncedActiveRef.current = selectedProfileId;
+    }
     try {
-      await onToggleAutoSwitch(checked);
+      await onToggleAutoSwitch(
+        checked,
+        checked ? selectedProfileId || activeProfileId : undefined,
+      );
       toast.success(
         checked
-          ? '已开启跟随前台窗口切换'
-          : '已关闭跟随前台窗口切换（手机端不再随窗口切换）',
+          ? '已开启联动切换（电脑与手机双向同步，并跟随前台窗口）'
+          : '已关闭联动切换（电脑与手机各自独立切换，互不影响）',
       );
     } catch (e) {
       setAutoSwitch(autoSwitchProfiles);
@@ -254,7 +275,10 @@ export function MacrosView({
 
   const handleSetActiveProfile = (id: string) => {
     setSelectedProfileId(id);
-    void persist(profiles, id);
+    if (autoSwitch) {
+      lastSyncedActiveRef.current = id;
+      void persist(profiles, id);
+    }
   };
 
   const handleCreateProfile = async () => {
@@ -276,7 +300,9 @@ export function MacrosView({
     setProfileModalOpen(false);
     setProfileName('');
     setProfileProcs([]);
-    if (await persist(updated, id)) {
+    const nextActive = autoSwitch ? id : activeProfileId;
+    if (autoSwitch) lastSyncedActiveRef.current = id;
+    if (await persist(updated, nextActive)) {
       toast.success(`已创建场景「${trimmed}」`);
     }
   };
@@ -287,8 +313,12 @@ export function MacrosView({
       return;
     }
     const updated = profiles.filter((p) => p.id !== id);
-    const nextActive = updated[0].id;
-    setSelectedProfileId(nextActive);
+    const fallbackId = updated[0].id;
+    if (selectedProfileId === id) {
+      setSelectedProfileId(fallbackId);
+    }
+    const nextActive =
+      id === activeProfileId || autoSwitch ? fallbackId : activeProfileId;
     if (await persist(updated, nextActive)) {
       toast.success('已删除场景');
     }
@@ -614,7 +644,7 @@ export function MacrosView({
         <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
           {profiles.map((p) => {
             const selected = p.id === currentProfile?.id;
-            const liveActive = p.id === activeProfileId;
+            const liveActive = autoSwitch && p.id === activeProfileId;
             return (
               <div
                 key={p.id}
@@ -677,7 +707,7 @@ export function MacrosView({
                   <span className="truncate text-[15px] font-semibold">
                     {currentProfile.name}
                   </span>
-                  {currentProfile.id === activeProfileId && (
+                  {autoSwitch && currentProfile.id === activeProfileId && (
                     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                       手机当前生效
