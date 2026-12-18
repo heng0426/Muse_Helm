@@ -48,6 +48,7 @@
       cursor: pointer; transition: transform 140ms ease, background 140ms ease;
     }
     .btn:active { transform: scale(0.95); }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
     .btn.primary { background: linear-gradient(135deg, #6366f1, #06b6d4); color: #fff; border: none; }
     .btn.danger { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
@@ -175,6 +176,11 @@
     let mouseMode = false;
     let pingTimer = null;
     let consecutiveFailures = 0;
+    let mediaAnchor = null;
+    let mediaTickTimer = null;
+    let seekDragging = false;
+    let pendingSeekUntil = 0;
+    let pendingSeekSec = null;
 
     function getCookie(name) {
       const prefix = name + '=';
@@ -232,7 +238,7 @@
     }
 
     function fmtTime(sec) {
-      if (!sec || !isFinite(sec)) return '00:00';
+      if (sec === null || sec === undefined || !isFinite(sec)) return '--:--';
       const s = Math.max(0, Math.floor(sec));
       const m = Math.floor(s / 60);
       return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
@@ -324,6 +330,8 @@
           toast('前台窗口为管理员权限，请在 PC 端提权重启');
         } else if (msg.type === 'notify.push') {
           toast(`通知：${msg.payload.title} - ${msg.payload.body}`);
+        } else if (msg.type === 'error') {
+          toast(msg.payload?.message || '操作失败');
         }
       };
       ws.onclose = async (ev) => {
@@ -396,6 +404,35 @@
       muteBtn.classList.toggle('active', !!snapshot.volume.muted);
     }
 
+    function getActiveMedia() {
+      const sources = snapshot?.media?.sources || [];
+      return sources.find(s => s.id === snapshot.media.activeSourceId) || sources[0] || null;
+    }
+
+    function updateMediaProgressDisplay(posSec, durSec) {
+      document.getElementById('m-pos').textContent = fmtTime(posSec);
+      document.getElementById('m-dur').textContent = fmtTime(durSec);
+      const seek = document.getElementById('m-seek');
+      if (!seekDragging) {
+        seek.max = Math.max(1, Math.round(durSec || 100));
+        seek.value = Math.round(posSec || 0);
+      }
+    }
+
+    function ensureMediaTick() {
+      clearInterval(mediaTickTimer);
+      mediaTickTimer = null;
+      if (!mediaAnchor || !mediaAnchor.playing || mediaAnchor.basePos === null) return;
+      mediaTickTimer = setInterval(() => {
+        if (seekDragging || !mediaAnchor || !mediaAnchor.playing) return;
+        const elapsed = Math.max(0, (Date.now() - mediaAnchor.atMs) / 1000);
+        const next = mediaAnchor.duration > 0
+          ? Math.min(mediaAnchor.duration, mediaAnchor.basePos + elapsed)
+          : mediaAnchor.basePos + elapsed;
+        updateMediaProgressDisplay(next, mediaAnchor.duration);
+      }, 250);
+    }
+
     function renderMedia() {
       if (!snapshot?.media) return;
       const wrap = document.getElementById('media-sources');
@@ -408,19 +445,62 @@
         b.onclick = () => send('media.select', { sourceId: s.id });
         wrap.appendChild(b);
       });
-      const cur = sources.find(s => s.id === snapshot.media.activeSourceId) || sources[0];
+      const cur = getActiveMedia();
       const titleEl = document.getElementById('media-title');
+      const prevBtn = document.getElementById('m-prev');
+      const playBtn = document.getElementById('m-play');
+      const nextBtn = document.getElementById('m-next');
+      const backBtn = document.getElementById('m-back');
+      const fwdBtn = document.getElementById('m-fwd');
+      const seek = document.getElementById('m-seek');
+
       if (!cur) {
         titleEl.textContent = '暂无活跃媒体源';
+        mediaAnchor = null;
+        ensureMediaTick();
+        prevBtn.disabled = true;
+        playBtn.disabled = true;
+        playBtn.textContent = '播放 / 暂停';
+        nextBtn.disabled = true;
+        backBtn.disabled = true;
+        fwdBtn.disabled = true;
+        seek.disabled = true;
+        updateMediaProgressDisplay(null, null);
         return;
       }
+
       titleEl.textContent = `${cur.appName} · ${cur.title || '未知标题'}`;
-      document.getElementById('m-pos').textContent = fmtTime(cur.positionSec);
-      document.getElementById('m-dur').textContent = fmtTime(cur.durationSec);
-      const seek = document.getElementById('m-seek');
-      seek.disabled = !cur.canSeek || !cur.durationSec;
-      seek.max = Math.max(1, Math.round(cur.durationSec || 100));
-      seek.value = Math.round(cur.positionSec || 0);
+      const canSeek = Boolean(cur.canSeek && cur.durationSec && cur.durationSec > 0.5);
+      prevBtn.disabled = !cur.canSkip;
+      nextBtn.disabled = !cur.canSkip;
+      playBtn.disabled = false;
+      playBtn.textContent = cur.status === 'playing' ? '暂停' : '播放';
+      backBtn.disabled = !canSeek;
+      fwdBtn.disabled = !canSeek;
+      seek.disabled = !canSeek;
+
+      let basePos = typeof cur.positionSec === 'number' && isFinite(cur.positionSec) ? cur.positionSec : null;
+      if (pendingSeekSec !== null && Date.now() < pendingSeekUntil && mediaAnchor?.id === cur.id) {
+        if (basePos === null || Math.abs(basePos - pendingSeekSec) > 2.5) {
+          basePos = pendingSeekSec;
+        } else {
+          pendingSeekSec = null;
+          pendingSeekUntil = 0;
+        }
+      } else {
+        pendingSeekSec = null;
+        pendingSeekUntil = 0;
+      }
+
+      mediaAnchor = {
+        id: cur.id,
+        basePos,
+        atMs: Date.now(),
+        duration: canSeek ? cur.durationSec : null,
+        playing: cur.status === 'playing',
+      };
+      updateMediaProgressDisplay(basePos, canSeek ? cur.durationSec : null);
+      ensureMediaTick();
     }
 
     // Bind events
@@ -481,13 +561,41 @@
       document.getElementById('master-vol-txt').textContent = e.target.value + '%';
       send('volume.set_master', { volume: v });
     };
+    function sendMediaControl(action, value) {
+      const cur = getActiveMedia();
+      if (!cur) return;
+      const payload = { action, sourceId: cur.id };
+      if (value !== undefined) payload.value = value;
+      send('media.control', payload);
+    }
+
     document.getElementById('btn-mute').onclick = () => send('volume.toggle_mute');
-    document.getElementById('m-prev').onclick = () => send('media.control', { action: 'prev' });
-    document.getElementById('m-play').onclick = () => send('media.control', { action: 'play_pause' });
-    document.getElementById('m-next').onclick = () => send('media.control', { action: 'next' });
-    document.getElementById('m-back').onclick = () => send('media.control', { action: 'seek_by', value: -10 });
-    document.getElementById('m-fwd').onclick = () => send('media.control', { action: 'seek_by', value: 10 });
-    document.getElementById('m-seek').onchange = (e) => send('media.control', { action: 'seek_to', value: Number(e.target.value) });
+    document.getElementById('m-prev').onclick = () => sendMediaControl('prev');
+    document.getElementById('m-play').onclick = () => sendMediaControl('play_pause');
+    document.getElementById('m-next').onclick = () => sendMediaControl('next');
+    document.getElementById('m-back').onclick = () => sendMediaControl('seek_by', -10);
+    document.getElementById('m-fwd').onclick = () => sendMediaControl('seek_by', 10);
+
+    const seekEl = document.getElementById('m-seek');
+    function commitWebSeek(val) {
+      seekDragging = false;
+      const cur = getActiveMedia();
+      if (!cur) return;
+      pendingSeekSec = val;
+      pendingSeekUntil = Date.now() + 900;
+      if (mediaAnchor && mediaAnchor.id === cur.id) {
+        mediaAnchor.basePos = val;
+        mediaAnchor.atMs = Date.now();
+      }
+      document.getElementById('m-pos').textContent = fmtTime(val);
+      sendMediaControl('seek_to', val);
+    }
+    seekEl.addEventListener('pointerdown', () => { seekDragging = true; });
+    seekEl.addEventListener('input', (e) => {
+      document.getElementById('m-pos').textContent = fmtTime(Number(e.target.value));
+    });
+    seekEl.addEventListener('change', (e) => commitWebSeek(Number(e.target.value)));
+    seekEl.addEventListener('pointercancel', () => { seekDragging = false; });
 
     // Bootstrap: verify existing token (localStorage or 1-year Cookie) FIRST before trying ?code=
     (async function bootstrap() {

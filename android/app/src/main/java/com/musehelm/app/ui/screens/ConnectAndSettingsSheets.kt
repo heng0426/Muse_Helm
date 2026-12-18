@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.musehelm.app.BuildConfig
 import com.musehelm.app.model.DiscoveredHost
 import com.musehelm.app.model.ThemeMode
 import com.musehelm.app.ui.components.CapsuleTabItem
@@ -335,7 +336,7 @@ fun SettingsBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Muse_Helm Android V1.0.0", fontSize = 12.sp, color = p.inkMuted)
+                Text("Muse_Helm Android V${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = p.inkMuted)
                 TextButton(onClick = {
                     onDismiss()
                     onOpenConnect()

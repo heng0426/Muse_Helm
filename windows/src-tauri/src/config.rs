@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "1.1.0";
+pub const APP_VERSION: &str = "1.1.1";
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
 pub const DEFAULT_DISCOVERY_PORT: u16 = 28911;

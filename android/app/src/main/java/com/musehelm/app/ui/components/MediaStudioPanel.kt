@@ -1,5 +1,6 @@
 package com.musehelm.app.ui.components
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -51,6 +52,8 @@ import com.musehelm.app.model.MediaState
 import com.musehelm.app.model.VolumeState
 import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.LocalExpressivePalette
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 /**
  * Multi-Source Media Studio + Tactile Chunky WASAPI Volume Mixer:
@@ -248,12 +251,46 @@ fun MediaStudioPanel(
                             }
                         }
 
-                        // Thick Capsule Seek Scrubber
+                        // Thick Capsule Seek Scrubber with smooth 4Hz local interpolation & anti-snapback hold
                         val dur = (cur.durationSec ?: 0.0).toFloat().coerceAtLeast(0f)
-                        val pos = (cur.positionSec ?: 0.0).toFloat().coerceAtLeast(0f)
+                        val serverPos = (cur.positionSec ?: 0.0).toFloat().coerceAtLeast(0f)
                         val canSeek = cur.canSeek && dur > 1f
                         var scrubFraction by remember(cur.id) { mutableStateOf<Float?>(null) }
-                        val liveFrac = scrubFraction ?: if (dur > 1f) (pos / dur).coerceIn(0f, 1f) else 0f
+                        var displayPos by remember(cur.id) { mutableFloatStateOf(serverPos) }
+                        var pendingSeekSec by remember(cur.id) { mutableStateOf<Float?>(null) }
+                        var pendingSeekUntilMs by remember(cur.id) { mutableLongStateOf(0L) }
+
+                        LaunchedEffect(cur.id, cur.positionSec, cur.status, dur) {
+                            val now = SystemClock.elapsedRealtime()
+                            val held = pendingSeekSec
+                            val anchorBase = if (held != null && now < pendingSeekUntilMs) {
+                                if (abs(serverPos - held) > 2.5f) {
+                                    held.coerceIn(0f, dur.coerceAtLeast(0f))
+                                } else {
+                                    pendingSeekSec = null
+                                    pendingSeekUntilMs = 0L
+                                    if (dur > 1f) serverPos.coerceIn(0f, dur) else serverPos
+                                }
+                            } else {
+                                if (held != null) {
+                                    pendingSeekSec = null
+                                    pendingSeekUntilMs = 0L
+                                }
+                                if (dur > 1f) serverPos.coerceIn(0f, dur) else serverPos
+                            }
+
+                            displayPos = anchorBase
+                            if (isPlaying && canSeek && cur.positionSec != null) {
+                                val anchorAt = SystemClock.elapsedRealtime()
+                                while (true) {
+                                    delay(250L)
+                                    val elapsed = ((SystemClock.elapsedRealtime() - anchorAt) / 1000f).coerceAtLeast(0f)
+                                    displayPos = (anchorBase + elapsed).coerceIn(0f, dur)
+                                }
+                            }
+                        }
+
+                        val liveFrac = scrubFraction ?: if (dur > 1f) (displayPos / dur).coerceIn(0f, 1f) else 0f
                         val shownSec = (liveFrac * dur).toDouble()
 
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -263,7 +300,11 @@ fun MediaStudioPanel(
                                 onValueChange = { scrubFraction = it },
                                 onValueChangeFinished = { frac ->
                                     if (canSeek) {
-                                        onMediaControl("seek_to", (frac * dur).toDouble(), cur.id)
+                                        val targetSec = (frac * dur).coerceIn(0f, dur)
+                                        pendingSeekSec = targetSec
+                                        pendingSeekUntilMs = SystemClock.elapsedRealtime() + 950L
+                                        displayPos = targetSec
+                                        onMediaControl("seek_to", targetSec.toDouble(), cur.id)
                                     }
                                     scrubFraction = null
                                 },

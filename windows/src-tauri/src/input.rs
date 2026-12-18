@@ -9,8 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
+use sysinfo::{Pid, ProcessRefreshKind, RefreshKind, System};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -21,30 +24,34 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
-    VK_F10, VK_F11, VK_F12, VK_F13, VK_F14, VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F2, VK_F20,
-    VK_F21, VK_F22, VK_F23, VK_F24, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME,
-    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NUMPAD0,
-    VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8,
-    VK_NUMPAD9, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
-    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PAUSE, VK_PRIOR, VK_RCONTROL,
-    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB,
-    VK_UP, VK_V, VK_X, VK_Y, VK_Z,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    MAPVK_VK_TO_VSC, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE,
+    VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F13, VK_F14, VK_F15, VK_F16,
+    VK_F17, VK_F18, VK_F19, VK_F2, VK_F20, VK_F21, VK_F22, VK_F23, VK_F24, VK_F3, VK_F4, VK_F5,
+    VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MENU, VK_NEXT, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4,
+    VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_OEM_1, VK_OEM_2, VK_OEM_3,
+    VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS,
+    VK_PAUSE, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_X, VK_Y, VK_Z,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CallNextHookEx, EnumWindows, GetForegroundWindow, GetMessageW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer,
-    PostThreadMessageW, SetForegroundWindow, SetTimer, SetWindowsHookExW, ShowWindow,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
-    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    BringWindowToTop, CallNextHookEx, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, KillTimer, PostMessageW, PostThreadMessageW, SetForegroundWindow,
+    SetTimer, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HHOOK,
+    KBDLLHOOKSTRUCT, MSG, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WH_KEYBOARD_LL, WM_APPCOMMAND,
+    WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+const APPCOMMAND_MEDIA_NEXTTRACK: u32 = 11;
+const APPCOMMAND_MEDIA_PREVIOUSTRACK: u32 = 12;
+const APPCOMMAND_MEDIA_PLAY_PAUSE: u32 = 14;
 
 #[derive(Debug, Clone)]
 pub struct ForegroundInfo {
@@ -1064,10 +1071,99 @@ fn force_foreground(hwnd: HWND) {
     }
 }
 
+/// Walks up the process parent chain from an `msedgewebview2.exe` child PID to its host app `(pid, exe_name)`.
+pub fn resolve_webview2_host(pid: u32) -> Option<(u32, String)> {
+    if pid == 0 {
+        return None;
+    }
+    let sys = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
+    );
+    let mut cur = Pid::from_u32(pid);
+    for _ in 0..8 {
+        let proc = sys.process(cur)?;
+        let name = proc.name().to_string_lossy().to_string();
+        if !name.to_lowercase().contains("msedgewebview2") {
+            return Some((cur.as_u32(), name));
+        }
+        cur = proc.parent()?;
+    }
+    None
+}
+
+fn window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len > 0 {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        String::new()
+    }
+}
+
+struct ChildRenderSearch {
+    render_host: Option<HWND>,
+    widget_win_1: Option<HWND>,
+}
+
+unsafe extern "system" fn enum_render_child_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut ChildRenderSearch);
+    let cls = window_class_name(hwnd);
+    if cls == "Chrome_RenderWidgetHostHWND" {
+        ctx.render_host = Some(hwnd);
+        return BOOL(0);
+    }
+    if cls == "Chrome_WidgetWin_1" && ctx.widget_win_1.is_none() {
+        ctx.widget_win_1 = Some(hwnd);
+    }
+    BOOL(1)
+}
+
+/// Finds the inner Chromium/WebView2 render child HWND (`Chrome_RenderWidgetHostHWND` preferred,
+/// falling back to `Chrome_WidgetWin_1`) so background messages reach the embedded web content.
+fn find_chromium_render_child(parent: HWND) -> Option<HWND> {
+    let mut ctx = ChildRenderSearch {
+        render_host: None,
+        widget_win_1: None,
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            parent,
+            Some(enum_render_child_proc),
+            LPARAM(&mut ctx as *mut ChildRenderSearch as isize),
+        );
+    }
+    ctx.render_host.or(ctx.widget_win_1)
+}
+
+fn make_mousewheel_wparam(delta: i16) -> WPARAM {
+    WPARAM((delta as u16 as usize) << 16)
+}
+
+fn make_mousewheel_lparam(screen_x: i32, screen_y: i32) -> LPARAM {
+    let x_bits = (screen_x.clamp(i16::MIN as i32, i16::MAX as i32) as i16) as u16 as u32;
+    let y_bits = (screen_y.clamp(i16::MIN as i32, i16::MAX as i32) as i16) as u16 as u32;
+    LPARAM(((y_bits << 16) | x_bits) as usize as isize)
+}
+
+fn make_key_lparam(scan_code: u32, extended: bool, key_up: bool) -> LPARAM {
+    let mut lp: u32 = 1 | ((scan_code & 0xFF) << 16);
+    if extended {
+        lp |= 1 << 24;
+    }
+    if key_up {
+        lp |= (1 << 30) | (1 << 31);
+    }
+    LPARAM(lp as usize as isize)
+}
+
 struct MediaWindowSearch {
+    is_webview2: bool,
     proc_hint: String,
     title_hint: String,
-    found: Option<HWND>,
+    preferred_pid: Option<u32>,
+    best_score: i32,
+    found: Option<(HWND, String)>,
 }
 
 unsafe extern "system" fn enum_media_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -1075,40 +1171,124 @@ unsafe extern "system" fn enum_media_window_proc(hwnd: HWND, lparam: LPARAM) -> 
     if !IsWindowVisible(hwnd).as_bool() {
         return BOOL(1);
     }
+
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let proc_name = process_name_by_pid(pid).unwrap_or_default();
+    let proc_low = proc_name.to_lowercase();
+    if matches!(
+        proc_low.as_str(),
+        "muse_helm.exe"
+            | "explorer.exe"
+            | "searchhost.exe"
+            | "textinputhost.exe"
+            | "shellexperiencehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "applicationframehost.exe"
+    ) {
+        return BOOL(1);
+    }
+    if ctx.is_webview2
+        && matches!(proc_low.as_str(), "msedge.exe" | "chrome.exe" | "firefox.exe")
+    {
+        return BOOL(1);
+    }
+
     let mut title_buf = [0u16; 256];
     let title_len = GetWindowTextW(hwnd, &mut title_buf);
     let title = if title_len > 0 {
         String::from_utf16_lossy(&title_buf[..title_len as usize])
+            .trim()
+            .to_string()
     } else {
         String::new()
     };
-    if title.trim().is_empty() {
-        return BOOL(1);
-    }
     let title_low = title.to_lowercase();
+    let proc_stem = proc_low.strip_suffix(".exe").unwrap_or(&proc_low);
 
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    let proc_low = process_name_by_pid(pid).unwrap_or_default().to_lowercase();
-
-    if !ctx.proc_hint.is_empty() && proc_low.contains(&ctx.proc_hint) {
-        ctx.found = Some(hwnd);
-        return BOOL(0);
+    let mut score = 0i32;
+    if ctx.is_webview2 {
+        let has_webview_child = find_chromium_render_child(hwnd).is_some();
+        if !has_webview_child {
+            return BOOL(1);
+        }
+        let mut matched = false;
+        if ctx.preferred_pid == Some(pid) {
+            score += 1000;
+            matched = true;
+        }
+        if !ctx.title_hint.is_empty() {
+            if title_low == ctx.title_hint || proc_stem == ctx.title_hint {
+                score += 400;
+                matched = true;
+            } else if title_low.contains(&ctx.title_hint) || proc_low.contains(&ctx.title_hint) {
+                score += 150;
+                matched = true;
+            }
+        }
+        if !matched {
+            return BOOL(1);
+        }
+        score += 500;
+    } else {
+        let mut matched = false;
+        if ctx.preferred_pid == Some(pid) {
+            score += 800;
+            matched = true;
+        }
+        if !ctx.proc_hint.is_empty() && proc_low.contains(&ctx.proc_hint) {
+            score += 600;
+            matched = true;
+        }
+        if !ctx.title_hint.is_empty()
+            && !title_low.is_empty()
+            && (title_low.contains(&ctx.title_hint) || proc_low.contains(&ctx.title_hint))
+        {
+            score += 200;
+            matched = true;
+        }
+        if !matched {
+            return BOOL(1);
+        }
     }
-    if !ctx.title_hint.is_empty()
-        && (title_low.contains(&ctx.title_hint) || proc_low.contains(&ctx.title_hint))
+
+    if !title.is_empty() {
+        score += 80;
+    }
+    if !IsIconic(hwnd).as_bool() {
+        score += 50;
+    }
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_ok()
+        && (rect.right - rect.left) > 200
+        && (rect.bottom - rect.top) > 150
     {
-        ctx.found = Some(hwnd);
-        return BOOL(0);
+        score += 20;
+    }
+
+    if score > ctx.best_score {
+        ctx.best_score = score;
+        let label = if !title.is_empty() {
+            title
+        } else {
+            proc_name
+                .strip_suffix(".exe")
+                .or_else(|| proc_name.strip_suffix(".EXE"))
+                .unwrap_or(&proc_name)
+                .to_string()
+        };
+        ctx.found = Some((hwnd, label));
     }
     BOOL(1)
 }
 
-/// Fallback previous/next video controller for players whose Windows SMTC reports IsNextEnabled=false
-/// (such as Douyin Desktop `douyin.exe` and WebView2 short-drama players like `短剧播放器.exe`).
-/// Focuses the player window briefly, sends the native next/prev hotkey, and restores previous focus.
-pub fn send_media_skip_to_window(raw_app_id: &str, title_hint: &str, is_next: bool) -> bool {
+fn find_media_target_window(
+    raw_app_id: &str,
+    title_hint: &str,
+    audio_pid: Option<u32>,
+) -> Option<(HWND, String)> {
     let raw_low = raw_app_id.to_lowercase();
+    let is_webview2 = raw_low.contains("msedgewebview2");
     let proc_hint = if raw_low.contains("douyin") {
         "douyin.exe".to_string()
     } else if raw_low.contains("potplayer") {
@@ -1117,8 +1297,7 @@ pub fn send_media_skip_to_window(raw_app_id: &str, title_hint: &str, is_next: bo
         "vlc.exe".to_string()
     } else if raw_low.contains("bilibili") {
         "bilibili".to_string()
-    } else if raw_low.contains("msedgewebview2") {
-        // WebView2 apps report msedgewebview2.exe as SMTC AppId; match by host window title / exe stem!
+    } else if is_webview2 {
         String::new()
     } else {
         raw_low
@@ -1138,9 +1317,18 @@ pub fn send_media_skip_to_window(raw_app_id: &str, title_hint: &str, is_next: bo
         clean_title
     };
 
+    let preferred_pid = if is_webview2 {
+        audio_pid.and_then(resolve_webview2_host).map(|(p, _)| p)
+    } else {
+        audio_pid
+    };
+
     let mut ctx = MediaWindowSearch {
+        is_webview2,
         proc_hint,
         title_hint: title_match,
+        preferred_pid,
+        best_score: 0,
         found: None,
     };
     unsafe {
@@ -1149,33 +1337,138 @@ pub fn send_media_skip_to_window(raw_app_id: &str, title_hint: &str, is_next: bo
             LPARAM(&mut ctx as *mut MediaWindowSearch as isize),
         );
     }
+    ctx.found
+}
 
-    let Some(target) = ctx.found else {
-        return false;
+fn post_background_wheel(
+    hwnd: HWND,
+    screen_x: i32,
+    screen_y: i32,
+    delta: i16,
+) -> Result<(), String> {
+    let wparam = make_mousewheel_wparam(delta);
+    let lparam = make_mousewheel_lparam(screen_x, screen_y);
+    unsafe {
+        PostMessageW(hwnd, WM_MOUSEWHEEL, wparam, lparam)
+            .map_err(|e| format!("后台发送滚轮切集消息失败: {e}"))
+    }
+}
+
+fn post_background_key(hwnd: HWND, vk: VIRTUAL_KEY, extended: bool) -> Result<(), String> {
+    unsafe {
+        let scan = MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC);
+        let lp_down = make_key_lparam(scan, extended, false);
+        let lp_up = make_key_lparam(scan, extended, true);
+        PostMessageW(hwnd, WM_KEYDOWN, WPARAM(vk.0 as usize), lp_down)
+            .map_err(|e| format!("后台发送按键按下消息失败: {e}"))?;
+        PostMessageW(hwnd, WM_KEYUP, WPARAM(vk.0 as usize), lp_up)
+            .map_err(|e| format!("后台发送按键抬起消息失败: {e}"))?;
+    }
+    Ok(())
+}
+
+fn post_background_appcommand(hwnd: HWND, app_cmd: u32) -> Result<(), String> {
+    let lparam = LPARAM(((app_cmd as usize) << 16) as isize);
+    unsafe {
+        PostMessageW(hwnd, WM_APPCOMMAND, WPARAM(hwnd.0 as usize), lparam)
+            .map_err(|e| format!("后台发送媒体控制消息失败: {e}"))
+    }
+}
+
+/// Samples interior points (starting from center) to find a screen coordinate belonging to
+/// `top_hwnd` that is not occluded by another window. Chromium's `ui::RerouteMouseWheel` checks
+/// `WindowFromPoint(lParam)` and forwards wheel events to any covering window if occluded.
+fn find_unoccluded_point(top_hwnd: HWND, rect: &RECT) -> Option<(i32, i32)> {
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
+    if w <= 20 || h <= 20 {
+        return None;
+    }
+    const X_RATIOS: [f64; 7] = [0.50, 0.35, 0.65, 0.22, 0.78, 0.12, 0.88];
+    const Y_RATIOS: [f64; 7] = [0.50, 0.38, 0.62, 0.25, 0.75, 0.16, 0.86];
+    for &yr in &Y_RATIOS {
+        let py = rect.top + (h as f64 * yr) as i32;
+        for &xr in &X_RATIOS {
+            let px = rect.left + (w as f64 * xr) as i32;
+            let hit = unsafe { WindowFromPoint(POINT { x: px, y: py }) };
+            if !hit.0.is_null() {
+                let root = unsafe { GetAncestor(hit, GA_ROOT) };
+                if root == top_hwnd || hit == top_hwnd {
+                    return Some((px, py));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Zero-focus background previous/next controller for desktop players whose Windows SMTC reports
+/// `IsNextEnabled=false` (e.g. WebView2 short-drama players like `短剧播放器.exe`, `douyin.exe`,
+/// `PotPlayer`, `VLC`). Never calls `SetForegroundWindow`, never steals focus, and never moves the mouse.
+pub fn send_media_skip_to_window(
+    raw_app_id: &str,
+    title_hint: &str,
+    audio_pid: Option<u32>,
+    is_next: bool,
+) -> Result<(), String> {
+    let Some((top_hwnd, app_label)) = find_media_target_window(raw_app_id, title_hint, audio_pid)
+    else {
+        return Err("未找到目标播放器窗口，无法后台切集".to_string());
     };
 
-    let prev_fg = unsafe { GetForegroundWindow() };
-    let need_switch = prev_fg != target;
-    if need_switch {
-        force_foreground(target);
-        thread::sleep(Duration::from_millis(55));
+    if unsafe { IsIconic(top_hwnd).as_bool() } {
+        return Err(format!("{app_label} 窗口已最小化，无法后台切集"));
     }
 
-    // PotPlayer / VLC use PageDown / PageUp; Douyin Desktop & short-drama players use ArrowDown / ArrowUp
-    let vk = if raw_low.contains("potplayer") || raw_low.contains("vlc") {
-        if is_next { VK_NEXT } else { VK_PRIOR }
-    } else if is_next {
-        VK_DOWN
+    let raw_low = raw_app_id.to_lowercase();
+    if raw_low.contains("msedgewebview2") || raw_low.contains("douyin") {
+        let target_hwnd = find_chromium_render_child(top_hwnd).unwrap_or(top_hwnd);
+        let mut rect = RECT::default();
+        let got_rect = unsafe { GetWindowRect(target_hwnd, &mut rect).is_ok() }
+            && rect.right > rect.left
+            && rect.bottom > rect.top;
+        if !got_rect {
+            let fallback_ok = unsafe { GetWindowRect(top_hwnd, &mut rect).is_ok() }
+                && rect.right > rect.left
+                && rect.bottom > rect.top;
+            if !fallback_ok {
+                return Err(format!("{app_label} 窗口区域无效，无法后台切集"));
+            }
+        }
+        let Some((cx, cy)) = find_unoccluded_point(top_hwnd, &rect) else {
+            return Err(format!(
+                "{app_label} 窗口被完全遮挡，请露出一部分窗口或放到副屏以支持免切窗切集"
+            ));
+        };
+        let delta = if is_next { -120 } else { 120 };
+        post_background_wheel(target_hwnd, cx, cy, delta)
+    } else if raw_low.contains("potplayer") || raw_low.contains("vlc") {
+        let vk = if is_next { VK_NEXT } else { VK_PRIOR };
+        post_background_key(top_hwnd, vk, true)
     } else {
-        VK_UP
-    };
-    send_chord(&[vk]);
-
-    if need_switch && !prev_fg.0.is_null() && unsafe { IsWindow(prev_fg).as_bool() } {
-        thread::sleep(Duration::from_millis(75));
-        force_foreground(prev_fg);
+        let cmd = if is_next {
+            APPCOMMAND_MEDIA_NEXTTRACK
+        } else {
+            APPCOMMAND_MEDIA_PREVIOUSTRACK
+        };
+        post_background_appcommand(top_hwnd, cmd)
     }
-    true
+}
+
+/// Zero-focus background play/pause fallback for native Win32 players (PotPlayer / VLC) when SMTC is unavailable.
+pub fn send_media_play_pause_to_window(
+    raw_app_id: &str,
+    title_hint: &str,
+    audio_pid: Option<u32>,
+) -> Result<(), String> {
+    let Some((top_hwnd, app_label)) = find_media_target_window(raw_app_id, title_hint, audio_pid)
+    else {
+        return Err("未找到目标播放器窗口".to_string());
+    };
+    if unsafe { IsIconic(top_hwnd).as_bool() } {
+        return Err(format!("{app_label} 窗口已最小化，无法后台播停"));
+    }
+    post_background_appcommand(top_hwnd, APPCOMMAND_MEDIA_PLAY_PAUSE)
 }
 
 fn focus_window_by_process_name(target_lower: &str) -> bool {
@@ -1260,5 +1553,28 @@ mod tests {
             format_recorded_chord(true, false, true, true, "S"),
             "Ctrl+Shift+Win+S"
         );
+    }
+
+    #[test]
+    fn packs_background_mousewheel_and_key_params_for_multi_monitor() {
+        let wp_next = make_mousewheel_wparam(-120);
+        let wp_prev = make_mousewheel_wparam(120);
+        assert_eq!(((wp_next.0 >> 16) & 0xFFFF) as u16 as i16, -120);
+        assert_eq!(((wp_prev.0 >> 16) & 0xFFFF) as u16 as i16, 120);
+
+        // Verify negative X coordinates on left secondary monitors round-trip via Win32 signed 16-bit layout.
+        let lp = make_mousewheel_lparam(-2048, 1104);
+        let raw = lp.0 as usize as u32;
+        assert_eq!((raw & 0xFFFF) as u16 as i16, -2048);
+        assert_eq!(((raw >> 16) & 0xFFFF) as u16 as i16, 1104);
+
+        let key_down = make_key_lparam(0x50, true, false).0 as usize as u32;
+        let key_up = make_key_lparam(0x50, true, true).0 as usize as u32;
+        assert_eq!(key_down & 0xFFFF, 1);
+        assert_eq!((key_down >> 16) & 0xFF, 0x50);
+        assert_ne!(key_down & (1 << 24), 0);
+        assert_eq!(key_down & (1 << 31), 0);
+        assert_ne!(key_up & (1 << 30), 0);
+        assert_ne!(key_up & (1 << 31), 0);
     }
 }

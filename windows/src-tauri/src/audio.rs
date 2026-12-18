@@ -99,7 +99,13 @@ pub fn read_volume_state() -> Result<VolumeState, String> {
                         .unwrap_or_default();
                     let proc_name =
                         process_name_by_pid(pid).unwrap_or_else(|| format!("PID-{pid}"));
-                    let display_name = friendly_process_display(&proc_name, &raw_name);
+                    let display_name = if proc_name.to_lowercase().contains("msedgewebview2") {
+                        crate::input::resolve_webview2_host(pid)
+                            .map(|(_, host)| friendly_process_display(&host, ""))
+                            .unwrap_or_else(|| friendly_process_display(&proc_name, &raw_name))
+                    } else {
+                        friendly_process_display(&proc_name, &raw_name)
+                    };
                     let is_active = state == AudioSessionStateActive;
 
                     by_pid

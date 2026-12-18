@@ -48,12 +48,14 @@ export function App() {
         lastThemeRef.current = payload.config.theme;
         applyTheme(payload.config.theme);
       }
-      // Only ConnectView renders live HUD stats; skip full-tree rerenders on other tabs
-      // when only HUD telemetry changes (avoids periodic Switch WebGL2 texture re-uploads).
+      // Scope renderKey to fields used by the active tab so 1Hz HUD/media ticks never trigger
+      // unrelated full-tree rerenders (avoids periodic Switch WebGL2 texture re-uploads).
       const renderKey =
         activeTabRef.current === 'connect'
-          ? JSON.stringify(payload)
-          : JSON.stringify({ ...payload, hud: null });
+          ? JSON.stringify({ ...payload, media: null, volume: null })
+          : activeTabRef.current === 'media'
+            ? JSON.stringify({ ...payload, hud: null })
+            : JSON.stringify({ ...payload, hud: null, media: null, volume: null });
       if (renderKey !== lastRenderKeyRef.current) {
         lastRenderKeyRef.current = renderKey;
         setData(payload);
@@ -77,20 +79,30 @@ export function App() {
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     let unlistenProfiles: (() => void) | null = null;
+    let unlistenMedia: (() => void) | null = null;
     void listen('profiles-updated', () => {
       void fetchState();
     }).then((fn) => {
       unlistenProfiles = fn;
     });
+    void listen('media-updated', () => {
+      if (activeTabRef.current === 'media' && !document.hidden) {
+        void fetchState();
+      }
+    }).then((fn) => {
+      unlistenMedia = fn;
+    });
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       unlistenProfiles?.();
+      unlistenMedia?.();
     };
   }, [fetchState]);
 
   useEffect(() => {
-    if (activeTab === 'connect') {
+    if (activeTab === 'connect' || activeTab === 'media') {
+      lastRenderKeyRef.current = '';
       void fetchState();
     }
   }, [activeTab, fetchState]);
@@ -229,8 +241,12 @@ export function App() {
                   await fetchState();
                 }}
                 onMediaControl={async (action, value, sourceId) => {
-                  await invoke('desktop_media_control', { action, value, sourceId });
-                  await fetchState();
+                  try {
+                    await invoke('desktop_media_control', { action, value, sourceId });
+                    await fetchState();
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
                 }}
               />
             )}

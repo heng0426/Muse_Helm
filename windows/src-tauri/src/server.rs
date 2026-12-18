@@ -707,6 +707,18 @@ async fn handle_console_json(
             .unwrap_or(Ok(()));
             if let Err(e) = res {
                 send_direct(tx, "error", serde_json::json!({ "code": "MEDIA_ERROR", "message": e }));
+            } else {
+                let st_refresh = Arc::clone(state);
+                tokio::spawn(async move {
+                    for delay_ms in [180u64, 550u64] {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        let st_inner = Arc::clone(&st_refresh);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            media::refresh_and_broadcast_media(&st_inner);
+                        })
+                        .await;
+                    }
+                });
             }
         }
         "voice.start" => {

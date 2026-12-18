@@ -7,6 +7,92 @@ use windows::Media::Control::{
 };
 
 const TICKS_PER_SEC: f64 = 10_000_000.0;
+const WINRT_UNIX_EPOCH_DIFF_TICKS: i64 = 116_444_736_000_000_000;
+
+fn now_winrt_ticks() -> i64 {
+    chrono::Utc::now()
+        .timestamp_micros()
+        .saturating_mul(10)
+        .saturating_add(WINRT_UNIX_EPOCH_DIFF_TICKS)
+}
+
+/// Extrapolates real-time SMTC playback position using `LastUpdatedTime` + `PlaybackRate`.
+/// Per Windows SMTC specification, Chromium/WebView2/Electron only update `TimelineProperties`
+/// on discrete state changes (play/pause/seek/track switch), leaving `Position` frozen during playback.
+fn compute_live_smtc_position_sec(
+    base_pos: f64,
+    end_sec: Option<f64>,
+    is_playing: bool,
+    last_updated_ticks: i64,
+    now_ticks: i64,
+    playback_rate: Option<f64>,
+) -> f64 {
+    let mut pos = base_pos.max(0.0);
+    if is_playing && last_updated_ticks > WINRT_UNIX_EPOCH_DIFF_TICKS {
+        let elapsed_sec = ((now_ticks - last_updated_ticks) as f64 / TICKS_PER_SEC).max(0.0);
+        let rate = playback_rate
+            .filter(|&r| r.is_finite() && r > 0.05 && r <= 8.0)
+            .unwrap_or(1.0);
+        pos += elapsed_sec * rate;
+    }
+    if let Some(end) = end_sec.filter(|&d| d > 0.5) {
+        pos = pos.clamp(0.0, end);
+    }
+    (pos * 10.0).round() / 10.0
+}
+
+/// Stable canonical ID for known desktop media players so transient SMTC dropouts (e.g. Douyin
+/// Desktop switching videos or playing a livestream) never cause source ID churn ("目标媒体源已关闭")
+/// or drop the user's selected player lock.
+fn canonical_desktop_id(raw_id_or_proc: &str, label_hint: &str) -> Option<String> {
+    let low = raw_id_or_proc.to_lowercase();
+    if low.contains("douyin") {
+        Some("desktop:douyin".to_string())
+    } else if low.contains("potplayer") {
+        Some("desktop:potplayer".to_string())
+    } else if low.contains("vlc") {
+        Some("desktop:vlc".to_string())
+    } else if low.contains("bilibili") {
+        Some("desktop:bilibili".to_string())
+    } else if low.contains("cloudmusic") {
+        Some("desktop:cloudmusic".to_string())
+    } else if low.contains("qqmusic") {
+        Some("desktop:qqmusic".to_string())
+    } else if low.contains("spotify") {
+        Some("desktop:spotify".to_string())
+    } else if low.contains("msedgewebview2") {
+        let clean = label_hint.trim().to_lowercase();
+        if !clean.is_empty() && clean != "正在播放媒体" && clean != "msedgewebview2" {
+            Some(format!("desktop:wv2:{clean}"))
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+/// Maps a known WASAPI-only desktop player process into `(synthetic_raw_app_id, site_adapter, supports_bg_skip)`.
+fn known_wasapi_player_meta(
+    proc_name: &str,
+    display_name: &str,
+) -> Option<(String, Option<&'static str>, bool)> {
+    let low = proc_name.to_lowercase();
+    if low.contains("douyin") {
+        Some(("electron.app.douyin".to_string(), Some("douyin"), true))
+    } else if low.contains("potplayer") {
+        Some(("potplayer".to_string(), None, true))
+    } else if low.contains("vlc") {
+        Some(("vlc.exe".to_string(), None, true))
+    } else if low.contains("bilibili") {
+        Some(("bilibili".to_string(), Some("bilibili"), true))
+    } else if low.contains("msedgewebview2") && !display_name.eq_ignore_ascii_case("msedgewebview2")
+    {
+        Some(("msedgewebview2.exe".to_string(), Some("webview2_video"), true))
+    } else {
+        None
+    }
+}
 
 fn map_smtc_app(raw_id: &str, title: &str) -> (String, String, Option<&'static str>) {
     let low = raw_id.to_lowercase();
@@ -112,6 +198,10 @@ pub fn read_smtc_sources() -> Vec<MediaSource> {
             Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused) => "paused",
             _ => "stopped",
         };
+        let playback_rate = playback_info
+            .as_ref()
+            .and_then(|i| i.PlaybackRate().ok())
+            .and_then(|r| r.Value().ok());
         let controls = playback_info.and_then(|i| i.Controls().ok());
         let can_seek = controls
             .as_ref()
@@ -126,14 +216,26 @@ pub fn read_smtc_sources() -> Vec<MediaSource> {
                 let pos = tl.Position().map(|t| t.Duration as f64 / TICKS_PER_SEC).ok();
                 let end = tl.EndTime().map(|t| t.Duration as f64 / TICKS_PER_SEC).ok();
                 let valid_end = end.filter(|&d| d > 0.5);
-                let valid_pos = pos.filter(|&p| p >= 0.0);
+                let last_updated = tl.LastUpdatedTime().map(|dt| dt.UniversalTime).unwrap_or(0);
+                let valid_pos = pos.filter(|&p| p >= 0.0).map(|base| {
+                    compute_live_smtc_position_sec(
+                        base,
+                        valid_end,
+                        status == "playing",
+                        last_updated,
+                        now_winrt_ticks(),
+                        playback_rate,
+                    )
+                });
                 (valid_pos, valid_end)
             }
             Err(_) => (None, None),
         };
 
+        let canonical_id =
+            canonical_desktop_id(&raw_id, &app_name).unwrap_or_else(|| format!("smtc:{raw_id}"));
         out.push(MediaSource {
-            id: format!("smtc:{raw_id}"),
+            id: canonical_id,
             kind: "smtc".to_string(),
             app_name,
             badge,
@@ -206,6 +308,7 @@ pub fn aggregate_media_state(state: &AppState, smtc: Vec<MediaSource>, vol: &Vol
 
     // 2. Windows SMTC sessions (desktop apps like Douyin Desktop, CloudMusic, PotPlayer, VLC, or browsers without extension)
     let mut covered_proc_hints: HashSet<String> = HashSet::new();
+    let mut covered_pids: HashSet<u32> = HashSet::new();
     for mut src in smtc {
         if let Some(ref raw_id) = src.raw_app_id {
             let suppressed = covered_browsers
@@ -216,7 +319,38 @@ pub fn aggregate_media_state(state: &AppState, smtc: Vec<MediaSource>, vol: &Vol
             }
             // Attach WASAPI per-app volume when process matches
             let raw_low = raw_id.to_lowercase();
-            if let Some(sess) = vol.sessions.iter().find(|s| {
+            if raw_low.contains("msedgewebview2") {
+                let title_low = src.title.trim().to_lowercase();
+                let mut best_sess = None;
+                let mut best_score = 0;
+                for sess in &vol.sessions {
+                    if !sess.process_name.to_lowercase().contains("msedgewebview2") {
+                        continue;
+                    }
+                    let mut score = if sess.active { 20 } else { 5 };
+                    if let Some((_, host_name)) = crate::input::resolve_webview2_host(sess.pid) {
+                        let host_low = host_name.to_lowercase();
+                        let host_stem = host_low.strip_suffix(".exe").unwrap_or(&host_low);
+                        if !title_low.is_empty()
+                            && (host_stem == title_low
+                                || host_low.contains(&title_low)
+                                || title_low.contains(host_stem))
+                        {
+                            score += 100;
+                        }
+                    }
+                    if score > best_score {
+                        best_score = score;
+                        best_sess = Some(sess);
+                    }
+                }
+                if let Some(sess) = best_sess {
+                    src.volume = Some(sess.volume);
+                    src.muted = Some(sess.muted);
+                    src.pid = Some(sess.pid);
+                    covered_pids.insert(sess.pid);
+                }
+            } else if let Some(sess) = vol.sessions.iter().find(|s| {
                 let p = s.process_name.to_lowercase();
                 let stem = p.strip_suffix(".exe").unwrap_or(&p);
                 raw_low.contains(stem)
@@ -225,45 +359,80 @@ pub fn aggregate_media_state(state: &AppState, smtc: Vec<MediaSource>, vol: &Vol
                 src.muted = Some(sess.muted);
                 src.pid = Some(sess.pid);
                 covered_proc_hints.insert(sess.process_name.to_lowercase());
+                covered_pids.insert(sess.pid);
             }
         }
         sources.push(src);
     }
 
-    // 3. Active WASAPI-only sessions that neither extension nor SMTC reported (e.g. players without SMTC)
+    let prev = state.media.read().unwrap().clone();
+    let prev_ids: HashSet<String> = prev.sources.iter().map(|s| s.id.clone()).collect();
+
+    // 3. WASAPI-only sessions that neither extension nor SMTC reported (e.g. Douyin Desktop during
+    // livestreams/video switches when Electron drops SMTC, or players without SMTC).
+    let mut covered_desktop_ids: HashSet<String> = sources.iter().map(|s| s.id.clone()).collect();
     for sess in &vol.sessions {
-        if !sess.active {
-            continue;
-        }
         let p_low = sess.process_name.to_lowercase();
         let is_covered_browser = covered_browsers.iter().any(|b| {
             (b == "edge" && p_low.contains("msedge")) || (b == "chrome" && p_low.contains("chrome"))
         });
-        if is_covered_browser || covered_proc_hints.contains(&p_low) {
+        if is_covered_browser
+            || covered_pids.contains(&sess.pid)
+            || covered_proc_hints.contains(&p_low)
+        {
             continue;
         }
         // Skip system/shell/self processes
         if p_low.contains("muse_helm") || p_low.contains("shellexperience") || p_low.contains("explorer") {
             continue;
         }
+
+        let player_meta = known_wasapi_player_meta(&sess.process_name, &sess.display_name);
+        let canonical_id = canonical_desktop_id(&sess.process_name, &sess.display_name)
+            .unwrap_or_else(|| format!("wasapi:{}", sess.pid));
+        if covered_desktop_ids.contains(&canonical_id) {
+            continue;
+        }
+        // Keep inactive sessions only if it is a known desktop player that was just present
+        // (avoids flickering out when Douyin drops SMTC while paused or transitioning).
+        if !sess.active && !(player_meta.is_some() && prev_ids.contains(&canonical_id)) {
+            continue;
+        }
+        covered_desktop_ids.insert(canonical_id.clone());
+
+        let (title, can_skip, site_adapter, raw_app_id) = match player_meta {
+            Some((raw_id, adapter, skip)) => (
+                "系统播控暂未就绪（支持后台上下切集）".to_string(),
+                skip,
+                adapter.map(|s| s.to_string()),
+                Some(raw_id),
+            ),
+            None => (
+                "音频会话（支持独立调音/静音）".to_string(),
+                false,
+                None,
+                None,
+            ),
+        };
+
         sources.push(MediaSource {
-            id: format!("wasapi:{}", sess.pid),
+            id: canonical_id,
             kind: "wasapi_only".to_string(),
             app_name: sess.display_name.clone(),
             badge: sess.display_name.clone(),
-            title: "音频会话（支持独立调音/静音）".to_string(),
+            title,
             artist: sess.process_name.clone(),
-            status: "playing".to_string(),
+            status: if sess.active { "playing" } else { "paused" }.to_string(),
             position_sec: None,
             duration_sec: None,
             can_seek: false,
-            can_skip: false,
+            can_skip,
             volume: Some(sess.volume),
             muted: Some(sess.muted),
             pid: Some(sess.pid),
             browser_name: None,
-            site_adapter: None,
-            raw_app_id: None,
+            site_adapter,
+            raw_app_id,
             tab_id: None,
         });
     }
@@ -285,7 +454,6 @@ pub fn aggregate_media_state(state: &AppState, smtc: Vec<MediaSource>, vol: &Vol
         pa.cmp(&pb).then_with(|| ka.cmp(&kb)).then_with(|| a.id.cmp(&b.id))
     });
 
-    let prev = state.media.read().unwrap().clone();
     let mut active_source_id = prev.active_source_id;
     let mut locked = prev.locked;
 
@@ -315,6 +483,7 @@ pub fn aggregate_media_state(state: &AppState, smtc: Vec<MediaSource>, vol: &Vol
 pub fn control_smtc_session(
     raw_app_id: &str,
     title_hint: &str,
+    audio_pid: Option<u32>,
     action: &str,
     value: Option<f64>,
 ) -> Result<(), String> {
@@ -327,6 +496,7 @@ pub fn control_smtc_session(
         .map_err(|e| format!("枚举 SMTC 会话失败: {e}"))?;
     let count = sessions.Size().unwrap_or(0);
 
+    let target_canonical = canonical_desktop_id(raw_app_id, title_hint);
     for idx in 0..count {
         let Ok(session) = sessions.GetAt(idx) else {
             continue;
@@ -335,10 +505,22 @@ pub fn control_smtc_session(
             .SourceAppUserModelId()
             .map(|h| h.to_string())
             .unwrap_or_default();
-        if id != raw_app_id {
+        let matched = id == raw_app_id
+            || (target_canonical.is_some()
+                && canonical_desktop_id(&id, title_hint) == target_canonical);
+        if !matched {
             continue;
         }
-        let controls = session.GetPlaybackInfo().ok().and_then(|i| i.Controls().ok());
+        let playback_info = session.GetPlaybackInfo().ok();
+        let is_playing = matches!(
+            playback_info.as_ref().and_then(|i| i.PlaybackStatus().ok()),
+            Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        );
+        let playback_rate = playback_info
+            .as_ref()
+            .and_then(|i| i.PlaybackRate().ok())
+            .and_then(|r| r.Value().ok());
+        let controls = playback_info.and_then(|i| i.Controls().ok());
         match action {
             "play_pause" => {
                 let _ = session.TryTogglePlayPauseAsync().and_then(|o| o.get());
@@ -359,7 +541,7 @@ pub fn control_smtc_session(
                         .and_then(|o| o.get())
                         .unwrap_or(false);
                 if !smtc_ok {
-                    let _ = crate::input::send_media_skip_to_window(raw_app_id, title_hint, true);
+                    crate::input::send_media_skip_to_window(raw_app_id, title_hint, audio_pid, true)?;
                 }
             }
             "prev" => {
@@ -372,7 +554,7 @@ pub fn control_smtc_session(
                         .and_then(|o| o.get())
                         .unwrap_or(false);
                 if !smtc_ok {
-                    let _ = crate::input::send_media_skip_to_window(raw_app_id, title_hint, false);
+                    crate::input::send_media_skip_to_window(raw_app_id, title_hint, audio_pid, false)?;
                 }
             }
             "seek_to" => {
@@ -386,11 +568,32 @@ pub fn control_smtc_session(
             "seek_by" => {
                 if let Some(delta) = value {
                     if let Ok(tl) = session.GetTimelineProperties() {
-                        let cur = tl.Position().map(|t: TimeSpan| t.Duration).unwrap_or(0);
-                        let end = tl.EndTime().map(|t: TimeSpan| t.Duration).unwrap_or(i64::MAX);
-                        let target = (cur + (delta * TICKS_PER_SEC) as i64).clamp(0, end);
+                        let base_pos = tl
+                            .Position()
+                            .map(|t: TimeSpan| t.Duration as f64 / TICKS_PER_SEC)
+                            .unwrap_or(0.0);
+                        let end_sec = tl
+                            .EndTime()
+                            .map(|t: TimeSpan| t.Duration as f64 / TICKS_PER_SEC)
+                            .ok()
+                            .filter(|&d| d > 0.5);
+                        let last_updated =
+                            tl.LastUpdatedTime().map(|dt| dt.UniversalTime).unwrap_or(0);
+                        let live_sec = compute_live_smtc_position_sec(
+                            base_pos,
+                            end_sec,
+                            is_playing,
+                            last_updated,
+                            now_winrt_ticks(),
+                            playback_rate,
+                        );
+                        let target_sec = match end_sec {
+                            Some(d) => (live_sec + delta).clamp(0.0, d),
+                            None => (live_sec + delta).max(0.0),
+                        };
+                        let target_ticks = (target_sec * TICKS_PER_SEC) as i64;
                         let _ = session
-                            .TryChangePlaybackPositionAsync(target)
+                            .TryChangePlaybackPositionAsync(target_ticks)
                             .and_then(|o| o.get());
                     }
                 }
@@ -399,7 +602,22 @@ pub fn control_smtc_session(
         }
         return Ok(());
     }
-    Err("未找到目标 SMTC 媒体会话".to_string())
+    match action {
+        "next" => crate::input::send_media_skip_to_window(raw_app_id, title_hint, audio_pid, true),
+        "prev" => crate::input::send_media_skip_to_window(raw_app_id, title_hint, audio_pid, false),
+        "play_pause" | "play" | "pause" => {
+            let raw_low = raw_app_id.to_lowercase();
+            if raw_low.contains("potplayer") || raw_low.contains("vlc") {
+                crate::input::send_media_play_pause_to_window(raw_app_id, title_hint, audio_pid)
+            } else {
+                Err(
+                    "目标播放器当前未注册系统播控会话（如直播间/切集间隙），暂无法免切窗暂停，可直接切上/下一条"
+                        .to_string(),
+                )
+            }
+        }
+        _ => Err("未找到目标 SMTC 媒体会话".to_string()),
+    }
 }
 
 pub fn dispatch_media_control(
@@ -444,17 +662,142 @@ pub fn dispatch_media_control(
                 .raw_app_id
                 .clone()
                 .ok_or_else(|| "缺少 SMTC 会话标识".to_string())?;
-            control_smtc_session(&raw_id, &src.title, action, value)
+            control_smtc_session(&raw_id, &src.title, src.pid, action, value)
         }
         "wasapi_only" => {
-            if action == "play_pause" {
-                if let Some(pid) = src.pid {
-                    let cur_muted = src.muted.unwrap_or(false);
-                    let _ = crate::audio::set_app_audio(pid, None, Some(!cur_muted));
+            if let Some(ref raw_id) = src.raw_app_id {
+                // Known desktop player whose SMTC session momentarily dropped:
+                // 1) Try live SMTC first (covers 1.2s poll lag when SMTC just recovered).
+                if control_smtc_session(raw_id, &src.app_name, src.pid, action, value).is_ok() {
+                    return Ok(());
                 }
+                // 2) If SMTC is still absent, execute zero-focus window control without silently muting.
+                match action {
+                    "next" => crate::input::send_media_skip_to_window(
+                        raw_id,
+                        &src.app_name,
+                        src.pid,
+                        true,
+                    ),
+                    "prev" => crate::input::send_media_skip_to_window(
+                        raw_id,
+                        &src.app_name,
+                        src.pid,
+                        false,
+                    ),
+                    "play_pause" | "play" | "pause" => {
+                        let raw_low = raw_id.to_lowercase();
+                        if raw_low.contains("potplayer") || raw_low.contains("vlc") {
+                            crate::input::send_media_play_pause_to_window(
+                                raw_id,
+                                &src.app_name,
+                                src.pid,
+                            )
+                        } else {
+                            Err(format!(
+                                "{} 当前未注册系统播控会话（如直播间/切集间隙），暂无法免切窗暂停，可直接切上/下一条",
+                                src.app_name
+                            ))
+                        }
+                    }
+                    "seek_to" | "seek_by" => {
+                        Err(format!("{} 当前未提供进度条控制", src.app_name))
+                    }
+                    _ => Ok(()),
+                }
+            } else {
+                if action == "play_pause" {
+                    if let Some(pid) = src.pid {
+                        let cur_muted = src.muted.unwrap_or(false);
+                        let _ = crate::audio::set_app_audio(pid, None, Some(!cur_muted));
+                    }
+                }
+                Ok(())
             }
-            Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+/// Re-reads SMTC immediately against cached volume state and broadcasts `media.updated`.
+pub fn refresh_and_broadcast_media(state: &AppState) {
+    let vol = state.volume.read().unwrap().clone();
+    let smtc = read_smtc_sources();
+    let med = aggregate_media_state(state, smtc, &vol);
+    *state.media.write().unwrap() = med.clone();
+    state.broadcast_event("media.updated", serde_json::json!({ "media": med }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extrapolates_live_smtc_position_only_when_playing_with_valid_timestamp() {
+        let base_ts = WINRT_UNIX_EPOCH_DIFF_TICKS + 1_700_000_000_i64 * 10_000_000;
+        let ten_sec_later = base_ts + 10 * 10_000_000;
+
+        // Playing at 1x advances position from 2.2s -> 12.2s
+        assert_eq!(
+            compute_live_smtc_position_sec(2.2, Some(82.0), true, base_ts, ten_sec_later, Some(1.0)),
+            12.2
+        );
+        // Playing at 1.5x advances 15.0s -> 17.2s
+        assert_eq!(
+            compute_live_smtc_position_sec(2.2, Some(82.0), true, base_ts, ten_sec_later, Some(1.5)),
+            17.2
+        );
+        // Playing past end clamps to duration
+        assert_eq!(
+            compute_live_smtc_position_sec(78.0, Some(82.0), true, base_ts, ten_sec_later, Some(1.0)),
+            82.0
+        );
+        // Paused stays frozen at base_pos regardless of elapsed time
+        assert_eq!(
+            compute_live_smtc_position_sec(2.2, Some(82.0), false, base_ts, ten_sec_later, Some(0.0)),
+            2.2
+        );
+        // Missing LastUpdatedTime (0) does NOT jump to end
+        assert_eq!(
+            compute_live_smtc_position_sec(2.2, Some(82.0), true, 0, ten_sec_later, Some(1.0)),
+            2.2
+        );
+    }
+
+    #[test]
+    fn canonical_ids_stay_stable_across_smtc_and_wasapi() {
+        assert_eq!(
+            canonical_desktop_id("electron.app.douyin", "抖音桌面版"),
+            Some("desktop:douyin".to_string())
+        );
+        assert_eq!(
+            canonical_desktop_id("douyin.exe", "抖音桌面版"),
+            Some("desktop:douyin".to_string())
+        );
+        assert_eq!(
+            canonical_desktop_id("msedgewebview2.exe", "短剧播放器"),
+            Some("desktop:wv2:短剧播放器".to_string())
+        );
+        assert_eq!(
+            canonical_desktop_id("msedgewebview2.exe", "msedgewebview2"),
+            None
+        );
+    }
+
+    #[test]
+    fn known_wasapi_players_preserve_skip_capability() {
+        let (raw, adapter, skip) =
+            known_wasapi_player_meta("douyin.exe", "抖音桌面版").expect("douyin");
+        assert_eq!(raw, "electron.app.douyin");
+        assert_eq!(adapter, Some("douyin"));
+        assert!(skip);
+
+        let (raw_wv, adapter_wv, skip_wv) =
+            known_wasapi_player_meta("msedgewebview2.exe", "短剧播放器").expect("wv2");
+        assert_eq!(raw_wv, "msedgewebview2.exe");
+        assert_eq!(adapter_wv, Some("webview2_video"));
+        assert!(skip_wv);
+
+        assert!(known_wasapi_player_meta("game.exe", "某游戏").is_none());
     }
 }
