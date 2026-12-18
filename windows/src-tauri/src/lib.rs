@@ -303,7 +303,19 @@ fn desktop_media_control(
     action: String,
     value: Option<f64>,
 ) -> Result<(), String> {
-    media::dispatch_media_control(&state, source_id, &action, value)
+    media::dispatch_media_control(&state, source_id, &action, value)?;
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn(async move {
+        for delay_ms in [180u64, 550u64] {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            let st_inner = Arc::clone(&st);
+            let _ = tokio::task::spawn_blocking(move || {
+                media::refresh_and_broadcast_media(&st_inner);
+            })
+            .await;
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -383,6 +395,8 @@ pub fn run() {
                 while let Ok(msg) = rx_for_ui.recv().await {
                     if msg.contains("\"type\":\"profiles.updated\"") {
                         let _ = app_handle_for_events.emit("profiles-updated", ());
+                    } else if msg.contains("\"type\":\"media.updated\"") {
+                        let _ = app_handle_for_events.emit("media-updated", ());
                     }
                 }
             });

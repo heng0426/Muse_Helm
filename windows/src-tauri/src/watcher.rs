@@ -167,7 +167,7 @@ pub fn start_background_watchers(state: Arc<AppState>) {
                 }
             }
 
-            tokio::time::sleep(Duration::from_millis(1200)).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
         }
     });
 }

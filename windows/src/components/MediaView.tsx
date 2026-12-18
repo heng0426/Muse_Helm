@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   Chrome,
   Pause,
@@ -37,6 +38,96 @@ export function MediaView({
 }: MediaViewProps) {
   const activeSource =
     media.sources.find((s) => s.id === media.activeSourceId) || media.sources[0];
+
+  const [displayPos, setDisplayPos] = useState<number | null>(
+    activeSource?.positionSec ?? null,
+  );
+  const [dragPos, setDragPos] = useState<number | null>(null);
+  const draggingRef = useRef(false);
+  const pendingSeekUntilRef = useRef(0);
+  const anchorRef = useRef<{
+    id: string;
+    basePos: number;
+    atMs: number;
+    duration: number | null;
+  } | null>(null);
+
+  // Sync local progress anchor whenever backend sends a fresh timeline snapshot
+  useEffect(() => {
+    if (!activeSource) {
+      anchorRef.current = null;
+      setDisplayPos(null);
+      setDragPos(null);
+      draggingRef.current = false;
+      return;
+    }
+    if (activeSource.positionSec === null) {
+      anchorRef.current = null;
+      if (!draggingRef.current) setDisplayPos(null);
+      return;
+    }
+    // Keep optimistic thumb briefly right after a manual seek until backend catches up
+    if (Date.now() < pendingSeekUntilRef.current && anchorRef.current?.id === activeSource.id) {
+      if (Math.abs(activeSource.positionSec - (displayPos ?? 0)) > 2.5) {
+        return;
+      }
+      pendingSeekUntilRef.current = 0;
+    }
+    anchorRef.current = {
+      id: activeSource.id,
+      basePos: activeSource.positionSec,
+      atMs: Date.now(),
+      duration: activeSource.durationSec,
+    };
+    if (!draggingRef.current) {
+      setDisplayPos(activeSource.positionSec);
+    }
+  }, [
+    activeSource?.id,
+    activeSource?.positionSec,
+    activeSource?.durationSec,
+    activeSource?.status,
+  ]);
+
+  // Smooth 1s progression between backend 1Hz SMTC pushes while actively playing
+  useEffect(() => {
+    if (
+      !activeSource ||
+      activeSource.status !== 'playing' ||
+      activeSource.positionSec === null
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (draggingRef.current) return;
+      const anchor = anchorRef.current;
+      if (!anchor || anchor.id !== activeSource.id) return;
+      const elapsed = Math.max(0, (Date.now() - anchor.atMs) / 1000);
+      const next =
+        anchor.duration && anchor.duration > 0
+          ? Math.min(anchor.duration, anchor.basePos + elapsed)
+          : anchor.basePos + elapsed;
+      setDisplayPos(next);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [activeSource?.id, activeSource?.status, activeSource?.positionSec]);
+
+  const effectivePos = dragPos ?? displayPos ?? activeSource?.positionSec ?? null;
+
+  const commitSeek = (sec: number) => {
+    if (!activeSource) return;
+    draggingRef.current = false;
+    pendingSeekUntilRef.current = Date.now() + 900;
+    anchorRef.current = {
+      id: activeSource.id,
+      basePos: sec,
+      atMs: Date.now(),
+      duration: activeSource.durationSec,
+    };
+    setDisplayPos(sec);
+    setDragPos(null);
+    void onMediaControl('seek_to', sec, activeSource.id);
+  };
 
   return (
     <div className="space-y-4">
@@ -152,17 +243,34 @@ export function MediaView({
 
                 <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
                   <span className="w-10 font-mono tabular-nums">
-                    {fmtSec(activeSource.positionSec)}
+                    {fmtSec(effectivePos)}
                   </span>
                   <input
                     type="range"
                     min={0}
                     max={Math.max(1, Math.round(activeSource.durationSec || 100))}
-                    value={Math.round(activeSource.positionSec || 0)}
+                    value={Math.round(effectivePos || 0)}
                     disabled={!activeSource.canSeek || !activeSource.durationSec}
-                    onChange={(e) =>
-                      void onMediaControl('seek_to', Number(e.target.value), activeSource.id)
-                    }
+                    onPointerDown={() => {
+                      draggingRef.current = true;
+                    }}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (draggingRef.current) {
+                        setDragPos(v);
+                      } else {
+                        commitSeek(v);
+                      }
+                    }}
+                    onPointerUp={(e) => {
+                      if (draggingRef.current) {
+                        commitSeek(Number(e.currentTarget.value));
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      draggingRef.current = false;
+                      setDragPos(null);
+                    }}
                     className="h-1.5 flex-1 cursor-pointer accent-[#007AFF]"
                   />
                   <span className="w-10 text-right font-mono tabular-nums">
