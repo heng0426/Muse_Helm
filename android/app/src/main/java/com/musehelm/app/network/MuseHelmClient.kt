@@ -95,7 +95,7 @@ class MuseHelmClient(private val scope: CoroutineScope) {
         runCatching {
             val bodyJson = JSONObject().apply {
                 put("code", code.trim().uppercase())
-                put("deviceName", deviceName.ifBlank { "Xiaomi 11" })
+                put("deviceName", deviceName.ifBlank { "Android 手机" })
                 put("platform", "android")
                 if (clientKey.isNotBlank()) put("clientKey", clientKey)
             }

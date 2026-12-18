@@ -824,7 +824,6 @@ fun DeckScreen(
                     vm.checkAppUpdate()
                 },
                 onOpenUpdateDialog = { vm.updater.openAvailableDialog() },
-                onOpenConnect = { showConnect = true },
                 onDismiss = { showSettings = false },
             )
         }
@@ -858,7 +857,7 @@ fun DeckScreen(
         ) {
             OledStandbyOverlay(
                 connected = connState == ConnectionState.CONNECTED,
-                serverName = snap.serverName.ifBlank { vm.prefs.serverName.ifBlank { "Muse_Helm" } },
+                serverName = snap.serverName.ifBlank { vm.prefs.serverName.ifBlank { "Muse Helm" } },
                 onWake = { vm.noteUserInteraction() },
             )
         }

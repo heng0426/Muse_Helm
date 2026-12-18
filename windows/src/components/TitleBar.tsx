@@ -58,7 +58,7 @@ export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps)
       >
         <img
           src={appIconUrl}
-          alt="Muse_Helm"
+          alt="Muse Helm"
           draggable={false}
           className="pointer-events-none h-7 w-7 shrink-0 object-contain"
         />
@@ -66,7 +66,7 @@ export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps)
           data-tauri-drag-region
           className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
         >
-          Muse_Helm
+          Muse Helm
         </span>
         <span
           data-tauri-drag-region

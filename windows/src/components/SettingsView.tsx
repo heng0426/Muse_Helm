@@ -349,7 +349,7 @@ export function SettingsView({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-5 py-4">
         <div className="space-y-0.5 text-[12px]">
           <div className="font-semibold">
-            Muse_Helm <span className="font-mono text-[var(--accent)]">V{appVersion}</span>
+            Muse Helm <span className="font-mono text-[var(--accent)]">V{appVersion}</span>
             {androidUpdate ? (
               <span className="ml-2 font-mono text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
                 · Android OTA V{androidUpdate.versionName} ({(androidUpdate.sizeBytes / 1024 / 1024).toFixed(1)} MB)

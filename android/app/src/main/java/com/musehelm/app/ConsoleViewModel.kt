@@ -217,7 +217,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun pairFromQr(raw: String, onSuccess: () -> Unit) {
         val parsed = PairQrPayload.parse(raw)
         if (parsed == null) {
-            _pairError.value = "无法识别该二维码，请扫描 PC 端 Muse_Helm 配对码"
+            _pairError.value = "无法识别该二维码，请扫描 PC 端 Muse Helm 配对码"
             return
         }
         viewModelScope.launch {

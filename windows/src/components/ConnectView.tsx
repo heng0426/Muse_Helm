@@ -160,7 +160,7 @@ export function ConnectView({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Smartphone className="h-4 w-4 text-[var(--accent)]" />
-              <span className="text-[14px] font-semibold">Android 主力端扫码配对</span>
+              <span className="text-[14px] font-semibold">Android 端扫码配对</span>
             </div>
             <GlassButton
               size="sm"
@@ -186,7 +186,7 @@ export function ConnectView({
                 </div>
               </div>
               <div className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                在小米 11 打开 Muse_Helm App 扫码或自动发现局域网主机，配对后自动保持长连。
+                在手机打开 Muse Helm App 扫码或自动发现局域网主机，配对后自动保持长连。
               </div>
             </div>
           </div>

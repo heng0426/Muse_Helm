@@ -175,7 +175,7 @@ fun UpdateDialog(
             },
             text = {
                 Text(
-                    text = "安装包已校验通过。请允许 Muse_Helm 安装应用，开启后返回即自动继续安装。",
+                    text = "安装包已校验通过。请允许 Muse Helm 安装应用，开启后返回即自动继续安装。",
                     fontSize = 13.sp,
                     color = p.inkSecondary,
                 )
