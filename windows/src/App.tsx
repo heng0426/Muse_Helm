@@ -241,6 +241,12 @@ export function App() {
                 configDir={data.configDir}
                 appVersion={data.appVersion}
                 selfElevated={data.selfElevated}
+                systemProxy={data.systemProxy}
+                onScanSystemProxy={async () => {
+                  const found = await invoke<string | null>('scan_system_proxy');
+                  await fetchState();
+                  return found;
+                }}
                 onPreviewTheme={applyTheme}
                 onSaveSettings={async (payload) => {
                   await invoke('save_general_settings', payload);

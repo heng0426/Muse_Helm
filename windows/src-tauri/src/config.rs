@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.1.0";
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
 pub const DEFAULT_DISCOVERY_PORT: u16 = 28911;
@@ -157,6 +157,38 @@ impl Default for AsrConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    System,
+    Custom,
+    Direct,
+}
+
+impl Default for ProxyMode {
+    fn default() -> Self {
+        Self::System
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyConfig {
+    #[serde(default)]
+    pub mode: ProxyMode,
+    #[serde(default)]
+    pub url: String,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::System,
+            url: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -171,6 +203,8 @@ pub struct AppConfig {
     pub allow_lan_webhook: bool,
     pub webhook_token: String,
     pub adb_path: String,
+    #[serde(default)]
+    pub proxy: ProxyConfig,
     pub paired_devices: Vec<PairedDevice>,
     pub profiles: Vec<SceneProfile>,
     pub asr: AsrConfig,
@@ -197,6 +231,7 @@ impl Default for AppConfig {
             allow_lan_webhook: false,
             webhook_token: Uuid::new_v4().simple().to_string(),
             adb_path: r"D:\Develop\Android\Sdk\platform-tools\adb.exe".to_string(),
+            proxy: ProxyConfig::default(),
             paired_devices: Vec::new(),
             profiles,
             asr: AsrConfig::default(),

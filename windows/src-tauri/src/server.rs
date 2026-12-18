@@ -747,11 +747,14 @@ async fn handle_console_json(
                 "voice.status",
                 serde_json::json!({ "sessionId": sid, "state": "recognizing" }),
             );
-            let asr_cfg = state.config.read().unwrap().asr.clone();
+            let (asr_cfg, proxy_cfg) = {
+                let cfg = state.config.read().unwrap();
+                (cfg.asr.clone(), cfg.proxy.clone())
+            };
             let tx_clone = tx.clone();
             tokio::spawn(async move {
                 let t0 = Instant::now();
-                match asr::transcribe_pcm(&asr_cfg, &sess.pcm_bytes).await {
+                match asr::transcribe_pcm(&asr_cfg, &proxy_cfg, &sess.pcm_bytes).await {
                     Ok((raw_text, final_text)) => {
                         let elapsed = t0.elapsed().as_millis() as u64;
                         let mut injected = false;
