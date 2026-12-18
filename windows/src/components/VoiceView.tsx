@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { GlassInput } from '@/components/liquid-glass/glass-input';
+import { GlassSelect } from '@/components/GlassSelect';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -198,15 +199,16 @@ export function VoiceView({
             </div>
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">识别语言</div>
-              <select
+              <GlassSelect
+                aria-label="识别语言"
                 value={form.language}
-                onChange={(e) => setForm({ ...form, language: e.target.value })}
-                className="h-8 w-full rounded-xl border border-[var(--hairline)] bg-[var(--surface-card-solid)] px-2.5 text-[12px]"
-              >
-                <option value="auto">自动检测（推荐，中英混输）</option>
-                <option value="zh">中文优先</option>
-                <option value="en">英文优先</option>
-              </select>
+                onValueChange={(language) => setForm({ ...form, language })}
+                options={[
+                  { value: 'auto', label: '自动检测（推荐，中英混输）' },
+                  { value: 'zh', label: '中文优先' },
+                  { value: 'en', label: '英文优先' },
+                ]}
+              />
             </div>
           </div>
 

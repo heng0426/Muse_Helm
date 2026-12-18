@@ -1,4 +1,5 @@
 use crate::audio;
+use crate::config::SceneProfile;
 use crate::input;
 use crate::media;
 use crate::state::{AppState, HudStats};
@@ -6,6 +7,38 @@ use chrono::Utc;
 use std::sync::Arc;
 use std::time::Duration;
 use sysinfo::System;
+
+pub fn resolve_auto_switch_profile<'a>(
+    auto_switch_profiles: bool,
+    manual_locked: bool,
+    foreground_process: &str,
+    current_profile_id: &str,
+    profiles: &'a [SceneProfile],
+) -> Option<&'a str> {
+    if !auto_switch_profiles || manual_locked {
+        return None;
+    }
+    let fg_low = foreground_process.trim().to_lowercase();
+    if fg_low.is_empty() {
+        return None;
+    }
+    let fg_stem = fg_low.strip_suffix(".exe").unwrap_or(&fg_low);
+    let matched = profiles.iter().find(|p| {
+        p.match_processes.iter().any(|proc_pat| {
+            let pat = proc_pat.trim().to_lowercase();
+            if pat.is_empty() {
+                return false;
+            }
+            let pat_stem = pat.strip_suffix(".exe").unwrap_or(&pat);
+            pat == fg_low || pat_stem == fg_stem
+        })
+    })?;
+    if matched.id != current_profile_id {
+        Some(matched.id.as_str())
+    } else {
+        None
+    }
+}
 
 pub fn start_background_watchers(state: Arc<AppState>) {
     // 1. Foreground window + HUD CPU/RAM + optional auto profile switching
@@ -46,21 +79,18 @@ pub fn start_background_watchers(state: Arc<AppState>) {
                     .map(|t| t > Utc::now())
                     .unwrap_or(false);
 
-                if !manual_locked && !fg.process_name.is_empty() {
-                    let fg_low = fg.process_name.to_lowercase();
-                    let mut cfg = st_hud.config.write().unwrap();
-                    if cfg.auto_switch_profiles {
-                        if let Some(matched) = cfg.profiles.iter().find(|p| {
-                            p.match_processes
-                                .iter()
-                                .any(|proc_pat| proc_pat.to_lowercase() == fg_low)
-                        }) {
-                            if cfg.active_profile_id != matched.id {
-                                cfg.active_profile_id = matched.id.clone();
-                                profile_changed = true;
-                            }
-                        }
-                    }
+                let mut cfg = st_hud.config.write().unwrap();
+                if let Some(next_id) = resolve_auto_switch_profile(
+                    cfg.auto_switch_profiles,
+                    manual_locked,
+                    &fg.process_name,
+                    &cfg.active_profile_id,
+                    &cfg.profiles,
+                )
+                .map(|s| s.to_string())
+                {
+                    cfg.active_profile_id = next_id;
+                    profile_changed = true;
                 }
             }
 
@@ -72,6 +102,7 @@ pub fn start_background_watchers(state: Arc<AppState>) {
                         "profiles": cfg.profiles,
                         "activeProfileId": cfg.active_profile_id,
                         "autoSwitchProfiles": cfg.auto_switch_profiles,
+                        "reason": "auto_switch",
                     }),
                 );
             }
@@ -139,4 +170,31 @@ pub fn start_background_watchers(state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::default_profiles;
+
+    #[test]
+    fn disabled_auto_switch_never_changes_profile() {
+        let profiles = default_profiles();
+        assert_eq!(
+            resolve_auto_switch_profile(false, false, "Douyin.exe", "vibe-coding", &profiles),
+            None
+        );
+        assert_eq!(
+            resolve_auto_switch_profile(true, true, "Douyin.exe", "vibe-coding", &profiles),
+            None
+        );
+        assert_eq!(
+            resolve_auto_switch_profile(true, false, "douyin.exe", "vibe-coding", &profiles),
+            Some("media-chill")
+        );
+        assert_eq!(
+            resolve_auto_switch_profile(true, false, "Douyin", "vibe-coding", &profiles),
+            Some("media-chill")
+        );
+    }
 }

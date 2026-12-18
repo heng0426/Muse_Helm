@@ -51,25 +51,80 @@ import kotlin.math.roundToInt
  * Draw-phase only mutable visual state so 120Hz/240Hz finger tracking triggers ZERO recompositions.
  */
 private class TrackpadVisualState {
+    var finger1Id: Long = -1L
+    var finger2Id: Long = -1L
     var activeFinger: Offset? = null
     var secondFinger: Offset? = null
     var lastTapPos: Offset? = null
     var lastTapTimeMs: Long = 0L
-    val trail = ArrayDeque<Offset>(16)
+    val trail1 = ArrayDeque<Offset>(16)
+    val trail2 = ArrayDeque<Offset>(16)
     var drawTick by mutableLongStateOf(0L)
 
-    fun pushFinger(pos: Offset, second: Offset? = null) {
-        activeFinger = pos
-        secondFinger = second
-        if (trail.size >= 14) trail.removeFirst()
-        trail.addLast(pos)
+    fun updateFingers(
+        id1: Long,
+        pos1: Offset,
+        id2: Long = -1L,
+        pos2: Offset? = null,
+    ) {
+        if (pos2 == null) {
+            // Preserve the remaining finger's trail cleanly if the first finger lifted first
+            if (id1 == finger2Id && finger2Id != -1L) {
+                finger1Id = finger2Id
+                finger2Id = -1L
+                trail1.clear()
+                trail1.addAll(trail2)
+                trail2.clear()
+            } else if (id1 != finger1Id) {
+                finger1Id = id1
+                trail1.clear()
+            }
+            finger2Id = -1L
+            secondFinger = null
+            trail2.clear()
+            activeFinger = pos1
+            appendTrail(trail1, pos1)
+        } else {
+            val swapped = (finger1Id != -1L && id2 == finger1Id) || (finger2Id != -1L && id1 == finger2Id)
+            val p1Id = if (swapped) id2 else id1
+            val p1Pos = if (swapped) pos2 else pos1
+            val p2Id = if (swapped) id1 else id2
+            val p2Pos = if (swapped) pos1 else pos2
+
+            if (p1Id != finger1Id) {
+                finger1Id = p1Id
+                trail1.clear()
+            }
+            if (p2Id != finger2Id) {
+                finger2Id = p2Id
+                trail2.clear()
+            }
+            activeFinger = p1Pos
+            secondFinger = p2Pos
+            appendTrail(trail1, p1Pos)
+            appendTrail(trail2, p2Pos)
+        }
         drawTick++
     }
 
+    private fun appendTrail(queue: ArrayDeque<Offset>, pos: Offset) {
+        if (queue.isNotEmpty()) {
+            val last = queue.last()
+            val dx = pos.x - last.x
+            val dy = pos.y - last.y
+            if (dx * dx + dy * dy < 1.5f) return
+        }
+        if (queue.size >= 14) queue.removeFirst()
+        queue.addLast(pos)
+    }
+
     fun clearFinger() {
+        finger1Id = -1L
+        finger2Id = -1L
         activeFinger = null
         secondFinger = null
-        trail.clear()
+        trail1.clear()
+        trail2.clear()
         drawTick++
     }
 
@@ -235,7 +290,7 @@ fun MagneticTrackpad(
                             var prevTwoFingerCenterY = 0f
                             var twoFingerActive = false
 
-                            visual.pushFinger(startPos)
+                            visual.updateFingers(firstDown.id.value, startPos)
 
                             while (true) {
                                 val ev = awaitPointerEvent(PointerEventPass.Main)
@@ -304,7 +359,12 @@ fun MagneticTrackpad(
                                             }
                                         }
                                     }
-                                    visual.pushFinger(p0, p1)
+                                    visual.updateFingers(
+                                        pressedChanges[0].id.value,
+                                        p0,
+                                        pressedChanges[1].id.value,
+                                        p1,
+                                    )
                                 } else {
                                     if (twoFingerActive) {
                                         twoFingerActive = false
@@ -318,7 +378,7 @@ fun MagneticTrackpad(
                                     primary.consume()
                                     val dist = hypot(delta.x, delta.y)
                                     totalTravel += dist
-                                    visual.pushFinger(primary.position)
+                                    visual.updateFingers(primary.id.value, primary.position)
 
                                     if (dist > 0.01f) {
                                         if (latestMouseMode) {
@@ -422,15 +482,28 @@ fun MagneticTrackpad(
                     x += spacing
                 }
 
-                // Comet trail behind finger
-                val pts = visual.trail
-                if (pts.size >= 2) {
-                    for (i in 1 until pts.size) {
-                        val frac = i.toFloat() / pts.size
+                // Comet trails behind active finger(s)
+                val pts1 = visual.trail1
+                if (pts1.size >= 2) {
+                    for (i in 1 until pts1.size) {
+                        val frac = i.toFloat() / pts1.size
                         drawLine(
-                            color = accentCol.copy(alpha = frac * 0.36f),
-                            start = pts[i - 1],
-                            end = pts[i],
+                            color = accentCol.copy(alpha = frac * 0.38f),
+                            start = pts1[i - 1],
+                            end = pts1[i],
+                            strokeWidth = (2.dp.toPx() + 5.dp.toPx() * frac),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+                val pts2 = visual.trail2
+                if (pts2.size >= 2) {
+                    for (i in 1 until pts2.size) {
+                        val frac = i.toFloat() / pts2.size
+                        drawLine(
+                            color = p.accentSecondary.copy(alpha = frac * 0.38f),
+                            start = pts2[i - 1],
+                            end = pts2[i],
                             strokeWidth = (2.dp.toPx() + 5.dp.toPx() * frac),
                             cap = StrokeCap.Round,
                         )

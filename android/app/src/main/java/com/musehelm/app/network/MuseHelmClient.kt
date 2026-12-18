@@ -285,10 +285,14 @@ class MuseHelmClient(private val scope: CoroutineScope) {
             }
             "profiles.updated" -> {
                 val cur = _snapshot.value
+                val nextAuto = payload.optBoolean("autoSwitchProfiles", cur.autoSwitchProfiles)
+                val reason = payload.optString("reason", "")
+                val incomingActive = payload.optString("activeProfileId", cur.activeProfileId)
+                val nextActive = if (reason == "auto_switch" && !nextAuto) cur.activeProfileId else incomingActive
                 _snapshot.value = cur.copy(
                     profiles = ProtocolParsers.parseProfiles(payload.optJSONArray("profiles")),
-                    activeProfileId = payload.optString("activeProfileId", cur.activeProfileId),
-                    autoSwitchProfiles = payload.optBoolean("autoSwitchProfiles", cur.autoSwitchProfiles),
+                    activeProfileId = nextActive,
+                    autoSwitchProfiles = nextAuto,
                 )
             }
             "volume.updated" -> {

@@ -165,13 +165,15 @@ export function App() {
                 onSaveProfiles={async (
                   profiles: SceneProfile[],
                   activeProfileId: string,
-                  autoSwitchProfiles: boolean,
                 ) => {
                   await invoke('save_profiles', {
                     profiles,
                     activeProfileId,
-                    autoSwitchProfiles,
                   });
+                  await fetchState();
+                }}
+                onToggleAutoSwitch={async (enabled: boolean) => {
+                  await invoke<boolean>('set_auto_switch_profiles', { enabled });
                   await fetchState();
                 }}
               />

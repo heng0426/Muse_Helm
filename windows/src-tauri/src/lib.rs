@@ -13,8 +13,9 @@ use crate::config::{
     SceneProfile, APP_VERSION,
 };
 use crate::discovery::{build_network_endpoints, enable_adb_reverse, AdbTunnelResult, NetworkEndpoints};
+use crate::input::RunningAppInfo;
 use crate::state::{AppState, HudStats, MediaState, ModelInstallProgress, NotifyPayload, VolumeState};
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -80,24 +81,91 @@ fn save_profiles(
     state: State<'_, Arc<AppState>>,
     profiles: Vec<SceneProfile>,
     active_profile_id: String,
-    auto_switch_profiles: bool,
+    auto_switch_profiles: Option<bool>,
 ) -> Result<(), String> {
-    {
+    let (final_active, final_auto, active_changed) = {
         let mut cfg = state.config.write().unwrap();
-        cfg.profiles = profiles.clone();
-        cfg.active_profile_id = active_profile_id.clone();
-        cfg.auto_switch_profiles = auto_switch_profiles;
-        save_config(&cfg)?;
+        let mut next = cfg.clone();
+        let changed = next.active_profile_id != active_profile_id;
+        next.profiles = profiles.clone();
+        next.active_profile_id = active_profile_id;
+        if let Some(enabled) = auto_switch_profiles {
+            next.auto_switch_profiles = enabled;
+        }
+        save_config(&next)?;
+        let res = (
+            next.active_profile_id.clone(),
+            next.auto_switch_profiles,
+            changed,
+        );
+        *cfg = next;
+        res
+    };
+    if active_changed {
+        *state.profile_manual_lock_until.write().unwrap() =
+            Some(Utc::now() + Duration::seconds(20));
+    }
+    {
+        let mut hud = state.hud.write().unwrap();
+        hud.active_profile_id = final_active.clone();
+        hud.auto_switch_profiles = final_auto;
     }
     state.broadcast_event(
         "profiles.updated",
         serde_json::json!({
             "profiles": profiles,
-            "activeProfileId": active_profile_id,
-            "autoSwitchProfiles": auto_switch_profiles,
+            "activeProfileId": final_active,
+            "autoSwitchProfiles": final_auto,
+            "reason": "desktop_update",
         }),
     );
     Ok(())
+}
+
+#[tauri::command]
+fn set_auto_switch_profiles(state: State<'_, Arc<AppState>>, enabled: bool) -> Result<bool, String> {
+    let (profiles, active_id) = {
+        let mut cfg = state.config.write().unwrap();
+        let mut next = cfg.clone();
+        next.auto_switch_profiles = enabled;
+        save_config(&next)?;
+        let snap = (next.profiles.clone(), next.active_profile_id.clone());
+        *cfg = next;
+        snap
+    };
+    {
+        let mut hud = state.hud.write().unwrap();
+        hud.auto_switch_profiles = enabled;
+    }
+    let hud_snap = state.hud.read().unwrap().clone();
+    state.broadcast_event(
+        "profiles.updated",
+        serde_json::json!({
+            "profiles": profiles,
+            "activeProfileId": active_id,
+            "autoSwitchProfiles": enabled,
+            "reason": "auto_switch_toggle",
+        }),
+    );
+    state.broadcast_event("hud.stats", serde_json::json!({ "hud": hud_snap }));
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn list_running_apps() -> Vec<RunningAppInfo> {
+    input::list_running_apps()
+}
+
+#[tauri::command]
+async fn record_hotkey_once() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(input::record_hotkey_once)
+        .await
+        .map_err(|e| format!("录制快捷键任务失败: {e}"))?
+}
+
+#[tauri::command]
+fn cancel_hotkey_recording() {
+    input::cancel_hotkey_recording();
 }
 
 #[tauri::command]
@@ -332,6 +400,10 @@ pub fn run() {
             rotate_pair_code,
             revoke_device,
             save_profiles,
+            set_auto_switch_profiles,
+            list_running_apps,
+            record_hotkey_once,
+            cancel_hotkey_recording,
             save_asr_config,
             save_general_settings,
             trigger_adb_tunnel,

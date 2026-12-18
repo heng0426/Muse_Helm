@@ -174,3 +174,9 @@ export interface AdbTunnelResult {
   devices: string[];
   message: string;
 }
+
+export interface RunningAppInfo {
+  processName: string;
+  windowTitle: string;
+  exePath: string;
+}

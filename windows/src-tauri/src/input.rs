@@ -1,13 +1,16 @@
 use crate::config::{CustomButton, MacroActionType};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -18,20 +21,27 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
-    VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10,
-    VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_LEFT,
-    VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
-    VK_V, VK_X, VK_Y, VK_Z,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
+    VK_F10, VK_F11, VK_F12, VK_F13, VK_F14, VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F2, VK_F20,
+    VK_F21, VK_F22, VK_F23, VK_F24, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME,
+    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NUMPAD0,
+    VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8,
+    VK_NUMPAD9, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
+    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PAUSE, VK_PRIOR, VK_RCONTROL,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB,
+    VK_UP, VK_V, VK_X, VK_Y, VK_Z,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
-    SW_SHOWNORMAL,
+    BringWindowToTop, CallNextHookEx, EnumWindows, GetForegroundWindow, GetMessageW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer,
+    PostThreadMessageW, SetForegroundWindow, SetTimer, SetWindowsHookExW, ShowWindow,
+    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -41,6 +51,115 @@ pub struct ForegroundInfo {
     pub process_name: String,
     pub window_title: String,
     pub blocked_by_uipi: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningAppInfo {
+    pub process_name: String,
+    pub window_title: String,
+    pub exe_path: String,
+}
+
+fn process_image_path_by_pid(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(handle);
+        if ok.is_err() || len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+struct RunningAppsCollector {
+    seen: HashSet<String>,
+    apps: Vec<RunningAppInfo>,
+}
+
+unsafe extern "system" fn enum_running_apps_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut RunningAppsCollector);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let mut title_buf = [0u16; 256];
+    let title_len = GetWindowTextW(hwnd, &mut title_buf);
+    if title_len <= 0 {
+        return BOOL(1);
+    }
+    let title = String::from_utf16_lossy(&title_buf[..title_len as usize])
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return BOOL(1);
+    }
+
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let Some(exe_path) = process_image_path_by_pid(pid) else {
+        return BOOL(1);
+    };
+    let Some(process_name) = Path::new(&exe_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string())
+    else {
+        return BOOL(1);
+    };
+
+    let low = process_name.to_lowercase();
+    if matches!(
+        low.as_str(),
+        "muse_helm.exe"
+            | "textinputhost.exe"
+            | "shellexperiencehost.exe"
+            | "searchhost.exe"
+            | "startmenuexperiencehost.exe"
+            | "lockapp.exe"
+            | "applicationframehost.exe"
+            | "nvidia overlay.exe"
+    ) {
+        return BOOL(1);
+    }
+    if low == "explorer.exe" && (title == "Program Manager" || title.eq_ignore_ascii_case("Windows Input Experience")) {
+        return BOOL(1);
+    }
+
+    if ctx.seen.insert(low) {
+        ctx.apps.push(RunningAppInfo {
+            process_name,
+            window_title: title,
+            exe_path,
+        });
+    }
+    BOOL(1)
+}
+
+/// Lists visible desktop windows (in Z-order, deduplicated by process name) so users can pick
+/// running programs directly when configuring profile auto-switch matchers.
+pub fn list_running_apps() -> Vec<RunningAppInfo> {
+    let mut ctx = RunningAppsCollector {
+        seen: HashSet::new(),
+        apps: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_running_apps_proc),
+            LPARAM(&mut ctx as *mut RunningAppsCollector as isize),
+        );
+    }
+    ctx.apps
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -478,17 +597,20 @@ fn parse_single_vk(token: &str) -> Option<VIRTUAL_KEY> {
         "ENTER" | "RETURN" => Some(VK_RETURN),
         "ESC" | "ESCAPE" => Some(VK_ESCAPE),
         "TAB" => Some(VK_TAB),
-        "SPACE" => Some(VK_SPACE),
+        "SPACE" | " " => Some(VK_SPACE),
         "BACKSPACE" | "BS" => Some(VK_BACK),
         "DEL" | "DELETE" => Some(VK_DELETE),
-        "UP" => Some(VK_UP),
-        "DOWN" => Some(VK_DOWN),
-        "LEFT" => Some(VK_LEFT),
-        "RIGHT" => Some(VK_RIGHT),
+        "INS" | "INSERT" => Some(VK_INSERT),
+        "UP" | "ARROWUP" => Some(VK_UP),
+        "DOWN" | "ARROWDOWN" => Some(VK_DOWN),
+        "LEFT" | "ARROWLEFT" => Some(VK_LEFT),
+        "RIGHT" | "ARROWRIGHT" => Some(VK_RIGHT),
         "HOME" => Some(VK_HOME),
         "END" => Some(VK_END),
         "PGUP" | "PAGEUP" => Some(VK_PRIOR),
         "PGDN" | "PAGEDOWN" => Some(VK_NEXT),
+        "PRINTSCREEN" | "PRTSC" | "SNAPSHOT" => Some(VK_SNAPSHOT),
+        "PAUSE" => Some(VK_PAUSE),
         "F1" => Some(VK_F1),
         "F2" => Some(VK_F2),
         "F3" => Some(VK_F3),
@@ -501,6 +623,39 @@ fn parse_single_vk(token: &str) -> Option<VIRTUAL_KEY> {
         "F10" => Some(VK_F10),
         "F11" => Some(VK_F11),
         "F12" => Some(VK_F12),
+        "F13" => Some(VK_F13),
+        "F14" => Some(VK_F14),
+        "F15" => Some(VK_F15),
+        "F16" => Some(VK_F16),
+        "F17" => Some(VK_F17),
+        "F18" => Some(VK_F18),
+        "F19" => Some(VK_F19),
+        "F20" => Some(VK_F20),
+        "F21" => Some(VK_F21),
+        "F22" => Some(VK_F22),
+        "F23" => Some(VK_F23),
+        "F24" => Some(VK_F24),
+        "NUM0" => Some(VK_NUMPAD0),
+        "NUM1" => Some(VK_NUMPAD1),
+        "NUM2" => Some(VK_NUMPAD2),
+        "NUM3" => Some(VK_NUMPAD3),
+        "NUM4" => Some(VK_NUMPAD4),
+        "NUM5" => Some(VK_NUMPAD5),
+        "NUM6" => Some(VK_NUMPAD6),
+        "NUM7" => Some(VK_NUMPAD7),
+        "NUM8" => Some(VK_NUMPAD8),
+        "NUM9" => Some(VK_NUMPAD9),
+        "-" | "MINUS" => Some(VK_OEM_MINUS),
+        "=" | "EQUAL" => Some(VK_OEM_PLUS),
+        "[" => Some(VK_OEM_4),
+        "]" => Some(VK_OEM_6),
+        "\\" => Some(VK_OEM_5),
+        ";" => Some(VK_OEM_1),
+        "'" => Some(VK_OEM_7),
+        "," => Some(VK_OEM_COMMA),
+        "." => Some(VK_OEM_PERIOD),
+        "/" => Some(VK_OEM_2),
+        "`" => Some(VK_OEM_3),
         s if s.len() == 1 => {
             let b = s.as_bytes()[0];
             if b.is_ascii_alphanumeric() {
@@ -511,6 +666,300 @@ fn parse_single_vk(token: &str) -> Option<VIRTUAL_KEY> {
         }
         _ => None,
     }
+}
+
+pub fn vk_to_hotkey_token(vk: u32) -> Option<String> {
+    let v = VIRTUAL_KEY(vk as u16);
+    let tok = match v {
+        VK_RETURN => "Enter",
+        VK_ESCAPE => "Esc",
+        VK_TAB => "Tab",
+        VK_SPACE => "Space",
+        VK_BACK => "Backspace",
+        VK_DELETE => "Delete",
+        VK_INSERT => "Insert",
+        VK_UP => "Up",
+        VK_DOWN => "Down",
+        VK_LEFT => "Left",
+        VK_RIGHT => "Right",
+        VK_HOME => "Home",
+        VK_END => "End",
+        VK_PRIOR => "PageUp",
+        VK_NEXT => "PageDown",
+        VK_SNAPSHOT => "PrintScreen",
+        VK_PAUSE => "Pause",
+        VK_F1 => "F1",
+        VK_F2 => "F2",
+        VK_F3 => "F3",
+        VK_F4 => "F4",
+        VK_F5 => "F5",
+        VK_F6 => "F6",
+        VK_F7 => "F7",
+        VK_F8 => "F8",
+        VK_F9 => "F9",
+        VK_F10 => "F10",
+        VK_F11 => "F11",
+        VK_F12 => "F12",
+        VK_F13 => "F13",
+        VK_F14 => "F14",
+        VK_F15 => "F15",
+        VK_F16 => "F16",
+        VK_F17 => "F17",
+        VK_F18 => "F18",
+        VK_F19 => "F19",
+        VK_F20 => "F20",
+        VK_F21 => "F21",
+        VK_F22 => "F22",
+        VK_F23 => "F23",
+        VK_F24 => "F24",
+        VK_NUMPAD0 => "Num0",
+        VK_NUMPAD1 => "Num1",
+        VK_NUMPAD2 => "Num2",
+        VK_NUMPAD3 => "Num3",
+        VK_NUMPAD4 => "Num4",
+        VK_NUMPAD5 => "Num5",
+        VK_NUMPAD6 => "Num6",
+        VK_NUMPAD7 => "Num7",
+        VK_NUMPAD8 => "Num8",
+        VK_NUMPAD9 => "Num9",
+        VK_OEM_MINUS => "-",
+        VK_OEM_PLUS => "=",
+        VK_OEM_4 => "[",
+        VK_OEM_6 => "]",
+        VK_OEM_5 => "\\",
+        VK_OEM_1 => ";",
+        VK_OEM_7 => "'",
+        VK_OEM_COMMA => ",",
+        VK_OEM_PERIOD => ".",
+        VK_OEM_2 => "/",
+        VK_OEM_3 => "`",
+        _ => {
+            if (b'A' as u32..=b'Z' as u32).contains(&vk)
+                || (b'0' as u32..=b'9' as u32).contains(&vk)
+            {
+                return Some((vk as u8 as char).to_string());
+            }
+            return None;
+        }
+    };
+    Some(tok.to_string())
+}
+
+#[derive(Default)]
+struct HotkeyHookState {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win: bool,
+    captured: Option<String>,
+    cancelled: bool,
+    thread_id: u32,
+}
+
+static RECORD_ACTIVE: AtomicBool = AtomicBool::new(false);
+static RECORD_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static HOOK_STATE: OnceLock<Mutex<HotkeyHookState>> = OnceLock::new();
+
+fn hook_state() -> &'static Mutex<HotkeyHookState> {
+    HOOK_STATE.get_or_init(|| Mutex::new(HotkeyHookState::default()))
+}
+
+fn is_modifier_vk(vk: u32) -> bool {
+    matches!(
+        VIRTUAL_KEY(vk as u16),
+        VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LWIN
+            | VK_RWIN
+    )
+}
+
+fn format_recorded_chord(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    if win {
+        parts.push("Win");
+    }
+    parts.push(key);
+    parts.join("+")
+}
+
+unsafe extern "system" fn hotkey_record_ll_proc(
+    n_code: i32,
+    w_param: WPARAM,
+    l_param: LPARAM,
+) -> LRESULT {
+    if n_code >= 0 && RECORD_ACTIVE.load(Ordering::SeqCst) {
+        // Only intercept while Muse_Helm itself is the foreground window so other apps are never blocked.
+        let fg = GetForegroundWindow();
+        let mut fg_pid = 0u32;
+        if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        }
+        if fg_pid != std::process::id() {
+            return CallNextHookEx(HHOOK::default(), n_code, w_param, l_param);
+        }
+
+        let kb = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
+        let msg = w_param.0 as u32;
+        let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+        if is_down || is_up {
+            let vk = kb.vkCode;
+            if let Ok(mut st) = hook_state().lock() {
+                if st.captured.is_some() || st.cancelled {
+                    return LRESULT(1);
+                }
+                match VIRTUAL_KEY(vk as u16) {
+                    VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
+                        st.ctrl = is_down;
+                        return LRESULT(1);
+                    }
+                    VK_MENU | VK_LMENU | VK_RMENU => {
+                        st.alt = is_down;
+                        return LRESULT(1);
+                    }
+                    VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
+                        st.shift = is_down;
+                        return LRESULT(1);
+                    }
+                    VK_LWIN | VK_RWIN => {
+                        st.win = is_down;
+                        return LRESULT(1);
+                    }
+                    _ => {}
+                }
+
+                if is_down && !is_modifier_vk(vk) {
+                    // Bare Escape cancels recording cleanly without triggering dialog close.
+                    if VIRTUAL_KEY(vk as u16) == VK_ESCAPE
+                        && !st.ctrl
+                        && !st.alt
+                        && !st.shift
+                        && !st.win
+                    {
+                        st.cancelled = true;
+                        let tid = st.thread_id;
+                        drop(st);
+                        if tid != 0 {
+                            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                        }
+                        return LRESULT(1);
+                    }
+                    if let Some(tok) = vk_to_hotkey_token(vk) {
+                        st.captured = Some(format_recorded_chord(
+                            st.ctrl, st.alt, st.shift, st.win, &tok,
+                        ));
+                        let tid = st.thread_id;
+                        drop(st);
+                        if tid != 0 {
+                            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                        }
+                        return LRESULT(1);
+                    }
+                }
+                // Swallow all keyup events during active recording so OS/apps never see orphan keyups.
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(HHOOK::default(), n_code, w_param, l_param)
+}
+
+pub fn cancel_hotkey_recording() {
+    RECORD_ACTIVE.store(false, Ordering::SeqCst);
+    if let Ok(mut st) = hook_state().lock() {
+        st.cancelled = true;
+    }
+    let tid = RECORD_THREAD_ID.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Installs a temporary Win32 WH_KEYBOARD_LL hook to capture a single hotkey chord (including
+/// global/system hotkeys like F1, Win+Shift+S, Alt+Tab, Ctrl+S) while swallowing it so neither
+/// Windows nor third-party apps (e.g. Snipaste) trigger during recording.
+pub fn record_hotkey_once() -> Result<Option<String>, String> {
+    cancel_hotkey_recording();
+    // Wait briefly if a previous hook thread is still exiting
+    for _ in 0..20 {
+        if RECORD_THREAD_ID.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let handle = thread::spawn(|| -> Result<Option<String>, String> {
+        unsafe {
+            let tid = GetCurrentThreadId();
+            {
+                let mut st = hook_state().lock().unwrap();
+                *st = HotkeyHookState {
+                    ctrl: (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0,
+                    alt: (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0,
+                    shift: (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0,
+                    win: ((GetAsyncKeyState(VK_LWIN.0 as i32) as u16 & 0x8000) != 0)
+                        || ((GetAsyncKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0),
+                    captured: None,
+                    cancelled: false,
+                    thread_id: tid,
+                };
+            }
+            RECORD_THREAD_ID.store(tid, Ordering::SeqCst);
+            RECORD_ACTIVE.store(true, Ordering::SeqCst);
+
+            let hook = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(hotkey_record_ll_proc),
+                HINSTANCE::default(),
+                0,
+            )
+            .map_err(|e| format!("安装快捷键录制钩子失败: {e}"))?;
+
+            // Safety auto-timeout after 15 seconds so the hook can never stay active indefinitely.
+            let timer_id = SetTimer(HWND::default(), 0, 15_000, None);
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                if msg.message == WM_TIMER {
+                    break;
+                }
+            }
+
+            RECORD_ACTIVE.store(false, Ordering::SeqCst);
+            if timer_id != 0 {
+                let _ = KillTimer(HWND::default(), timer_id);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+            RECORD_THREAD_ID.store(0, Ordering::SeqCst);
+
+            let result = hook_state().lock().unwrap().captured.take();
+            Ok(result)
+        }
+    });
+
+    handle
+        .join()
+        .map_err(|_| "快捷键录制线程异常退出".to_string())?
 }
 
 pub fn trigger_hotkey_chord(chord: &str) -> Result<(), String> {
@@ -788,6 +1237,28 @@ mod tests {
         assert_eq!(parse_single_vk("shift"), Some(VK_SHIFT));
         assert_eq!(parse_single_vk("C"), Some(VIRTUAL_KEY(b'C' as u16)));
         assert_eq!(parse_single_vk("F12"), Some(VK_F12));
+        assert_eq!(parse_single_vk("ArrowUp"), Some(VK_UP));
+        assert_eq!(parse_single_vk("PrintScreen"), Some(VK_SNAPSHOT));
         assert_eq!(parse_single_vk("UnknownKey"), None);
+    }
+
+    #[test]
+    fn recorded_hotkey_tokens_roundtrip() {
+        let samples = [
+            VK_F1.0 as u32,
+            VK_F12.0 as u32,
+            b'S' as u32,
+            VK_TAB.0 as u32,
+            VK_SNAPSHOT.0 as u32,
+            VK_OEM_MINUS.0 as u32,
+        ];
+        for vk in samples {
+            let tok = vk_to_hotkey_token(vk).expect("token");
+            assert_eq!(parse_single_vk(&tok), Some(VIRTUAL_KEY(vk as u16)));
+        }
+        assert_eq!(
+            format_recorded_chord(true, false, true, true, "S"),
+            "Ctrl+Shift+Win+S"
+        );
     }
 }
