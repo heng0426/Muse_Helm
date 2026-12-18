@@ -3,6 +3,10 @@ package com.musehelm.app.ui.screens
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -15,12 +19,16 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,12 +40,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musehelm.app.ConsoleViewModel
@@ -45,7 +66,15 @@ import com.musehelm.app.model.ConnectionState
 import com.musehelm.app.model.CustomButton
 import com.musehelm.app.model.VoiceUiState
 import com.musehelm.app.ui.components.*
+import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.LocalExpressivePalette
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.hypot
 
 private enum class ConsoleTab(val index: Int) { DECK(0), TRACKPAD(1), MEDIA(2) }
 private enum class LandscapeRightMode(val index: Int) { TRACKPAD(0), MEDIA(1) }
@@ -295,6 +324,20 @@ fun DeckScreen(
                                         vm.client.runMacro(activeProfile.id, btn.id)
                                     }
                                 },
+                                onDragStart = {
+                                    vm.noteUserInteraction()
+                                    vm.haptics.dragPickup()
+                                },
+                                onDragSwap = {
+                                    vm.noteUserInteraction()
+                                    vm.haptics.dragSwap()
+                                },
+                                onReorder = { pid, orderedIds ->
+                                    vm.noteUserInteraction()
+                                    vm.haptics.buttonClick()
+                                    vm.client.reorderProfileButtons(pid, orderedIds)
+                                    vm.showBanner("按键顺序已同步", 1600L)
+                                },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
@@ -527,6 +570,20 @@ fun DeckScreen(
                                                     vm.client.runMacro(activeProfile.id, btn.id)
                                                 }
                                             },
+                                            onDragStart = {
+                                                vm.noteUserInteraction()
+                                                vm.haptics.dragPickup()
+                                            },
+                                            onDragSwap = {
+                                                vm.noteUserInteraction()
+                                                vm.haptics.dragSwap()
+                                            },
+                                            onReorder = { pid, orderedIds ->
+                                                vm.noteUserInteraction()
+                                                vm.haptics.buttonClick()
+                                                vm.client.reorderProfileButtons(pid, orderedIds)
+                                                vm.showBanner("按键顺序已同步", 1600L)
+                                            },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -724,9 +781,11 @@ fun DeckScreen(
 }
 
 /**
- * Bento 3D Keycap Grid:
+ * Bento 3D Keycap Grid with Long-Press Drag-and-Drop Reordering:
  * - Top 2 priority actions get taller Featured Hero Keycaps (in Portrait) so the eye lands immediately.
- * - Clean uniform 10-12dp gutters, zero text overlap, staggered spring switch animation per profile.
+ * - Long-press any keycap to lift it with 120Hz spring physics, velocity micro-tilt, glowing halo,
+ *   magnetic haptic detents, spring-animated sibling displacement (`animateItem`), edge auto-scroll,
+ *   and zero-flash landing synced back to the Windows hub.
  */
 @Composable
 private fun BentoMacroGrid(
@@ -737,6 +796,9 @@ private fun BentoMacroGrid(
     onOpenConnect: () -> Unit,
     onPressDown: () -> Unit,
     onTrigger: (CustomButton) -> Unit,
+    onDragStart: () -> Unit,
+    onDragSwap: () -> Unit,
+    onReorder: (profileId: String, orderedButtonIds: List<String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalExpressivePalette.current
@@ -774,37 +836,401 @@ private fun BentoMacroGrid(
     }
 
     key(profileId) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
-            contentPadding = PaddingValues(2.dp),
-            modifier = modifier,
-        ) {
-            itemsIndexed(
-                items = buttons,
-                key = { _, b -> "${profileId}_${b.id}" },
-                span = { idx, _ ->
-                    // If there's an odd count > 2 and it's the sole top featured key, span 2; else clean 2-col Bento!
-                    if (!compact && buttons.size % 2 == 1 && idx == 0) GridItemSpan(2) else GridItemSpan(1)
+        val density = LocalDensity.current
+        val scope = rememberCoroutineScope()
+        val gridState = rememberLazyGridState()
+        val gapDp = if (compact) 10.dp else 12.dp
+        val halfGapPx = with(density) { (gapDp / 2f).toPx() }
+        val autoScrollEdgePx = with(density) { 48.dp.toPx() }
+        val maxAutoScrollSpeedPx = with(density) { 14.dp.toPx() }
+
+        val currentOnDragStart by rememberUpdatedState(onDragStart)
+        val currentOnDragSwap by rememberUpdatedState(onDragSwap)
+        val currentOnReorder by rememberUpdatedState(onReorder)
+
+        var orderedButtons by remember { mutableStateOf(buttons) }
+        var draggingId by remember { mutableStateOf<String?>(null) }
+        var settling by remember { mutableStateOf(false) }
+        var settlingAnimReady by remember { mutableStateOf(false) }
+        var dragBtn by remember { mutableStateOf<CustomButton?>(null) }
+        var dragFeatured by remember { mutableStateOf(false) }
+
+        // Zero-recomposition GPU draw-phase states during live 120Hz finger tracking
+        var liveX by remember { mutableFloatStateOf(0f) }
+        var liveY by remember { mutableFloatStateOf(0f) }
+        var liveWidth by remember { mutableFloatStateOf(0f) }
+        var liveHeight by remember { mutableFloatStateOf(0f) }
+        var liveTiltTarget by remember { mutableFloatStateOf(0f) }
+        var autoScrollVelocity by remember { mutableFloatStateOf(0f) }
+        var lastPointerPos by remember { mutableStateOf(Offset.Zero) }
+        var pickupJob by remember { mutableStateOf<Job?>(null) }
+
+        // Physics spring animatables for pickup pop, glowing halo, and smooth drop landing
+        val overlayX = remember { Animatable(0f) }
+        val overlayY = remember { Animatable(0f) }
+        val overlayWidth = remember { Animatable(0f) }
+        val overlayHeight = remember { Animatable(0f) }
+        val overlayScale = remember { Animatable(1f) }
+        val overlayGlow = remember { Animatable(0f) }
+
+        val animatedTilt by animateFloatAsState(
+            targetValue = if (draggingId != null && !settling) liveTiltTarget else 0f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+            label = "dragKeyTilt",
+        )
+
+        LaunchedEffect(buttons, draggingId, settling) {
+            if (draggingId == null && !settling) {
+                orderedButtons = buttons
+            }
+        }
+
+        fun trySwapAt(activeId: String, pointerPos: Offset) {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) return
+            val fromIdx = orderedButtons.indexOfFirst { it.id == activeId }
+            if (fromIdx < 0) return
+
+            // Wait until layout reflects the latest swap before allowing another (prevents 480Hz multi-swap)
+            val activeKey = "${profileId}_$activeId"
+            val currentSlotInfo = visible.firstOrNull { it.key == activeKey }
+            if (currentSlotInfo != null && currentSlotInfo.index != fromIdx) return
+
+            val target = visible.firstOrNull { item ->
+                val left = item.offset.x.toFloat() - halfGapPx
+                val right = item.offset.x.toFloat() + item.size.width + halfGapPx
+                val top = item.offset.y.toFloat() - halfGapPx
+                val bottom = item.offset.y.toFloat() + item.size.height + halfGapPx
+                pointerPos.x in left..right && pointerPos.y in top..bottom
+            } ?: return
+
+            val toIdx = target.index
+            if (toIdx !in orderedButtons.indices || toIdx == fromIdx) return
+
+            val next = orderedButtons.toMutableList()
+            val moved = next.removeAt(fromIdx)
+            next.add(toIdx, moved)
+            orderedButtons = next
+            currentOnDragSwap()
+        }
+
+        // Smooth edge auto-scroll & tilt decay loop while actively dragging
+        LaunchedEffect(draggingId, settling) {
+            val activeId = draggingId
+            if (activeId == null || settling) return@LaunchedEffect
+            while (isActive) {
+                val vel = autoScrollVelocity
+                if (abs(vel) > 0.5f) {
+                    val consumed = gridState.scrollBy(vel)
+                    if (abs(consumed) > 0.1f) {
+                        trySwapAt(activeId, lastPointerPos)
+                    }
+                }
+                if (abs(liveTiltTarget) > 0.08f) {
+                    liveTiltTarget *= 0.80f
+                } else if (liveTiltTarget != 0f) {
+                    liveTiltTarget = 0f
+                }
+                delay(16L)
+            }
+        }
+
+        Box(
+            modifier = modifier
+                .padding(2.dp)
+                .pointerInput(profileId, compact) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        if (orderedButtons.size <= 1 || settling || draggingId != null) {
+                            return@awaitEachGesture
+                        }
+
+                        val startPos = down.position
+                        val initialHit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                            val left = item.offset.x.toFloat()
+                            val top = item.offset.y.toFloat()
+                            startPos.x in left..(left + item.size.width) &&
+                                startPos.y in top..(top + item.size.height)
+                        } ?: return@awaitEachGesture
+
+                        val hitButton = orderedButtons.getOrNull(initialHit.index)
+                            ?: return@awaitEachGesture
+                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressMs = viewConfiguration.longPressTimeoutMillis.coerceIn(280L, 400L)
+
+                        var currentPos = startPos
+                        var aborted = false
+
+                        // Wait passively for long press so normal taps and grid scrolling stay 100% native
+                        val endedEarly = withTimeoutOrNull(longPressMs) {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = ev.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed || ev.changes.count { it.pressed } > 1) {
+                                    aborted = true
+                                    break
+                                }
+                                currentPos = change.position
+                                if (hypot(currentPos.x - startPos.x, currentPos.y - startPos.y) > touchSlop) {
+                                    aborted = true
+                                    break
+                                }
+                            }
+                            true
+                        }
+                        if (endedEarly == true || aborted) return@awaitEachGesture
+
+                        val liveHit = gridState.layoutInfo.visibleItemsInfo.firstOrNull {
+                            it.key == "${profileId}_${hitButton.id}"
+                        } ?: initialHit
+
+                        val initialOrderIds = orderedButtons.map { it.id }
+                        val grabOffset = Offset(
+                            x = currentPos.x - liveHit.offset.x.toFloat(),
+                            y = currentPos.y - liveHit.offset.y.toFloat(),
+                        )
+
+                        liveX = liveHit.offset.x.toFloat()
+                        liveY = liveHit.offset.y.toFloat()
+                        liveWidth = liveHit.size.width.toFloat()
+                        liveHeight = liveHit.size.height.toFloat()
+                        liveTiltTarget = 0f
+                        lastPointerPos = currentPos
+                        dragBtn = hitButton
+                        dragFeatured = !compact && liveHit.index < 2
+                        settling = false
+                        settlingAnimReady = false
+                        draggingId = hitButton.id
+
+                        currentOnDragStart()
+                        pickupJob?.cancel()
+                        pickupJob = scope.launch {
+                            overlayScale.snapTo(0.955f)
+                            overlayGlow.snapTo(0f)
+                            launch { overlayScale.animateTo(1.06f, ExpressiveMotion.keyRebound()) }
+                            launch { overlayGlow.animateTo(1f, tween(150)) }
+                        }
+
+                        var prevX = currentPos.x
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed || change.changedToUpIgnoreConsumed()) {
+                                    break
+                                }
+                                val pos = change.position
+                                val dx = pos.x - prevX
+                                prevX = pos.x
+                                lastPointerPos = pos
+
+                                liveX = pos.x - grabOffset.x
+                                liveY = pos.y - grabOffset.y
+                                if (abs(dx) > 0.5f) {
+                                    liveTiltTarget = (dx * 0.24f).coerceIn(-3.5f, 3.5f)
+                                }
+
+                                val viewportH = size.height.toFloat()
+                                autoScrollVelocity = when {
+                                    pos.y < autoScrollEdgePx && gridState.canScrollBackward ->
+                                        -((autoScrollEdgePx - pos.y) / autoScrollEdgePx).coerceIn(0f, 1f) * maxAutoScrollSpeedPx
+                                    pos.y > viewportH - autoScrollEdgePx && gridState.canScrollForward ->
+                                        ((pos.y - (viewportH - autoScrollEdgePx)) / autoScrollEdgePx).coerceIn(0f, 1f) * maxAutoScrollSpeedPx
+                                    else -> 0f
+                                }
+
+                                trySwapAt(hitButton.id, pos)
+                            }
+                        } finally {
+                            autoScrollVelocity = 0f
+                            liveTiltTarget = 0f
+                            val activeId = hitButton.id
+                            val finalIds = orderedButtons.map { it.id }
+                            val orderChanged = finalIds != initialOrderIds
+                            val startX = liveX
+                            val startY = liveY
+                            val startW = liveWidth
+                            val startH = liveHeight
+
+                            settling = true
+                            settlingAnimReady = false
+                            pickupJob?.cancel()
+
+                            scope.launch {
+                                overlayX.snapTo(startX)
+                                overlayY.snapTo(startY)
+                                overlayWidth.snapTo(startW)
+                                overlayHeight.snapTo(startH)
+                                settlingAnimReady = true
+
+                                withFrameNanos { }
+                                val destItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull {
+                                    it.key == "${profileId}_$activeId"
+                                }
+                                if (destItem != null) {
+                                    val landSpec = spring<Float>(dampingRatio = 0.82f, stiffness = 560f)
+                                    coroutineScope {
+                                        launch { overlayX.animateTo(destItem.offset.x.toFloat(), landSpec) }
+                                        launch { overlayY.animateTo(destItem.offset.y.toFloat(), landSpec) }
+                                        launch { overlayWidth.animateTo(destItem.size.width.toFloat(), landSpec) }
+                                        launch { overlayHeight.animateTo(destItem.size.height.toFloat(), landSpec) }
+                                        launch { overlayScale.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 560f)) }
+                                        launch { overlayGlow.animateTo(0f, tween(170)) }
+                                    }
+                                } else {
+                                    coroutineScope {
+                                        launch { overlayScale.animateTo(1f, tween(130)) }
+                                        launch { overlayGlow.animateTo(0f, tween(130)) }
+                                    }
+                                }
+
+                                // Atomic handoff: commit order before clearing drag state so real keycap swaps in seamlessly
+                                if (orderChanged) {
+                                    currentOnReorder(profileId, finalIds)
+                                }
+                                draggingId = null
+                                dragBtn = null
+                                settling = false
+                                settlingAnimReady = false
+                            }
+                        }
+                    }
                 },
-            ) { idx, btn ->
-                val isFeatured = !compact && idx < 2
-                TactileKeycap(
-                    button = btn,
-                    featured = isFeatured,
-                    compact = compact,
-                    staggerIndex = idx,
-                    onPressDown = onPressDown,
-                    onClick = { onTrigger(btn) },
-                    modifier = Modifier.height(
-                        when {
-                            compact -> 72.dp
-                            isFeatured -> 98.dp
-                            else -> 86.dp
-                        },
-                    ),
-                )
+        ) {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(2),
+                horizontalArrangement = Arrangement.spacedBy(gapDp),
+                verticalArrangement = Arrangement.spacedBy(gapDp),
+                contentPadding = PaddingValues(0.dp),
+                userScrollEnabled = draggingId == null,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                itemsIndexed(
+                    items = orderedButtons,
+                    key = { _, b -> "${profileId}_${b.id}" },
+                    span = { idx, _ ->
+                        // If there's an odd count > 2 and it's the sole top featured key, span 2; else clean 2-col Bento!
+                        if (!compact && orderedButtons.size % 2 == 1 && idx == 0) GridItemSpan(2) else GridItemSpan(1)
+                    },
+                ) { idx, btn ->
+                    val isFeatured = !compact && idx < 2
+                    val isDraggedSlot = draggingId == btn.id
+                    val cardHeight = when {
+                        compact -> 72.dp
+                        isFeatured -> 98.dp
+                        else -> 86.dp
+                    }
+                    val slotCorner = when {
+                        isFeatured -> 24.dp
+                        compact -> 18.dp
+                        else -> 21.dp
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = null,
+                                placementSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = 460f,
+                                    visibilityThreshold = IntOffset.VisibilityThreshold,
+                                ),
+                                fadeOutSpec = null,
+                            )
+                            .height(cardHeight),
+                    ) {
+                        TactileKeycap(
+                            button = btn,
+                            featured = isFeatured,
+                            compact = compact,
+                            staggerIndex = idx,
+                            interactive = draggingId == null,
+                            onPressDown = onPressDown,
+                            onClick = { onTrigger(btn) },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(if (isDraggedSlot) 0f else 1f),
+                        )
+
+                        // Luminous dashed landing-zone beacon while dragging over slots
+                        if (isDraggedSlot && !settling) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(2.dp)
+                                    .drawBehind {
+                                        val r = slotCorner.toPx()
+                                        drawRoundRect(
+                                            color = p.accentPrimary.copy(alpha = if (p.isDark) 0.14f else 0.08f),
+                                            cornerRadius = CornerRadius(r, r),
+                                        )
+                                        drawRoundRect(
+                                            color = p.accentPrimary.copy(alpha = 0.45f),
+                                            cornerRadius = CornerRadius(r, r),
+                                            style = Stroke(
+                                                width = 1.6.dp.toPx(),
+                                                pathEffect = PathEffect.dashPathEffect(
+                                                    floatArrayOf(7.dp.toPx(), 6.dp.toPx()),
+                                                ),
+                                            ),
+                                        )
+                                    },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating Lifted 3D Keycap Overlay (renders unclipped above siblings during drag & landing)
+            val floatingBtn = dragBtn
+            if (draggingId != null && floatingBtn != null) {
+                val liveDragIdx = orderedButtons.indexOfFirst { it.id == draggingId }
+                val floatingFeatured = if (liveDragIdx >= 0) !compact && liveDragIdx < 2 else dragFeatured
+                val curW = if (settlingAnimReady) overlayWidth.value else liveWidth
+                val curH = if (settlingAnimReady) overlayHeight.value else liveHeight
+                val glow = overlayGlow.value
+                val haloCorner = when {
+                    floatingFeatured -> 24.dp
+                    compact -> 18.dp
+                    else -> 21.dp
+                }
+                Box(
+                    modifier = Modifier
+                        .size(
+                            width = with(density) { curW.toDp() },
+                            height = with(density) { curH.toDp() },
+                        )
+                        .graphicsLayer {
+                            translationX = if (settlingAnimReady) overlayX.value else liveX
+                            translationY = if (settlingAnimReady) overlayY.value else liveY
+                            scaleX = overlayScale.value
+                            scaleY = overlayScale.value
+                            rotationZ = animatedTilt
+                        }
+                        .shadow(
+                            elevation = (18f * glow).dp,
+                            shape = RoundedCornerShape(haloCorner),
+                            ambientColor = p.accentPrimary.copy(alpha = 0.32f * glow),
+                            spotColor = p.accentPrimary.copy(alpha = 0.36f * glow),
+                        ),
+                ) {
+                    TactileKeycap(
+                        button = floatingBtn,
+                        featured = floatingFeatured,
+                        compact = compact,
+                        animateEntrance = false,
+                        interactive = false,
+                        liftedHaloColor = if (glow > 0.02f) p.accentPrimary.copy(alpha = 0.58f * glow) else null,
+                        onPressDown = {},
+                        onClick = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         }
     }

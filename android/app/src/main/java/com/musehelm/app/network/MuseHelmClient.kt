@@ -457,6 +457,35 @@ class MuseHelmClient(private val scope: CoroutineScope) {
         )
     }
 
+    fun reorderProfileButtons(profileId: String, orderedButtonIds: List<String>) {
+        if (profileId.isBlank() || orderedButtonIds.isEmpty()) return
+        val cur = _snapshot.value
+        val updatedProfiles = cur.profiles.map { prof ->
+            if (prof.id != profileId) {
+                prof
+            } else {
+                val byId = prof.buttons.associateBy { it.id }.toMutableMap()
+                val reordered = buildList {
+                    for (id in orderedButtonIds) {
+                        byId.remove(id)?.let { add(it) }
+                    }
+                    for (orig in prof.buttons) {
+                        byId.remove(orig.id)?.let { add(it) }
+                    }
+                }
+                prof.copy(buttons = reordered)
+            }
+        }
+        _snapshot.value = cur.copy(profiles = updatedProfiles)
+        sendJson(
+            "profile.reorder_buttons",
+            JSONObject().apply {
+                put("profileId", profileId)
+                put("buttonIds", org.json.JSONArray(orderedButtonIds))
+            },
+        )
+    }
+
     fun setMasterVolume(volume: Float) {
         sendJson("volume.set_master", JSONObject().put("volume", volume.coerceIn(0f, 1f).toDouble()))
     }

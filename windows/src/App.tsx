@@ -36,10 +36,13 @@ export function App() {
   const activeTabRef = useRef<NavTab>(activeTab);
   activeTabRef.current = activeTab;
   const lastRenderKeyRef = useRef<string>('');
+  const fetchSeqRef = useRef(0);
 
   const fetchState = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       const payload = await invoke<DashboardPayload>('get_dashboard_state');
+      if (seq !== fetchSeqRef.current) return;
       if (lastThemeRef.current !== payload.config.theme) {
         lastThemeRef.current = payload.config.theme;
         applyTheme(payload.config.theme);

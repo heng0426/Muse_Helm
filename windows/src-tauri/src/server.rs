@@ -1,7 +1,7 @@
 use crate::asr;
 use crate::audio;
 use crate::config::{
-    save_config, DevicePlatform, PairedDevice, APP_VERSION, PROTOCOL_VERSION,
+    save_config, CustomButton, DevicePlatform, PairedDevice, APP_VERSION, PROTOCOL_VERSION,
 };
 use crate::discovery::list_local_ips;
 use crate::input;
@@ -600,6 +600,45 @@ async fn handle_console_json(
                 state.broadcast_event("profiles.updated", p);
             }
         }
+        "profile.reorder_buttons" => {
+            let profile_id = payload
+                .get("profileId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let ordered_ids: Vec<String> = payload
+                .get("buttonIds")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !profile_id.is_empty() && !ordered_ids.is_empty() {
+                let mut updated = None;
+                {
+                    let mut cfg = state.config.write().unwrap();
+                    let mut next = cfg.clone();
+                    if let Some(prof) = next.profiles.iter_mut().find(|p| p.id == profile_id) {
+                        if reorder_profile_buttons(&mut prof.buttons, &ordered_ids)
+                            && save_config(&next).is_ok()
+                        {
+                            updated = Some(serde_json::json!({
+                                "profiles": next.profiles,
+                                "activeProfileId": next.active_profile_id,
+                                "autoSwitchProfiles": next.auto_switch_profiles,
+                                "reason": "mobile_reorder",
+                            }));
+                            *cfg = next;
+                        }
+                    }
+                }
+                if let Some(p) = updated {
+                    state.broadcast_event("profiles.updated", p);
+                }
+            }
+        }
         "volume.set_master" => {
             let v = payload.get("volume").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32;
             if let Ok(Ok(vol)) = tokio::task::spawn_blocking(move || audio::set_master_volume(v)).await {
@@ -848,9 +887,66 @@ async fn handle_extension_ws(socket: WebSocket, state: Arc<AppState>) {
     state.browser_tabs.write().unwrap().remove(&browser_key);
 }
 
+fn reorder_profile_buttons(buttons: &mut Vec<CustomButton>, ordered_ids: &[String]) -> bool {
+    if buttons.len() <= 1 || ordered_ids.is_empty() {
+        return false;
+    }
+    let old_ids: Vec<String> = buttons.iter().map(|b| b.id.clone()).collect();
+    let mut by_id: HashMap<String, CustomButton> =
+        buttons.drain(..).map(|b| (b.id.clone(), b)).collect();
+    let mut reordered = Vec::with_capacity(by_id.len());
+    for id in ordered_ids {
+        if let Some(btn) = by_id.remove(id) {
+            reordered.push(btn);
+        }
+    }
+    // Preserve any buttons absent from ordered_ids (e.g. concurrently added on desktop)
+    for id in &old_ids {
+        if let Some(btn) = by_id.remove(id) {
+            reordered.push(btn);
+        }
+    }
+    let changed = reordered.iter().map(|b| &b.id).ne(old_ids.iter());
+    *buttons = reordered;
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::MacroActionType;
+
+    fn sample_btn(id: &str) -> CustomButton {
+        CustomButton {
+            id: id.to_string(),
+            label: id.to_string(),
+            subtitle: String::new(),
+            icon: "zap".to_string(),
+            color: "neutral".to_string(),
+            action_type: MacroActionType::Hotkey,
+            target: "Ctrl+S".to_string(),
+            args: String::new(),
+            auto_enter: false,
+            steps: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn reorders_profile_buttons_safely_and_preserves_missing_ids() {
+        let mut btns = vec![sample_btn("a"), sample_btn("b"), sample_btn("c"), sample_btn("d")];
+        // Same order -> unchanged
+        assert!(!reorder_profile_buttons(
+            &mut btns,
+            &["a".into(), "b".into(), "c".into(), "d".into()]
+        ));
+        // Partial + duplicate + unknown IDs -> reorders requested first, keeps missing ("d") in place at end
+        assert!(reorder_profile_buttons(
+            &mut btns,
+            &["c".into(), "unknown".into(), "a".into(), "c".into(), "b".into()]
+        ));
+        let ids: Vec<&str> = btns.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "a", "b", "d"]);
+    }
 
     #[test]
     fn dedups_same_client_key_and_legacy_name_on_repair() {

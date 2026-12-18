@@ -200,17 +200,22 @@ fun TactileKeycap(
     featured: Boolean = false,
     compact: Boolean = false,
     staggerIndex: Int = 0,
+    animateEntrance: Boolean = true,
+    interactive: Boolean = true,
+    liftedHaloColor: Color? = null,
 ) {
     val p = LocalExpressivePalette.current
     val view = LocalView.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
 
-    // Staggered spring entrance on profile change
-    var entered by remember(button.id) { mutableStateOf(false) }
-    LaunchedEffect(button.id) {
-        delay((staggerIndex.coerceAtMost(8) * 26L))
-        entered = true
+    // Staggered spring entrance on profile change (skipped on floating drag overlay)
+    var entered by remember(button.id, animateEntrance) { mutableStateOf(!animateEntrance) }
+    LaunchedEffect(button.id, animateEntrance) {
+        if (animateEntrance && !entered) {
+            delay((staggerIndex.coerceAtMost(8) * 26L))
+            entered = true
+        }
     }
     val enterScale by animateFloatAsState(
         targetValue = if (entered) 1f else 0.86f,
@@ -224,8 +229,8 @@ fun TactileKeycap(
     )
 
     // Instant haptic on finger down
-    LaunchedEffect(pressed) {
-        if (pressed) {
+    LaunchedEffect(pressed, interactive) {
+        if (pressed && interactive) {
             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             onPressDown()
         }
@@ -315,6 +320,7 @@ fun TactileKeycap(
                 }
                 .clip(shape)
                 .clickable(
+                    enabled = interactive,
                     interactionSource = interaction,
                     indication = ripple(bounded = true, color = rippleColor),
                     onClick = {
@@ -336,7 +342,10 @@ fun TactileKeycap(
                 },
             shape = shape,
             color = faceColor,
-            border = BorderStroke(1.dp, tone.rim),
+            border = BorderStroke(
+                width = if (liftedHaloColor != null) 2.dp else 1.dp,
+                color = liftedHaloColor ?: tone.rim,
+            ),
         ) {
             Column(
                 modifier = Modifier

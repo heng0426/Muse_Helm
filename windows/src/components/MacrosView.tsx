@@ -99,11 +99,14 @@ export function MacrosView({
   const [profileName, setProfileName] = useState('');
   const [profileProcs, setProfileProcs] = useState<string[]>([]);
 
-  // Pointer-based drag-and-drop state with smooth FLIP sibling glide & landing
+  // Pointer-based drag-and-drop state with smooth FLIP sibling glide & zero-flash landing
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [dragOrder, setDragOrder] = useState<CustomButton[] | null>(null);
+  const [justDroppedId, setJustDroppedId] = useState<string | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
+  const ghostVeilRef = useRef<HTMLDivElement>(null);
+  const ghostAnimRef = useRef<Animation | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const runningAnimsRef = useRef<Map<string, Animation>>(new Map());
@@ -197,15 +200,18 @@ export function MacrosView({
     if (!el) return;
     const { x, y } = dragPosRef.current;
     el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    el.animate(
+    ghostAnimRef.current?.cancel();
+    ghostAnimRef.current = el.animate(
       [
         {
           scale: '1',
-          boxShadow: '0 4px 12px rgba(15,23,42,0.08)',
+          boxShadow:
+            '0 0 0 0px rgba(0,122,255,0), 0 4px 12px rgba(15,23,42,0.08)',
         },
         {
           scale: '1.035',
-          boxShadow: '0 22px 46px rgba(15,23,42,0.22)',
+          boxShadow:
+            '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)',
         },
       ],
       {
@@ -418,6 +424,7 @@ export function MacrosView({
       if (!dragging) {
         if (Math.hypot(dx, dy) < 5) return;
         dragging = true;
+        setJustDroppedId(null);
         document.body.style.userSelect = 'none';
         startScrollTop = gridRef.current?.scrollTop ?? 0;
         // Snapshot static grid cell rects once so FLIP-animated cards never cause hit-test oscillation
@@ -503,8 +510,9 @@ export function MacrosView({
             )
           : Promise.resolve(false);
 
-      // Smoothly glide the floating card down into its destination grid slot
+      // Smoothly glide the floating card down into its exact unscaled destination slot
       const ghostEl = ghostRef.current;
+      const veilEl = ghostVeilRef.current;
       const destRect = cardRefs.current.get(btn.id)?.getBoundingClientRect();
       settlingRef.current = true;
       setActiveDrag((prev) => (prev ? { ...prev, dropping: true } : null));
@@ -513,17 +521,38 @@ export function MacrosView({
         ghostEl && destRect
           ? new Promise<void>((resolve) => {
               const { x, y } = dragPosRef.current;
+              const computed = window.getComputedStyle(ghostEl);
+              const startScale =
+                computed.scale && computed.scale !== 'none'
+                  ? computed.scale
+                  : '1.035';
+              const startShadow =
+                computed.boxShadow && computed.boxShadow !== 'none'
+                  ? computed.boxShadow
+                  : '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)';
+              ghostAnimRef.current?.cancel();
+              ghostAnimRef.current = null;
+
+              if (veilEl) {
+                veilEl.animate([{ opacity: 0.92 }, { opacity: 0 }], {
+                  duration: 210,
+                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                  fill: 'forwards',
+                });
+              }
+
               const anim = ghostEl.animate(
                 [
                   {
                     transform: `translate3d(${x}px, ${y}px, 0)`,
-                    scale: '1.035',
-                    boxShadow: '0 22px 46px rgba(15,23,42,0.22)',
+                    scale: startScale,
+                    boxShadow: startShadow,
                   },
                   {
                     transform: `translate3d(${destRect.left}px, ${destRect.top}px, 0)`,
                     scale: '1',
-                    boxShadow: '0 2px 6px rgba(15,23,42,0.04)',
+                    boxShadow:
+                      '0 0 0 0px rgba(0,122,255,0), 0 0 0 rgba(15,23,42,0)',
                   },
                 ],
                 {
@@ -538,6 +567,8 @@ export function MacrosView({
           : Promise.resolve();
 
       void landPromise.then(() => {
+        // Atomic same-frame handoff: ghost unmounts & real card flips visibility: hidden -> visible at opacity 1
+        setJustDroppedId(btn.id);
         setActiveDrag(null);
         draggingIdRef.current = null;
         settlingRef.current = false;
@@ -691,14 +722,17 @@ export function MacrosView({
                       else cardRefs.current.delete(btn.id);
                     }}
                     onPointerDown={(e) => startCardPointerDrag(e, btn)}
-                    className={`group relative flex cursor-grab flex-col justify-between rounded-2xl border p-3.5 transition-[transform,translate,scale,opacity,box-shadow] duration-200 ease-out select-none active:cursor-grabbing ${
+                    onPointerLeave={() => {
+                      if (justDroppedId === btn.id) setJustDroppedId(null);
+                    }}
+                    className={`group relative flex cursor-grab flex-col justify-between rounded-2xl border p-3.5 transition-[transform,translate,scale,box-shadow] duration-200 ease-out select-none active:cursor-grabbing ${
                       COLOR_STYLES[btn.color] || COLOR_STYLES.neutral
                     } ${
                       isDropping
-                        ? 'opacity-0'
+                        ? 'invisible'
                         : isDragging
-                          ? 'scale-[0.97] border-dashed opacity-30'
-                          : activeDrag
+                          ? 'border-dashed opacity-30'
+                          : activeDrag || justDroppedId === btn.id
                             ? ''
                             : 'hover:-translate-y-1 hover:shadow-[0_8px_22px_rgba(15,23,42,0.09)]'
                     }`}
@@ -756,24 +790,38 @@ export function MacrosView({
             zIndex: 60,
             transform: `translate3d(${dragPosRef.current.x}px, ${dragPosRef.current.y}px, 0)`,
             scale: '1.035',
+            boxShadow:
+              '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)',
             willChange: 'transform',
           }}
-          className={`pointer-events-none flex flex-col justify-between rounded-2xl border p-3.5 shadow-[0_22px_46px_rgba(15,23,42,0.22)] ring-2 ring-[#007AFF]/45 backdrop-blur-xl ${
-            COLOR_STYLES[activeDrag.btn.color] || COLOR_STYLES.neutral
-          }`}
+          className="pointer-events-none rounded-2xl"
         >
-          <div className="flex items-center gap-1.5">
-            <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-            <span className="truncate text-[13px] font-semibold">
-              {activeDrag.btn.label}
-            </span>
-          </div>
-          <div className="mt-2 space-y-0.5">
-            <div className="truncate text-[11px] text-[var(--text-muted)]">
-              {ACTION_LABELS[activeDrag.btn.actionType]}
+          {/* Solid backing veil keeps ghost legible while flying over sibling cards, then fades to 0 on landing */}
+          <div
+            ref={ghostVeilRef}
+            style={{ opacity: 0.92 }}
+            className="pointer-events-none absolute inset-0 rounded-2xl bg-[var(--surface-card-solid)]"
+          />
+          <div
+            className={`relative flex h-full w-full flex-col justify-between rounded-2xl border p-3.5 ${
+              COLOR_STYLES[activeDrag.btn.color] || COLOR_STYLES.neutral
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-55" />
+                <span className="truncate text-[13px] font-semibold">
+                  {activeDrag.btn.label}
+                </span>
+              </div>
             </div>
-            <div className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
-              {activeDrag.btn.target}
+            <div className="mt-2 space-y-0.5">
+              <div className="truncate text-[11px] text-[var(--text-muted)]">
+                {ACTION_LABELS[activeDrag.btn.actionType]}
+              </div>
+              <div className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                {activeDrag.btn.target}
+              </div>
             </div>
           </div>
         </div>

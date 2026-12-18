@@ -92,6 +92,34 @@ class HapticEngine(context: Context) {
         vibrateTouch(effect)
     }
 
+    /** Tactile lift pulse when long-press picks up a keycap for reordering. */
+    fun dragPickup() {
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE) ->
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.74f)
+                    .compose()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK)
+            else -> VibrationEffect.createOneShot(20, 155)
+        }
+        vibrateTouch(effect)
+    }
+
+    /** Crisp magnetic detent each time dragged keycap swaps with a neighbor. */
+    fun dragSwap() {
+        val effect = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK) ->
+                VibrationEffect.startComposition()
+                    .addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.56f)
+                    .compose()
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+            else -> VibrationEffect.createOneShot(10, 95)
+        }
+        vibrateTouch(effect)
+    }
+
     fun voiceStart() {
         val effect = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && supportsPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE) ->
