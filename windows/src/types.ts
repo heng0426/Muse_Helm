@@ -67,6 +67,13 @@ export interface AsrConfig {
   glossary: GlossaryEntry[];
 }
 
+export type ProxyMode = 'system' | 'custom' | 'direct';
+
+export interface ProxyConfig {
+  mode: ProxyMode;
+  url: string;
+}
+
 export interface AppConfig {
   version: number;
   serverName: string;
@@ -79,6 +86,7 @@ export interface AppConfig {
   allowLanWebhook: boolean;
   webhookToken: string;
   adbPath: string;
+  proxy: ProxyConfig;
   pairedDevices: PairedDevice[];
   profiles: SceneProfile[];
   asr: AsrConfig;
@@ -165,6 +173,7 @@ export interface DashboardPayload {
   localModelReady: boolean;
   modelProgress: ModelInstallProgress;
   selfElevated: boolean;
+  systemProxy: string | null;
   configDir: string;
   appVersion: string;
 }

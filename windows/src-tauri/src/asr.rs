@@ -1,4 +1,5 @@
-use crate::config::{AsrConfig, AsrEngineKind, GlossaryEntry};
+use crate::config::{AsrConfig, AsrEngineKind, GlossaryEntry, ProxyConfig, APP_VERSION};
+use crate::proxy;
 use crate::state::{AppState, ModelInstallProgress};
 use bzip2::read::BzDecoder;
 use futures_util::StreamExt;
@@ -121,14 +122,18 @@ fn replace_case_insensitive(text: &str, needle: &str, replacement: &str) -> Stri
 }
 
 /// Transcribe raw 16kHz 16-bit mono PCM via the configured ASR provider, then run glossary + optional LLM polish.
-pub async fn transcribe_pcm(cfg: &AsrConfig, pcm: &[u8]) -> Result<(String, String), String> {
+pub async fn transcribe_pcm(
+    cfg: &AsrConfig,
+    proxy_cfg: &ProxyConfig,
+    pcm: &[u8],
+) -> Result<(String, String), String> {
     if pcm.len() < 3200 {
         return Err("录音时长过短，未检测到有效语音".to_string());
     }
 
     let raw_text = match cfg.engine {
         AsrEngineKind::SensevoiceLocal => transcribe_sensevoice_local(cfg, pcm).await?,
-        AsrEngineKind::CloudOpenaiCompat => transcribe_cloud(cfg, pcm).await?,
+        AsrEngineKind::CloudOpenaiCompat => transcribe_cloud(cfg, proxy_cfg, pcm).await?,
     };
 
     let raw_trimmed = raw_text.trim().to_string();
@@ -141,7 +146,7 @@ pub async fn transcribe_pcm(cfg: &AsrConfig, pcm: &[u8]) -> Result<(String, Stri
         && !cfg.llm_base_url.trim().is_empty()
         && !cfg.llm_api_key.trim().is_empty()
     {
-        if let Ok(polished) = polish_with_llm(cfg, &final_text).await {
+        if let Ok(polished) = polish_with_llm(cfg, proxy_cfg, &final_text).await {
             if !polished.trim().is_empty() {
                 final_text = polished.trim().to_string();
             }
@@ -229,7 +234,11 @@ fn parse_sherpa_stdout(output: &str) -> String {
         .to_string()
 }
 
-async fn transcribe_cloud(cfg: &AsrConfig, pcm: &[u8]) -> Result<String, String> {
+async fn transcribe_cloud(
+    cfg: &AsrConfig,
+    proxy_cfg: &ProxyConfig,
+    pcm: &[u8],
+) -> Result<String, String> {
     let api_key = cfg.cloud_api_key.trim();
     let base_url = cfg.cloud_base_url.trim();
     if api_key.is_empty() || base_url.is_empty() {
@@ -237,11 +246,7 @@ async fn transcribe_cloud(cfg: &AsrConfig, pcm: &[u8]) -> Result<String, String>
     }
 
     let wav = pcm16_to_wav(pcm, 16000);
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(6))
-        .timeout(std::time::Duration::from_secs(25))
-        .build()
-        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+    let (client, _) = proxy::build_http_client(proxy_cfg, 6, Some(25), None)?;
 
     // OpenAI / SiliconFlow / Groq / DashScope compatible multipart audio transcription
     let part = multipart::Part::bytes(wav)
@@ -277,12 +282,12 @@ async fn transcribe_cloud(cfg: &AsrConfig, pcm: &[u8]) -> Result<String, String>
     Ok(body.trim().to_string())
 }
 
-async fn polish_with_llm(cfg: &AsrConfig, raw: &str) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| e.to_string())?;
+async fn polish_with_llm(
+    cfg: &AsrConfig,
+    proxy_cfg: &ProxyConfig,
+    raw: &str,
+) -> Result<String, String> {
+    let (client, _) = proxy::build_http_client(proxy_cfg, 5, Some(12), None)?;
 
     let payload = serde_json::json!({
         "model": cfg.llm_model,
@@ -332,8 +337,11 @@ pub fn spawn_local_model_install(state: Arc<AppState>) -> Result<(), String> {
     update_progress(&state, true, "正在查询 sherpa-onnx 官方 Windows 运行时...", 2, None);
 
     tauri::async_runtime::spawn(async move {
-        let model_dir = state.config.read().unwrap().asr.model_dir.clone();
-        let res = run_install_pipeline(&state, Path::new(&model_dir)).await;
+        let (model_dir, proxy_cfg) = {
+            let cfg = state.config.read().unwrap();
+            (cfg.asr.model_dir.clone(), cfg.proxy.clone())
+        };
+        let res = run_install_pipeline(&state, Path::new(&model_dir), &proxy_cfg).await;
         match res {
             Ok(()) => {
                 update_progress(&state, false, "SenseVoice 本地引擎已就绪", 100, None);
@@ -390,7 +398,11 @@ fn pick_win64_runtime_asset(assets: &[serde_json::Value]) -> Option<String> {
     candidates.into_iter().next().map(|(_, u)| u)
 }
 
-async fn run_install_pipeline(state: &AppState, target_root: &Path) -> Result<(), String> {
+async fn run_install_pipeline(
+    state: &AppState,
+    target_root: &Path,
+    proxy_cfg: &ProxyConfig,
+) -> Result<(), String> {
     fs::create_dir_all(target_root).map_err(|e| format!("创建模型目录失败: {e}"))?;
     let runtime_dir = target_root.join("runtime");
     let models_dir = target_root.join("models");
@@ -399,11 +411,13 @@ async fn run_install_pipeline(state: &AppState, target_root: &Path) -> Result<()
     fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&dl_dir).map_err(|e| e.to_string())?;
 
-    let client = reqwest::Client::builder()
-        .user_agent("Muse_Helm/1.0.0")
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let ua = format!("Muse_Helm/{APP_VERSION}");
+    let (client, active_proxy) = proxy::build_http_client(proxy_cfg, 15, None, Some(&ua))?;
+    let route_hint = match active_proxy.as_deref() {
+        Some(p) => format!("正在查询 sherpa-onnx 官方 Windows 运行时（代理：{p}）..."),
+        None => "正在查询 sherpa-onnx 官方 Windows 运行时（直连）...".to_string(),
+    };
+    update_progress(state, true, &route_hint, 3, None);
 
     // Step 1: Download sherpa-onnx Win64 runtime if missing
     if find_file_recursive(target_root, "sherpa-onnx-offline.exe").is_none() {

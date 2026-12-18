@@ -1,19 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
-import { Copy, FolderOpen, Monitor, Moon, Save, Shield, Sun } from 'lucide-react';
+import {
+  Ban,
+  Copy,
+  FolderOpen,
+  Globe,
+  Monitor,
+  Moon,
+  RefreshCw,
+  Save,
+  Shield,
+  SlidersHorizontal,
+  Sun,
+} from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import type { AppConfig } from '@/types';
+import type { AppConfig, ProxyConfig, ProxyMode } from '@/types';
 
 interface SettingsViewProps {
   config: AppConfig;
   configDir: string;
   appVersion: string;
   selfElevated: boolean;
+  systemProxy: string | null;
+  onScanSystemProxy: () => Promise<string | null>;
   onPreviewTheme: (mode: 'system' | 'light' | 'dark') => void;
   onSaveSettings: (payload: {
     serverName: string;
@@ -23,6 +37,7 @@ interface SettingsViewProps {
     minimizeToTray: boolean;
     allowLanWebhook: boolean;
     adbPath: string;
+    proxy: ProxyConfig;
   }) => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
 }
@@ -32,6 +47,8 @@ export function SettingsView({
   configDir,
   appVersion,
   selfElevated,
+  systemProxy,
+  onScanSystemProxy,
   onPreviewTheme,
   onSaveSettings,
   onRelaunchAdmin,
@@ -43,6 +60,10 @@ export function SettingsView({
   const [minimizeToTray, setMinimizeToTray] = useState(config.minimizeToTray);
   const [allowLanWebhook, setAllowLanWebhook] = useState(config.allowLanWebhook);
   const [adbPath, setAdbPath] = useState(config.adbPath);
+  const [proxyMode, setProxyMode] = useState<ProxyMode>(config.proxy?.mode ?? 'system');
+  const [proxyUrl, setProxyUrl] = useState(config.proxy?.url ?? '');
+  const [detectedProxy, setDetectedProxy] = useState<string | null>(systemProxy);
+  const [scanningProxy, setScanningProxy] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const serverSnapshot = JSON.stringify({
@@ -53,8 +74,14 @@ export function SettingsView({
     minimizeToTray: config.minimizeToTray,
     allowLanWebhook: config.allowLanWebhook,
     adbPath: config.adbPath,
+    proxyMode: config.proxy?.mode ?? 'system',
+    proxyUrl: config.proxy?.url ?? '',
   });
   const lastSyncedRef = useRef(serverSnapshot);
+
+  useEffect(() => {
+    setDetectedProxy(systemProxy);
+  }, [systemProxy]);
 
   useEffect(() => {
     if (serverSnapshot === lastSyncedRef.current) return;
@@ -66,6 +93,8 @@ export function SettingsView({
     setMinimizeToTray(config.minimizeToTray);
     setAllowLanWebhook(config.allowLanWebhook);
     setAdbPath(config.adbPath);
+    setProxyMode(config.proxy?.mode ?? 'system');
+    setProxyUrl(config.proxy?.url ?? '');
   }, [serverSnapshot, config]);
 
   const webhookCmd = `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${config.port}/api/notify" -ContentType "application/json" -Body '{"title":"Agent 已完成","body":"可以回来验收了","level":"success","vibrate":true,"wakeScreen":true}'`;
@@ -82,12 +111,41 @@ export function SettingsView({
     }
   };
 
+  const handleScanProxy = async () => {
+    setScanningProxy(true);
+    try {
+      const found = await onScanSystemProxy();
+      setDetectedProxy(found);
+      if (proxyMode === 'custom') {
+        if (found) {
+          setProxyUrl(found);
+          toast.success(`已填入系统代理：${found}`);
+        } else {
+          toast.info('当前未检测到系统代理');
+        }
+      } else if (found) {
+        toast.success(`已检测到系统代理：${found}`);
+      } else {
+        toast.info('当前未检测到系统代理（将直连）');
+      }
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setScanningProxy(false);
+    }
+  };
+
   const handleSave = async () => {
     const parsedPort = Number(port);
     if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
       toast.error('端口需在 1024 - 65535 之间');
       return;
     }
+    if (proxyMode === 'custom' && !proxyUrl.trim()) {
+      toast.error('请输入代理地址，或切换为系统代理 / 直连');
+      return;
+    }
+    const portChanged = parsedPort !== config.port;
     setSaving(true);
     try {
       await onSaveSettings({
@@ -98,8 +156,12 @@ export function SettingsView({
         minimizeToTray,
         allowLanWebhook,
         adbPath,
+        proxy: {
+          mode: proxyMode,
+          url: proxyUrl.trim(),
+        },
       });
-      toast.success('设置已保存（修改端口需重启软件生效）');
+      toast.success(portChanged ? '设置已保存（修改端口需重启软件生效）' : '设置已保存');
     } catch (e) {
       toast.error(String(e));
     } finally {
@@ -174,6 +236,60 @@ export function SettingsView({
               选择文件
             </GlassButton>
           </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] text-[var(--text-muted)]">网络代理</span>
+            <GlassTabs<ProxyMode>
+              aria-label="网络代理模式"
+              size="sm"
+              value={proxyMode}
+              onValueChange={(next) => {
+                setProxyMode(next);
+                if (next === 'custom' && !proxyUrl.trim() && detectedProxy) {
+                  setProxyUrl(detectedProxy);
+                }
+              }}
+              highlightClassName="bg-white dark:bg-[#232B3B]"
+              options={[
+                { value: 'system', label: '系统代理', icon: <Globe /> },
+                { value: 'custom', label: '自定义', icon: <SlidersHorizontal /> },
+                { value: 'direct', label: '直连', icon: <Ban /> },
+              ]}
+            />
+          </div>
+          {proxyMode !== 'direct' && (
+            <div className="flex items-center gap-2">
+              <GlassInput
+                size="sm"
+                clearable={false}
+                value={proxyMode === 'system' ? (detectedProxy ?? '') : proxyUrl}
+                onValueChange={(next) => {
+                  if (proxyMode === 'system') {
+                    setProxyMode('custom');
+                  }
+                  setProxyUrl(next);
+                }}
+                placeholder={
+                  proxyMode === 'system'
+                    ? '未检测到系统代理（可直接输入覆盖）'
+                    : 'http://127.0.0.1:7897 或 socks5://127.0.0.1:7897'
+                }
+                className="w-full min-w-0 flex-1"
+                inputClassName="font-mono"
+              />
+              <GlassButton
+                size="sm"
+                disabled={scanningProxy}
+                onClick={() => void handleScanProxy()}
+                icon={<RefreshCw className={scanningProxy ? 'animate-spin' : ''} />}
+                iconPosition="start"
+              >
+                扫描系统代理
+              </GlassButton>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-4 pt-1">

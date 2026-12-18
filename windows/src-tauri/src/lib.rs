@@ -4,13 +4,14 @@ mod config;
 mod discovery;
 mod input;
 mod media;
+mod proxy;
 mod server;
 mod state;
 mod watcher;
 
 use crate::config::{
     config_root_dir, load_config, save_config, AppConfig, AsrConfig, PairedDevicePublic,
-    SceneProfile, APP_VERSION,
+    ProxyConfig, ProxyMode, SceneProfile, APP_VERSION,
 };
 use crate::discovery::{build_network_endpoints, enable_adb_reverse, AdbTunnelResult, NetworkEndpoints};
 use crate::input::RunningAppInfo;
@@ -36,6 +37,7 @@ struct DashboardPayload {
     local_model_ready: bool,
     model_progress: ModelInstallProgress,
     self_elevated: bool,
+    system_proxy: Option<String>,
     config_dir: String,
     app_version: String,
 }
@@ -52,11 +54,17 @@ fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> DashboardPayload {
         hud: state.hud.read().unwrap().clone(),
         model_progress: state.model_progress.read().unwrap().clone(),
         self_elevated: input::is_self_elevated(),
+        system_proxy: proxy::detect_system_proxy(),
         config_dir: config_root_dir().to_string_lossy().to_string(),
         app_version: APP_VERSION.to_string(),
         local_model_ready,
         config: cfg,
     }
+}
+
+#[tauri::command]
+fn scan_system_proxy() -> Option<String> {
+    proxy::detect_system_proxy()
 }
 
 #[tauri::command]
@@ -206,7 +214,22 @@ fn save_general_settings(
     minimize_to_tray: bool,
     allow_lan_webhook: bool,
     adb_path: String,
+    proxy: ProxyConfig,
 ) -> Result<(), String> {
+    let normalized_proxy = match proxy.mode {
+        ProxyMode::Custom => ProxyConfig {
+            mode: ProxyMode::Custom,
+            url: proxy::validate_proxy_url(&proxy.url)?,
+        },
+        ProxyMode::System => ProxyConfig {
+            mode: ProxyMode::System,
+            url: proxy.url.trim().to_string(),
+        },
+        ProxyMode::Direct => ProxyConfig {
+            mode: ProxyMode::Direct,
+            url: proxy.url.trim().to_string(),
+        },
+    };
     {
         let mut cfg = state.config.write().unwrap();
         cfg.server_name = if server_name.trim().is_empty() {
@@ -220,6 +243,7 @@ fn save_general_settings(
         cfg.minimize_to_tray = minimize_to_tray;
         cfg.allow_lan_webhook = allow_lan_webhook;
         cfg.adb_path = adb_path.trim().to_string();
+        cfg.proxy = normalized_proxy;
         save_config(&cfg)?;
     }
 
@@ -422,6 +446,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_dashboard_state,
+            scan_system_proxy,
             rotate_pair_code,
             revoke_device,
             save_profiles,
