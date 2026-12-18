@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.musehelm.app.BannerLevel
+import com.musehelm.app.BannerNotice
 import com.musehelm.app.ConsoleViewModel
 import com.musehelm.app.model.ConnectionState
 import com.musehelm.app.model.CustomButton
@@ -103,7 +105,7 @@ fun DeckScreen(
     val mouseSpeed by vm.mouseSpeed.collectAsState()
     val keepOn by vm.keepScreenOn.collectAsState()
     val inStandby by vm.inStandby.collectAsState()
-    val banner by vm.bannerMessage.collectAsState()
+    val banner by vm.bannerNotice.collectAsState()
     val draftText by vm.draftText.collectAsState()
 
     val discovered by vm.discoveredHosts.collectAsState()
@@ -122,13 +124,13 @@ fun DeckScreen(
         if (connState == ConnectionState.AUTH_EXPIRED) {
             vm.prefs.clearToken()
             showConnect = true
-            vm.showBanner("设备授权已失效，请重新扫码配对")
+            vm.showBanner("设备授权已失效，请重新扫码配对", BannerLevel.WARNING)
         }
     }
 
     LaunchedEffect(voiceErr) {
         if (!voiceErr.isNullOrBlank()) {
-            vm.showBanner(voiceErr!!, 3500L)
+            vm.showBanner(voiceErr!!, BannerLevel.ERROR, 3500L)
             vm.client.clearVoiceError()
         }
     }
@@ -326,7 +328,6 @@ fun DeckScreen(
                                     vm.noteUserInteraction()
                                     vm.haptics.buttonClick()
                                     vm.client.reorderProfileButtons(pid, orderedIds)
-                                    vm.showBanner("按键顺序已同步", 1600L)
                                 },
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -572,7 +573,6 @@ fun DeckScreen(
                                                 vm.noteUserInteraction()
                                                 vm.haptics.buttonClick()
                                                 vm.client.reorderProfileButtons(pid, orderedIds)
-                                                vm.showBanner("按键顺序已同步", 1600L)
                                             },
                                             modifier = Modifier.fillMaxSize(),
                                         )
@@ -688,28 +688,73 @@ fun DeckScreen(
             }
         }
 
-        // Top Floating Feedback / Webhook / UIPI Pill
+        // Soft Pastel Floating Notice Pill (strictly for errors, UIPI warnings, and PC webhook alerts)
+        var renderedBanner by remember { mutableStateOf<BannerNotice?>(null) }
+        if (banner != null) renderedBanner = banner
         AnimatedVisibility(
-            visible = !banner.isNullOrBlank(),
-            enter = slideInVertically { -it } + fadeIn(),
-            exit = slideOutVertically { -it } + fadeOut(),
+            visible = banner != null,
+            enter = slideInVertically(tween(200)) { -it / 2 } + fadeIn(tween(180)) + scaleIn(initialScale = 0.95f),
+            exit = slideOutVertically(tween(150)) { -it / 2 } + fadeOut(tween(130)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 58.dp, start = 20.dp, end = 20.dp),
+                .padding(top = 56.dp, start = 18.dp, end = 18.dp),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = p.inkPrimary,
-                shadowElevation = 12.dp,
-            ) {
-                Text(
-                    text = banner.orEmpty(),
-                    color = if (p.isDark) Color(0xFF0F172A) else Color.White,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                )
+            val activeNotice = renderedBanner
+            if (activeNotice != null) {
+                val accent = when (activeNotice.level) {
+                    BannerLevel.ERROR -> p.accentDanger
+                    BannerLevel.WARNING -> p.accentCoral
+                    BannerLevel.INFO -> p.accentPrimary
+                }
+                val icon = when (activeNotice.level) {
+                    BannerLevel.ERROR -> Icons.Rounded.ErrorOutline
+                    BannerLevel.WARNING -> Icons.Rounded.WarningAmber
+                    BannerLevel.INFO -> Icons.Rounded.NotificationsActive
+                }
+                Surface(
+                    modifier = Modifier
+                        .shadow(
+                            elevation = 8.dp,
+                            shape = RoundedCornerShape(18.dp),
+                            ambientColor = accent.copy(alpha = 0.22f),
+                            spotColor = accent.copy(alpha = 0.22f),
+                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { vm.dismissBanner() },
+                    shape = RoundedCornerShape(18.dp),
+                    color = p.deckElevated.copy(alpha = if (p.isDark) 0.96f else 0.97f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = if (p.isDark) 0.42f else 0.30f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = if (p.isDark) 0.22f else 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = activeNotice.message,
+                            color = p.inkPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
 

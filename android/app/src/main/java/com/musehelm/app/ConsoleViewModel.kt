@@ -15,6 +15,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
 
+enum class BannerLevel { INFO, WARNING, ERROR }
+
+data class BannerNotice(
+    val message: String,
+    val level: BannerLevel = BannerLevel.INFO,
+)
+
 class ConsoleViewModel(application: Application) : AndroidViewModel(application) {
     val prefs = PrefsStore(application)
     val haptics = HapticEngine(application)
@@ -61,8 +68,8 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _pairError = MutableStateFlow<String?>(null)
     val pairError = _pairError.asStateFlow()
 
-    private val _bannerMessage = MutableStateFlow<String?>(null)
-    val bannerMessage = _bannerMessage.asStateFlow()
+    private val _bannerNotice = MutableStateFlow<BannerNotice?>(null)
+    val bannerNotice = _bannerNotice.asStateFlow()
 
     private val _draftText = MutableStateFlow<String?>(null)
     val draftText = _draftText.asStateFlow()
@@ -84,8 +91,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 haptics.voiceDone()
                 if (res.draftMode || !res.injected) {
                     _draftText.value = res.finalText
-                } else {
-                    showBanner("已上屏 (${res.elapsedMs}ms)：${res.finalText.take(26)}")
                 }
             }
         }
@@ -94,7 +99,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             client.uipiWarnings.collect { msg ->
                 haptics.notifyAlert()
-                showBanner(msg, 4500L)
+                showBanner(msg, BannerLevel.WARNING, 4500L)
             }
         }
 
@@ -108,13 +113,18 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (n.vibrate) haptics.notifyAlert()
                 val text = if (n.body.isNotBlank()) "${n.title}：${n.body}" else n.title
-                showBanner(text, 5000L)
+                val level = when (n.level.lowercase()) {
+                    "error", "danger" -> BannerLevel.ERROR
+                    "warn", "warning" -> BannerLevel.WARNING
+                    else -> BannerLevel.INFO
+                }
+                showBanner(text, level, 5000L)
             }
         }
 
         // Collect errors
         viewModelScope.launch {
-            client.errors.collect { err -> showBanner(err, 3200L) }
+            client.errors.collect { err -> showBanner(err, BannerLevel.ERROR, 3200L) }
         }
 
         // Idle OLED burn-in standby watcher
@@ -143,12 +153,21 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         _inStandby.value = true
     }
 
-    fun showBanner(msg: String, durationMs: Long = 2600L) {
-        _bannerMessage.value = msg
+    fun showBanner(
+        msg: String,
+        level: BannerLevel = BannerLevel.INFO,
+        durationMs: Long = 2800L,
+    ) {
+        val notice = BannerNotice(message = msg, level = level)
+        _bannerNotice.value = notice
         viewModelScope.launch {
             delay(durationMs)
-            if (_bannerMessage.value == msg) _bannerMessage.value = null
+            if (_bannerNotice.value === notice) _bannerNotice.value = null
         }
+    }
+
+    fun dismissBanner() {
+        _bannerNotice.value = null
     }
 
     fun scanLanHosts() {
@@ -171,7 +190,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 prefs.token = token
                 prefs.serverName = serverName
                 client.connect(host, port, token)
-                showBanner("已连接到 $serverName")
                 onSuccess()
             }.onFailure { err ->
                 _pairError.value = "配对失败：${err.message ?: "请检查局域网连接与配对码"}"
@@ -199,7 +217,6 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                     prefs.serverName = serverName
                     client.connect(candidateIp, parsed.port, token)
                     _pairingBusy.value = false
-                    showBanner("扫码配对成功：$serverName")
                     onSuccess()
                     return@launch
                 } else {
@@ -214,7 +231,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun startVoice(locked: Boolean): Boolean {
         noteUserInteraction()
         if (client.connectionState.value != ConnectionState.CONNECTED) {
-            showBanner("尚未连接到电脑")
+            showBanner("尚未连接到电脑", BannerLevel.WARNING)
             return false
         }
         val sid = voiceSessionCounter.getAndIncrement()
@@ -223,7 +240,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             client.sendPcmFrame(sid, pcm, len)
         }
         if (!started) {
-            showBanner("麦克风启动失败，请确认录音权限")
+            showBanner("麦克风启动失败，请确认录音权限", BannerLevel.ERROR)
             return false
         }
         haptics.voiceStart()
@@ -261,14 +278,12 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         prefs.autoEnter = enabled
         _autoEnter.value = enabled
         haptics.buttonClick()
-        showBanner(if (enabled) "自动回车已开：语音上屏后自动按回车" else "自动回车已关：语音仅输入文字", 1800L)
     }
 
     fun setDraftMode(enabled: Boolean) {
         prefs.draftMode = enabled
         _draftMode.value = enabled
         haptics.buttonClick()
-        showBanner(if (enabled) "草稿模式已开：语音先在手机修改确认再上屏" else "草稿模式已关：松手直接打入电脑光标", 2200L)
     }
 
     fun setThemeMode(mode: ThemeMode) {

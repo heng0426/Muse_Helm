@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         if (granted) {
             pendingMicAction?.invoke()
         } else {
-            vm.showBanner("需要麦克风权限才能使用按住说话")
+            vm.showBanner("需要麦克风权限才能使用按住说话", BannerLevel.WARNING)
         }
         pendingMicAction = null
     }
@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
         if (granted) {
             showQrScannerState = true
         } else {
-            vm.showBanner("需要相机权限才能扫码配对，也可手动输入配对码")
+            vm.showBanner("需要相机权限才能扫码配对，也可手动输入配对码", BannerLevel.WARNING)
         }
     }
 
