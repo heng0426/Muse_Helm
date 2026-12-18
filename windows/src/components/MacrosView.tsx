@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import {
@@ -68,10 +75,7 @@ interface ActiveDrag {
   btn: CustomButton;
   width: number;
   height: number;
-  offsetX: number;
-  offsetY: number;
-  x: number;
-  y: number;
+  dropping: boolean;
 }
 
 export function MacrosView({
@@ -95,11 +99,18 @@ export function MacrosView({
   const [profileName, setProfileName] = useState('');
   const [profileProcs, setProfileProcs] = useState<string[]>([]);
 
-  // Pointer-based drag-and-drop state (immune to WebView2/Tauri native DnD interception)
+  // Pointer-based drag-and-drop state with smooth FLIP sibling glide & landing
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [dragOrder, setDragOrder] = useState<CustomButton[] | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const runningAnimsRef = useRef<Map<string, Animation>>(new Map());
   const dragOrderRef = useRef<CustomButton[] | null>(null);
+  const draggingIdRef = useRef<string | null>(null);
+  const dragPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const settlingRef = useRef(false);
   const recordingRef = useRef(false);
 
   useEffect(() => {
@@ -136,6 +147,74 @@ export function MacrosView({
   );
 
   const displayedButtons = dragOrder ?? currentProfile?.buttons ?? [];
+
+  // FLIP animation: smoothly glide displaced cards from their previous visual rect to new grid cell
+  useLayoutEffect(() => {
+    if (prevRectsRef.current.size === 0) return;
+    const prevMap = prevRectsRef.current;
+    prevRectsRef.current = new Map();
+    const draggedId = draggingIdRef.current;
+
+    cardRefs.current.forEach((el, id) => {
+      if (id === draggedId) return;
+      const prev = prevMap.get(id);
+      if (!prev) return;
+
+      const existing = runningAnimsRef.current.get(id);
+      if (existing) {
+        existing.cancel();
+        runningAnimsRef.current.delete(id);
+      }
+
+      const next = el.getBoundingClientRect();
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+
+      const anim = el.animate(
+        [
+          { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+          { transform: 'translate3d(0, 0, 0)' },
+        ],
+        {
+          duration: 280,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        },
+      );
+      runningAnimsRef.current.set(id, anim);
+      anim.onfinish = () => {
+        if (runningAnimsRef.current.get(id) === anim) {
+          runningAnimsRef.current.delete(id);
+        }
+      };
+    });
+  }, [dragOrder]);
+
+  // Smooth pickup pop (animates independent CSS `scale` so `translate3d` tracks cursor with 0ms lag)
+  useLayoutEffect(() => {
+    if (!activeDrag || activeDrag.dropping) return;
+    const el = ghostRef.current;
+    if (!el) return;
+    const { x, y } = dragPosRef.current;
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    el.animate(
+      [
+        {
+          scale: '1',
+          boxShadow: '0 4px 12px rgba(15,23,42,0.08)',
+        },
+        {
+          scale: '1.035',
+          boxShadow: '0 22px 46px rgba(15,23,42,0.22)',
+        },
+      ],
+      {
+        duration: 140,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards',
+      },
+    );
+  }, [activeDrag?.btn.id]);
 
   const persist = async (
     nextProfiles: SceneProfile[],
@@ -312,7 +391,7 @@ export function MacrosView({
     e: ReactPointerEvent<HTMLDivElement>,
     btn: CustomButton,
   ) => {
-    if (e.button !== 0 || !currentProfile) return;
+    if (e.button !== 0 || !currentProfile || settlingRef.current) return;
     if ((e.target as HTMLElement).closest('button')) return;
 
     const cardEl = cardRefs.current.get(btn.id);
@@ -327,54 +406,79 @@ export function MacrosView({
     const profileId = currentProfile.id;
 
     let dragging = false;
+    let slotRects: DOMRect[] = [];
+    let startScrollTop = 0;
 
     const onPointerMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
+      const gx = ev.clientX - offsetX;
+      const gy = ev.clientY - offsetY;
+
       if (!dragging) {
         if (Math.hypot(dx, dy) < 5) return;
         dragging = true;
         document.body.style.userSelect = 'none';
+        startScrollTop = gridRef.current?.scrollTop ?? 0;
+        // Snapshot static grid cell rects once so FLIP-animated cards never cause hit-test oscillation
+        slotRects = initialButtons.map((b) => {
+          const el = cardRefs.current.get(b.id);
+          return el ? el.getBoundingClientRect() : new DOMRect();
+        });
+        draggingIdRef.current = btn.id;
+        dragPosRef.current = { x: gx, y: gy };
         dragOrderRef.current = [...initialButtons];
         setDragOrder(dragOrderRef.current);
+        setActiveDrag({
+          btn,
+          width: rect.width,
+          height: rect.height,
+          dropping: false,
+        });
+        return;
       }
 
-      setActiveDrag({
-        btn,
-        width: rect.width,
-        height: rect.height,
-        offsetX,
-        offsetY,
-        x: ev.clientX - offsetX,
-        y: ev.clientY - offsetY,
-      });
+      dragPosRef.current = { x: gx, y: gy };
+      if (ghostRef.current) {
+        ghostRef.current.style.transform = `translate3d(${gx}px, ${gy}px, 0)`;
+      }
 
       const list = dragOrderRef.current;
-      if (!list) return;
+      if (!list || slotRects.length !== list.length) return;
 
-      for (const candidate of list) {
-        if (candidate.id === btn.id) continue;
-        const el = cardRefs.current.get(candidate.id);
-        if (!el) continue;
-        const r = el.getBoundingClientRect();
+      const scrollDelta = (gridRef.current?.scrollTop ?? 0) - startScrollTop;
+      const testY = ev.clientY + scrollDelta;
+
+      let targetIdx = -1;
+      for (let i = 0; i < slotRects.length; i++) {
+        const r = slotRects[i];
         if (
           ev.clientX >= r.left &&
           ev.clientX <= r.right &&
-          ev.clientY >= r.top &&
-          ev.clientY <= r.bottom
+          testY >= r.top &&
+          testY <= r.bottom
         ) {
-          const fromIdx = list.findIndex((b) => b.id === btn.id);
-          const toIdx = list.findIndex((b) => b.id === candidate.id);
-          if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
-            const next = [...list];
-            const [moved] = next.splice(fromIdx, 1);
-            next.splice(toIdx, 0, moved);
-            dragOrderRef.current = next;
-            setDragOrder(next);
-          }
+          targetIdx = i;
           break;
         }
       }
+
+      if (targetIdx < 0) return;
+      const fromIdx = list.findIndex((b) => b.id === btn.id);
+      if (fromIdx < 0 || fromIdx === targetIdx) return;
+
+      // Capture live visual rects BEFORE React commits the new grid order (FLIP: First)
+      const snap = new Map<string, DOMRect>();
+      cardRefs.current.forEach((el, id) => {
+        snap.set(id, el.getBoundingClientRect());
+      });
+      prevRectsRef.current = snap;
+
+      const next = [...list];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(targetIdx, 0, moved);
+      dragOrderRef.current = next;
+      setDragOrder(next);
     };
 
     const finishDrag = () => {
@@ -383,22 +487,66 @@ export function MacrosView({
       window.removeEventListener('pointercancel', finishDrag);
       document.body.style.userSelect = '';
 
-      const finalOrder = dragOrderRef.current;
-      dragOrderRef.current = null;
-      setActiveDrag(null);
-      setDragOrder(null);
+      if (!dragging) return;
 
-      if (dragging && finalOrder) {
-        const finalIds = finalOrder.map((b) => b.id).join(',');
-        if (finalIds !== initialIds) {
-          const updated = profiles.map((p) =>
-            p.id === profileId ? { ...p, buttons: finalOrder } : p,
-          );
-          void persist(updated).then((ok) => {
-            if (ok) toast.success('按键顺序已更新并同步');
-          });
-        }
-      }
+      const finalOrder = dragOrderRef.current;
+      const orderChanged = Boolean(
+        finalOrder && finalOrder.map((b) => b.id).join(',') !== initialIds,
+      );
+
+      const savePromise =
+        orderChanged && finalOrder
+          ? persist(
+              profiles.map((p) =>
+                p.id === profileId ? { ...p, buttons: finalOrder } : p,
+              ),
+            )
+          : Promise.resolve(false);
+
+      // Smoothly glide the floating card down into its destination grid slot
+      const ghostEl = ghostRef.current;
+      const destRect = cardRefs.current.get(btn.id)?.getBoundingClientRect();
+      settlingRef.current = true;
+      setActiveDrag((prev) => (prev ? { ...prev, dropping: true } : null));
+
+      const landPromise =
+        ghostEl && destRect
+          ? new Promise<void>((resolve) => {
+              const { x, y } = dragPosRef.current;
+              const anim = ghostEl.animate(
+                [
+                  {
+                    transform: `translate3d(${x}px, ${y}px, 0)`,
+                    scale: '1.035',
+                    boxShadow: '0 22px 46px rgba(15,23,42,0.22)',
+                  },
+                  {
+                    transform: `translate3d(${destRect.left}px, ${destRect.top}px, 0)`,
+                    scale: '1',
+                    boxShadow: '0 2px 6px rgba(15,23,42,0.04)',
+                  },
+                ],
+                {
+                  duration: 210,
+                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                  fill: 'forwards',
+                },
+              );
+              anim.onfinish = () => resolve();
+              anim.oncancel = () => resolve();
+            })
+          : Promise.resolve();
+
+      void landPromise.then(() => {
+        setActiveDrag(null);
+        draggingIdRef.current = null;
+        settlingRef.current = false;
+        void savePromise.then((ok) => {
+          dragOrderRef.current = null;
+          setDragOrder(null);
+          if (ok) toast.success('按键顺序已更新并同步');
+        });
+      });
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -528,9 +676,13 @@ export function MacrosView({
               </div>
             </div>
 
-            <div className="grid flex-1 grid-cols-3 content-start gap-3 overflow-y-auto px-1 pt-1.5 pb-2">
+            <div
+              ref={gridRef}
+              className="grid flex-1 grid-cols-3 content-start gap-3 overflow-y-auto px-1.5 pt-2 pb-2.5"
+            >
               {displayedButtons.map((btn) => {
                 const isDragging = activeDrag?.btn.id === btn.id;
+                const isDropping = isDragging && activeDrag.dropping;
                 return (
                   <div
                     key={btn.id}
@@ -539,12 +691,16 @@ export function MacrosView({
                       else cardRefs.current.delete(btn.id);
                     }}
                     onPointerDown={(e) => startCardPointerDrag(e, btn)}
-                    className={`group relative flex cursor-grab flex-col justify-between rounded-2xl border p-3.5 transition-[transform,opacity,box-shadow] duration-150 select-none active:cursor-grabbing ${
+                    className={`group relative flex cursor-grab flex-col justify-between rounded-2xl border p-3.5 transition-[transform,translate,scale,opacity,box-shadow] duration-200 ease-out select-none active:cursor-grabbing ${
                       COLOR_STYLES[btn.color] || COLOR_STYLES.neutral
                     } ${
-                      isDragging
-                        ? 'scale-[0.98] border-dashed opacity-35'
-                        : 'hover:-translate-y-0.5 hover:shadow-[0_6px_18px_rgba(15,23,42,0.07)]'
+                      isDropping
+                        ? 'opacity-0'
+                        : isDragging
+                          ? 'scale-[0.97] border-dashed opacity-30'
+                          : activeDrag
+                            ? ''
+                            : 'hover:-translate-y-1 hover:shadow-[0_8px_22px_rgba(15,23,42,0.09)]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -590,15 +746,19 @@ export function MacrosView({
       {/* Floating Lifted Drag Ghost */}
       {activeDrag && (
         <div
+          ref={ghostRef}
           style={{
             position: 'fixed',
-            left: activeDrag.x,
-            top: activeDrag.y,
+            left: 0,
+            top: 0,
             width: activeDrag.width,
             height: activeDrag.height,
             zIndex: 60,
+            transform: `translate3d(${dragPosRef.current.x}px, ${dragPosRef.current.y}px, 0)`,
+            scale: '1.035',
+            willChange: 'transform',
           }}
-          className={`pointer-events-none flex scale-[1.03] flex-col justify-between rounded-2xl border p-3.5 shadow-[0_20px_42px_rgba(15,23,42,0.22)] ring-2 ring-[#007AFF]/45 backdrop-blur-xl ${
+          className={`pointer-events-none flex flex-col justify-between rounded-2xl border p-3.5 shadow-[0_22px_46px_rgba(15,23,42,0.22)] ring-2 ring-[#007AFF]/45 backdrop-blur-xl ${
             COLOR_STYLES[activeDrag.btn.color] || COLOR_STYLES.neutral
           }`}
         >
