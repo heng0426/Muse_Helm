@@ -116,7 +116,7 @@ export function VoiceView({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4 backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
         <GlassTabs<AsrEngineKind>
           aria-label="语音识别引擎"
           size="sm"
@@ -143,7 +143,7 @@ export function VoiceView({
 
       {/* Engine Detail Card */}
       {form.engine === 'sensevoice_local' ? (
-        <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+        <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="text-[14px] font-semibold">PC 本地离线 SenseVoice-Small (ONNX)</span>
@@ -229,7 +229,7 @@ export function VoiceView({
           )}
         </div>
       ) : (
-        <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+        <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[14px] font-semibold">云端 OpenAI 兼容语音转写接口</span>
             <div className="flex flex-wrap gap-1.5">
@@ -289,7 +289,7 @@ export function VoiceView({
 
       {/* Reserved V2 LLM Polish Hook + Coding Glossary */}
       <div className="grid grid-cols-12 gap-4">
-        <div className="col-span-7 space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+        <div className="col-span-7 space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
           <div className="text-[14px] font-semibold">
             Vibe Coding 编程术语热词替换表（{form.glossary.length}）
           </div>
@@ -342,7 +342,7 @@ export function VoiceView({
           </div>
         </div>
 
-        <div className="col-span-5 space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+        <div className="col-span-5 space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
           <div className="flex items-center gap-2 text-[14px] font-semibold">
             <Sparkles className="h-4 w-4 text-indigo-500" />
             <span>云端 LLM 口语纠偏（扩展入口）</span>

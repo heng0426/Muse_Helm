@@ -33,14 +33,26 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('connect');
   const [data, setData] = useState<DashboardPayload | null>(null);
   const lastThemeRef = useRef<string | null>(null);
+  const activeTabRef = useRef<NavTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const lastRenderKeyRef = useRef<string>('');
 
   const fetchState = useCallback(async () => {
     try {
       const payload = await invoke<DashboardPayload>('get_dashboard_state');
-      setData(payload);
       if (lastThemeRef.current !== payload.config.theme) {
         lastThemeRef.current = payload.config.theme;
         applyTheme(payload.config.theme);
+      }
+      // Only ConnectView renders live HUD stats; skip full-tree rerenders on other tabs
+      // when only HUD telemetry changes (avoids periodic Switch WebGL2 texture re-uploads).
+      const renderKey =
+        activeTabRef.current === 'connect'
+          ? JSON.stringify(payload)
+          : JSON.stringify({ ...payload, hud: null });
+      if (renderKey !== lastRenderKeyRef.current) {
+        lastRenderKeyRef.current = renderKey;
+        setData(payload);
       }
     } catch (e) {
       console.error('Failed to load state:', e);
@@ -50,10 +62,27 @@ export function App() {
   useEffect(() => {
     void fetchState();
     const timer = window.setInterval(() => {
-      void fetchState();
+      if (!document.hidden) {
+        void fetchState();
+      }
     }, 1500);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void fetchState();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [fetchState]);
+
+  useEffect(() => {
+    if (activeTab === 'connect') {
+      void fetchState();
+    }
+  }, [activeTab, fetchState]);
 
   // Global disable default WebView2 right-click menu outside editable fields
   useEffect(() => {

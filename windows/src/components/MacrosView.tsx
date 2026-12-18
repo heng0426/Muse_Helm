@@ -217,7 +217,7 @@ export function MacrosView({
   return (
     <div className="flex h-full gap-4">
       {/* Left Scene Rail */}
-      <div className="flex w-60 shrink-0 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5 backdrop-blur-md">
+      <div className="flex w-60 shrink-0 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-semibold">多场景列表</span>
           <GlassButton
@@ -279,7 +279,7 @@ export function MacrosView({
       </div>
 
       {/* Right Buttons Matrix */}
-      <div className="flex min-w-0 flex-1 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4 backdrop-blur-md">
+      <div className="flex min-w-0 flex-1 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
         {currentProfile && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">

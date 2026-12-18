@@ -109,7 +109,7 @@ export function SettingsView({
 
   return (
     <div className="space-y-4">
-      <div className="space-y-4 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+      <div className="space-y-4 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex items-center justify-between">
           <span className="text-[14px] font-semibold">外观与常规设置</span>
           <GlassButton
@@ -197,7 +197,7 @@ export function SettingsView({
       </div>
 
       {/* Webhook & Privilege Card */}
-      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex items-center justify-between">
           <span className="text-[14px] font-semibold">本地通知回传 Webhook（AI / 构建提醒）</span>
           <GlassButton
@@ -228,7 +228,7 @@ export function SettingsView({
       </div>
 
       {/* Storage, Privilege & Version Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-5 py-4 backdrop-blur-md">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-5 py-4">
         <div className="space-y-0.5 text-[12px]">
           <div className="font-semibold">
             Muse_Helm <span className="font-mono text-[var(--accent)]">V{appVersion}</span>

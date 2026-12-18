@@ -95,7 +95,7 @@ export function ConnectView({
 
       {/* Live Status Strip */}
       <div className="grid grid-cols-3 gap-3">
-        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4 backdrop-blur-md">
+        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
           <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
             <Wifi className="h-3.5 w-3.5 text-[var(--accent)]" />
             <span>无线监听地址</span>
@@ -110,7 +110,7 @@ export function ConnectView({
           )}
         </div>
 
-        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4 backdrop-blur-md">
+        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
           <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
             <Cpu className="h-3.5 w-3.5 text-indigo-500" />
             <span>本机状态 HUD</span>
@@ -126,7 +126,7 @@ export function ConnectView({
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4 backdrop-blur-md">
+        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
           <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
             <Smartphone className="h-3.5 w-3.5 text-emerald-500" />
             <span>快捷通道</span>
@@ -156,7 +156,7 @@ export function ConnectView({
 
       {/* Pairing QR Cards */}
       <div className="grid grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Smartphone className="h-4 w-4 text-[var(--accent)]" />
@@ -192,7 +192,7 @@ export function ConnectView({
           </div>
         </div>
 
-        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+        <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Globe className="h-4 w-4 text-indigo-500" />
@@ -227,7 +227,7 @@ export function ConnectView({
       </div>
 
       {/* Paired Devices */}
-      <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+      <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex items-center justify-between">
           <span className="text-[14px] font-semibold">
             已授权设备（{data.devices.length}）

@@ -51,7 +51,7 @@ export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps)
   const handleClose = () => void getCurrentWindow().close();
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--bg-sidebar)] px-4 backdrop-blur-xl">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--bg-sidebar)] px-4">
       <div
         data-tauri-drag-region
         className="flex shrink-0 items-center gap-2.5 select-none"
@@ -78,7 +78,9 @@ export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps)
         >
           <span
             className={`h-1.5 w-1.5 rounded-full ${
-              onlineCount > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+              onlineCount > 0
+                ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.65)]'
+                : 'bg-slate-400'
             }`}
           />
           {onlineCount > 0 ? `${onlineCount} 台在线` : '待连接'}

@@ -41,7 +41,7 @@ export function MediaView({
   return (
     <div className="space-y-4">
       {/* Multi-source Media Center */}
-      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <span className="text-[14px] font-semibold">
@@ -97,7 +97,7 @@ export function MediaView({
                     <span
                       className={`h-2 w-2 rounded-full ${
                         src.status === 'playing'
-                          ? 'bg-emerald-500 animate-pulse'
+                          ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.65)]'
                           : 'bg-slate-400'
                       }`}
                     />
@@ -176,7 +176,7 @@ export function MediaView({
       </div>
 
       {/* WASAPI Master + Per-App Volume Mixer */}
-      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5 backdrop-blur-md">
+      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="text-[14px] font-semibold">系统主音量与分应用独立混音（WASAPI）</div>
 
         <div className="flex items-center gap-3 rounded-xl border border-[var(--hairline)] bg-black/5 px-3.5 py-2.5 dark:bg-white/5">
