@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.*
@@ -695,6 +696,9 @@ fun TactileToggleChip(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     activeColor: Color? = null,
+    minHeight: Dp = 38.dp,
+    horizontalPadding: Dp = 10.dp,
+    verticalPadding: Dp = 6.dp,
 ) {
     val p = LocalExpressivePalette.current
     val view = LocalView.current
@@ -720,7 +724,7 @@ fun TactileToggleChip(
 
     Row(
         modifier = modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = minHeight)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(bg)
@@ -732,9 +736,9 @@ fun TactileToggleChip(
                     onClick()
                 },
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
@@ -954,8 +958,9 @@ fun LiveEqualizerBars(
 
 /**
  * Hero Studio Voice Dock:
- * - Portrait (`compact = true`): Sleek single-row morphing Voice Capsule + 2 tactile squircle icon buttons (Lock & IME).
- * - Landscape (`compact = false`): Tall glowing Studio Voice Pillar with sonar rings + Lock & IME below.
+ * - Portrait (`compact = true`): Unified Voice Studio capsule with engine status + Enter/Draft toggles
+ *   above the morphing PTT bar + Lock & IME 3D keycaps.
+ * - Landscape (`compact = false`): Tall glowing Studio Voice Pillar + Enter/Draft toggles + Lock & IME below.
  * - Uses `pointerInput(Unit)` + `rememberUpdatedState` so pressing PTT NEVER cancels mid-gesture on state transitions!
  * - Zero idle infinite animation ticks when VoiceUiState == IDLE.
  */
@@ -965,6 +970,10 @@ fun StudioVoiceDock(
     amplitude: Float,
     engineLabel: String,
     compact: Boolean,
+    autoEnter: Boolean,
+    draftMode: Boolean,
+    onToggleAutoEnter: () -> Unit,
+    onToggleDraftMode: () -> Unit,
     onPttDown: () -> Unit,
     onPttUp: () -> Unit,
     onToggleLockRecord: () -> Unit,
@@ -1038,106 +1047,158 @@ fun StudioVoiceDock(
     }
 
     if (compact) {
-        // Sleek Single-Row Portrait Voice Bar
-        Row(
-            modifier = modifier.height(58.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        // Unified Portrait Voice Studio Card: Engine + Enter/Draft toggles above Hero PTT row
+        val dockShape = RoundedCornerShape(23.dp)
+        Surface(
+            modifier = modifier.shadow(
+                elevation = if (p.isDark) 10.dp else 8.dp,
+                shape = dockShape,
+                ambientColor = p.accentPrimary.copy(alpha = if (p.isDark) 0.18f else 0.08f),
+                spotColor = p.accentPrimary.copy(alpha = if (p.isDark) 0.18f else 0.08f),
+            ),
+            shape = dockShape,
+            color = p.deckSurface,
+            border = BorderStroke(1.dp, p.deckBorder),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .graphicsLayer { scaleX = scale; scaleY = scale }
-                    .shadow(
-                        elevation = if (isListening) 16.dp else 8.dp,
-                        shape = shape,
-                        spotColor = gradStart.copy(alpha = 0.45f),
-                    )
-                    .clip(shape)
-                    .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
-                    .then(pttGestureModifier)
-                    .padding(horizontal = 14.dp),
-                contentAlignment = Alignment.Center,
+            Column(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isListening) p.voiceRecStart else p.accentPrimary),
+                    )
+                    Text(
+                        text = engineLabel,
+                        color = p.inkSecondary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TactileToggleChip(
+                        label = "回车",
+                        icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                        active = autoEnter,
+                        minHeight = 30.dp,
+                        horizontalPadding = 9.dp,
+                        verticalPadding = 4.dp,
+                        onClick = onToggleAutoEnter,
+                    )
+                    TactileToggleChip(
+                        label = "草稿",
+                        icon = Icons.Rounded.EditNote,
+                        active = draftMode,
+                        activeColor = p.accentSecondary,
+                        minHeight = 30.dp,
+                        horizontalPadding = 9.dp,
+                        verticalPadding = 4.dp,
+                        onClick = onToggleDraftMode,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .graphicsLayer { scaleX = scale; scaleY = scale }
+                            .shadow(
+                                elevation = if (isListening) 14.dp else 6.dp,
+                                shape = shape,
+                                spotColor = gradStart.copy(alpha = 0.42f),
+                            )
+                            .clip(shape)
+                            .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
+                            .then(pttGestureModifier)
+                            .padding(horizontal = 13.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.22f)),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(
-                                imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                                contentDescription = "按住说话",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = when (voiceState) {
-                                    VoiceUiState.LISTENING_PTT -> "松手识别上屏"
-                                    VoiceUiState.LISTENING_LOCKED -> "长录中 · 点击结束"
-                                    VoiceUiState.RECOGNIZING -> "高速识别中..."
-                                    else -> "按住说话"
-                                },
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = engineLabel,
-                                color = Color.White.copy(alpha = 0.84f),
-                                fontSize = 10.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
+                                        contentDescription = "按住说话",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                                Text(
+                                    text = when (voiceState) {
+                                        VoiceUiState.LISTENING_PTT -> "松手识别上屏"
+                                        VoiceUiState.LISTENING_LOCKED -> "长录中 · 点击结束"
+                                        VoiceUiState.RECOGNIZING -> "高速识别中..."
+                                        else -> "按住说话"
+                                    },
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            IsolatedWaveformCanvas(
+                                active = isListening || isRecognizing,
+                                amplitude = if (isRecognizing) 0.38f else amplitude,
+                                barCount = 9,
+                                modifier = Modifier
+                                    .width(62.dp)
+                                    .height(24.dp),
                             )
                         }
                     }
 
-                    IsolatedWaveformCanvas(
-                        active = isListening || isRecognizing,
-                        amplitude = if (isRecognizing) 0.38f else amplitude,
-                        barCount = 9,
-                        modifier = Modifier
-                            .width(66.dp)
-                            .height(26.dp),
+                    // Lock Continuous Record 3D Keycap
+                    MiniTactileKey(
+                        label = "",
+                        icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
+                        active = voiceState == VoiceUiState.LISTENING_LOCKED,
+                        accent = p.accentDanger,
+                        minHeight = 52.dp,
+                        modifier = Modifier.width(52.dp).fillMaxHeight(),
+                        onClick = onToggleLockRecord,
+                    )
+
+                    // Phone IME Direct Input 3D Keycap
+                    MiniTactileKey(
+                        label = "",
+                        icon = Icons.Rounded.Keyboard,
+                        active = false,
+                        accent = p.accentSecondary,
+                        minHeight = 52.dp,
+                        modifier = Modifier.width(52.dp).fillMaxHeight(),
+                        onClick = onOpenIme,
                     )
                 }
             }
-
-            // Lock Continuous Record 3D Keycap
-            MiniTactileKey(
-                label = "",
-                icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
-                active = voiceState == VoiceUiState.LISTENING_LOCKED,
-                accent = p.accentDanger,
-                minHeight = 56.dp,
-                modifier = Modifier.width(54.dp).fillMaxHeight(),
-                onClick = onToggleLockRecord,
-            )
-
-            // Phone IME Direct Input 3D Keycap
-            MiniTactileKey(
-                label = "",
-                icon = Icons.Rounded.Keyboard,
-                active = false,
-                accent = p.accentSecondary,
-                minHeight = 56.dp,
-                modifier = Modifier.width(54.dp).fillMaxHeight(),
-                onClick = onOpenIme,
-            )
         }
     } else {
         // Landscape Tall Studio Voice Pillar
@@ -1217,6 +1278,33 @@ fun StudioVoiceDock(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                TactileToggleChip(
+                    label = "回车",
+                    icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                    active = autoEnter,
+                    minHeight = 35.dp,
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 5.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleAutoEnter,
+                )
+                TactileToggleChip(
+                    label = "草稿",
+                    icon = Icons.Rounded.EditNote,
+                    active = draftMode,
+                    activeColor = p.accentSecondary,
+                    minHeight = 35.dp,
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 5.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleDraftMode,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 MiniTactileKey(
@@ -1224,7 +1312,7 @@ fun StudioVoiceDock(
                     icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
                     active = voiceState == VoiceUiState.LISTENING_LOCKED,
                     accent = p.accentDanger,
-                    minHeight = 46.dp,
+                    minHeight = 44.dp,
                     modifier = Modifier.weight(1f),
                     onClick = onToggleLockRecord,
                 )
@@ -1232,7 +1320,7 @@ fun StudioVoiceDock(
                     label = "输入法",
                     icon = Icons.Rounded.Keyboard,
                     accent = p.accentSecondary,
-                    minHeight = 46.dp,
+                    minHeight = 44.dp,
                     modifier = Modifier.weight(1f),
                     onClick = onOpenIme,
                 )

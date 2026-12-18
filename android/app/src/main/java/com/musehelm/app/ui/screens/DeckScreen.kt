@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -161,7 +160,7 @@ fun DeckScreen(
                     // Connection & Active Host Capsule
                     Surface(
                         modifier = Modifier
-                            .weight(if (isLandscape) 0.9f else 1f)
+                            .weight(if (isLandscape) 1.15f else 1f)
                             .fillMaxHeight()
                             .clip(CircleShape)
                             .clickable {
@@ -203,7 +202,7 @@ fun DeckScreen(
                                 color = p.inkPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.weight(1f),
                             )
                             if (connState == ConnectionState.CONNECTED && rttMs != null) {
                                 Text(
@@ -241,28 +240,15 @@ fun DeckScreen(
                                 vm.client.selectProfile(id, lockAutoSwitch = true)
                             },
                             height = 42.dp,
-                            modifier = Modifier.weight(1.25f),
+                            modifier = Modifier.weight(1.15f),
                         )
                     }
 
-                    // Right Controls: Auto-Enter, Draft, Standby, Settings
+                    // Right Controls: Standby & Settings (Auto-Enter & Draft moved into Voice Dock)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        TactileToggleChip(
-                            label = "回车",
-                            icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                            active = autoEnter,
-                            onClick = { vm.setAutoEnter(!autoEnter) },
-                        )
-                        TactileToggleChip(
-                            label = "草稿",
-                            icon = Icons.Rounded.EditNote,
-                            active = draftMode,
-                            activeColor = p.accentSecondary,
-                            onClick = { vm.setDraftMode(!draftMode) },
-                        )
                         TopCircleButton(
                             icon = Icons.Rounded.Bedtime,
                             contentDescription = "防烧屏待机",
@@ -296,6 +282,10 @@ fun DeckScreen(
                             amplitude = amp,
                             engineLabel = engineLabel,
                             compact = false,
+                            autoEnter = autoEnter,
+                            draftMode = draftMode,
+                            onToggleAutoEnter = { vm.setAutoEnter(!autoEnter) },
+                            onToggleDraftMode = { vm.setDraftMode(!draftMode) },
                             onPttDown = { onEnsureMicPermission { vm.startVoice(locked = false) } },
                             onPttUp = { vm.stopVoice() },
                             onToggleLockRecord = { onEnsureMicPermission { vm.toggleLockVoice() } },
@@ -654,12 +644,16 @@ fun DeckScreen(
                         }
                     }
 
-                    // Sleek Single-Row Bottom Voice Studio Bar
+                    // Unified Bottom Voice Studio Dock (Engine + Enter/Draft + Hero PTT)
                     StudioVoiceDock(
                         voiceState = voiceState,
                         amplitude = amp,
                         engineLabel = engineLabel,
                         compact = true,
+                        autoEnter = autoEnter,
+                        draftMode = draftMode,
+                        onToggleAutoEnter = { vm.setAutoEnter(!autoEnter) },
+                        onToggleDraftMode = { vm.setDraftMode(!draftMode) },
                         onPttDown = { onEnsureMicPermission { vm.startVoice(locked = false) } },
                         onPttUp = { vm.stopVoice() },
                         onToggleLockRecord = { onEnsureMicPermission { vm.toggleLockVoice() } },
