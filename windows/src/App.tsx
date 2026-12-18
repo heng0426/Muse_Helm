@@ -147,7 +147,7 @@ export function App() {
       <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         {!data ? (
           <div className="flex h-full items-center justify-center text-[13px] text-[var(--text-muted)]">
-            正在初始化 Muse_Helm 中枢...
+            正在初始化 Muse Helm 中枢...
           </div>
         ) : (
           <div className="mx-auto h-full max-w-6xl">
@@ -166,7 +166,7 @@ export function App() {
                 onEnableAdb={async () => invoke<AdbTunnelResult>('trigger_adb_tunnel')}
                 onTestNotify={async () => {
                   await invoke('test_notify_phone', {
-                    title: 'Muse_Helm 任务完成提醒',
+                    title: 'Muse Helm 任务完成提醒',
                     body: '来自电脑端的测试唤醒通知，点击确认即可。',
                   });
                 }}

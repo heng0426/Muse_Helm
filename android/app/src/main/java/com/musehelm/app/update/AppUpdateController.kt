@@ -116,7 +116,7 @@ class AppUpdateController(
             return
         }
         if (host.isBlank() || token.isBlank()) {
-            onBanner("请先配对并连接到电脑端 Muse_Helm", true)
+            onBanner("请先配对并连接到电脑端 Muse Helm", true)
             return
         }
 

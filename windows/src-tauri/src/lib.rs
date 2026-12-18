@@ -278,7 +278,7 @@ fn test_notify_phone(state: State<'_, Arc<AppState>>, title: String, body: Strin
     let payload = NotifyPayload {
         id: Uuid::new_v4().to_string(),
         title: if title.trim().is_empty() {
-            "Muse_Helm 测试提醒".to_string()
+            "Muse Helm 测试提醒".to_string()
         } else {
             title
         },
@@ -414,13 +414,13 @@ pub fn run() {
             });
 
             // System tray setup
-            let show_i = MenuItem::with_id(app, "show", "打开 Muse_Helm", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "打开 Muse Helm", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Muse_Helm 无线 Vibe Coding 控制台")
+                .tooltip("Muse Helm 无线 Vibe Coding 控制台")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
                     "quit" => app.exit(0),

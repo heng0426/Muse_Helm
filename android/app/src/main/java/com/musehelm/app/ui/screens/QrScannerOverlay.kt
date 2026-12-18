@@ -123,7 +123,7 @@ fun QrScannerOverlay(
         )
 
         Text(
-            text = "对准 Windows 端 Muse_Helm 配对二维码",
+            text = "对准 Windows 端 Muse Helm 配对二维码",
             color = Color.White,
             fontSize = 13.sp,
             modifier = Modifier

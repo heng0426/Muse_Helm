@@ -93,10 +93,10 @@ class KeepAliveService : Service() {
     private fun createChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Muse_Helm 无线保活",
+            "Muse Helm 无线保活",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "保持闲置手机与电脑的低延迟无线控制台连接"
+            description = "保持手机与电脑的低延迟无线控制台连接"
             setShowBadge(false)
         }
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -113,7 +113,7 @@ class KeepAliveService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Muse_Helm 无线控制台")
+            .setContentTitle("Muse Helm 无线控制台")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(pi)

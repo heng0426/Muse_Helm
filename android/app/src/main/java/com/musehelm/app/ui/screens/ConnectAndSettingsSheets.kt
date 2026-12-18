@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -20,9 +21,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import com.musehelm.app.BuildConfig
 import com.musehelm.app.model.DiscoveredHost
 import com.musehelm.app.model.ThemeMode
@@ -70,7 +74,7 @@ fun ConnectBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "连接到电脑端 Muse_Helm",
+                text = "连接到电脑端 Muse Helm",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = p.inkPrimary,
@@ -193,7 +197,6 @@ fun SettingsBottomSheet(
     updateChecking: Boolean,
     onCheckUpdate: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
-    onOpenConnect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
@@ -312,21 +315,21 @@ fun SettingsBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        "小米 MIUI / HyperOS 稳连保活",
+                        "后台稳连保活",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = p.keySecondary.ink,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(
-                            onClick = { openMiuiBatteryPolicy(context) },
+                            onClick = { openBatteryPolicy(context) },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Text("省电无限制", fontSize = 12.sp)
                         }
                         FilledTonalButton(
-                            onClick = { openMiuiAutoStart(context) },
+                            onClick = { openAutoStart(context) },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp),
                         ) {
@@ -336,48 +339,106 @@ fun SettingsBottomSheet(
                 }
             }
 
-            Row(
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = p.deckSurface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (availableUpdate != null) p.accentPrimary.copy(alpha = 0.45f) else p.deckBorder,
+                ),
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Muse_Helm Android V${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = p.inkMuted)
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Muse Helm",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = p.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = p.pillTrack,
+                            ) {
+                                Text(
+                                    text = "V${BuildConfig.VERSION_NAME}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = p.inkSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (availableUpdate != null) {
+                            Text(
+                                text = "可升级至 V${availableUpdate.versionName} · ${formatUpdateMb(availableUpdate.sizeBytes)}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.accentPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
                     if (availableUpdate != null) {
-                        FilledTonalButton(
+                        Button(
                             onClick = {
                                 onDismiss()
                                 onOpenUpdateDialog()
                             },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = "升级到 V${availableUpdate.versionName}",
-                                fontSize = 12.sp,
+                                text = "立即升级",
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                             )
                         }
                     } else {
-                        TextButton(
+                        FilledTonalButton(
                             onClick = onCheckUpdate,
                             enabled = !updateChecking,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = if (updateChecking) "检查中..." else "检查更新",
-                                fontSize = 12.sp,
+                                text = if (updateChecking) "检查中" else "检查更新",
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
                             )
                         }
-                    }
-                    TextButton(onClick = {
-                        onDismiss()
-                        onOpenConnect()
-                    }) {
-                        Text("切换主机", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -445,7 +506,12 @@ fun ImeDraftBottomSheet(
     }
 }
 
-private fun openMiuiAutoStart(context: Context) {
+private fun formatUpdateMb(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    return String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
+}
+
+private fun openAutoStart(context: Context) {
     val candidates = listOf(
         Intent().setComponent(
             ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
@@ -458,12 +524,12 @@ private fun openMiuiAutoStart(context: Context) {
     }
 }
 
-private fun openMiuiBatteryPolicy(context: Context) {
+private fun openBatteryPolicy(context: Context) {
     val candidates = listOf(
         Intent().setComponent(
             ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"),
         ).putExtra("package_name", context.packageName)
-            .putExtra("package_label", "Muse_Helm"),
+            .putExtra("package_label", "Muse Helm"),
         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
     )
