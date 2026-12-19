@@ -197,6 +197,7 @@ fun SettingsBottomSheet(
     updateChecking: Boolean,
     onCheckUpdate: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
+    onOpenPageSync: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
@@ -303,6 +304,29 @@ fun SettingsBottomSheet(
                     Text("配合超时纯黑极暗时钟实现安全长亮", fontSize = 11.5.sp, color = p.inkMuted)
                 }
                 Switch(checked = keepScreenOn, onCheckedChange = onChangeKeepScreenOn)
+            }
+
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = p.keyPrimary.face,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onDismiss()
+                        onOpenPageSync()
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("页面布局与跨电脑同步", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = p.keyPrimary.ink)
+                        Text("管理多页面、复制其他手机布局或一键同步到新电脑", fontSize = 11.sp, color = p.inkSecondary)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.keyPrimary.ink)
+                }
             }
 
             Surface(

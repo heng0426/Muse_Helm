@@ -6,8 +6,15 @@ use crate::config::{
 };
 use crate::discovery::list_local_ips;
 use crate::input;
+use crate::layout::{
+    ensure_valid_active_page_id, merge_macro_groups, new_device_profile_from_template,
+    resolve_widget_button, validate_canvas, validate_pages, DeviceLayoutTemplate,
+    DeviceScreenInfo, MacroGroup, PageCanvas, WidgetInstance, WorkspacePage, DEFAULT_TEMPLATE_KEY,
+};
 use crate::media;
-use crate::state::{ActiveVoiceSession, AppState, BrowserTabMedia, NotifyPayload};
+use crate::state::{
+    ActiveVoiceSession, AppState, BrowserTabMedia, ConsoleClientHandle, NotifyPayload,
+};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
@@ -19,7 +26,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use futures_util::stream;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -76,6 +83,7 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
     let (lan_ips, tailscale_ip) = list_local_ips();
     let cfg = state.config.read().unwrap();
     Json(serde_json::json!({
+        "serverId": cfg.server_id,
         "name": cfg.server_name,
         "version": APP_VERSION,
         "protocolVersion": PROTOCOL_VERSION,
@@ -84,10 +92,13 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
         "tailscaleIp": tailscale_ip,
         "pairingRequired": true,
         "capabilities": [
+            "layout.v2",
+            "layout.per_device_v2",
+            "layout.bundle_sync_v2",
             "voice.pcm_v1",
             "voice.glossary_v1",
             "cursor.v1",
-            "macros.v1",
+            "macros.v2",
             "volume.wasapi_v1",
             "media.smtc_v1",
             "media.browser_ext_v1",
@@ -238,7 +249,6 @@ fn upsert_paired_device(
     let clean_key = client_key.trim().to_string();
     let new_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
 
-    // Match existing device by stable client_key first, or fallback to (platform, name)
     let matched_idx = if !clean_key.is_empty() {
         devices
             .iter()
@@ -277,7 +287,6 @@ fn upsert_paired_device(
         id
     };
 
-    // Deduplicate any historical duplicates matching the same client_key or (platform, name)
     devices.retain(|d| {
         d.id == kept_id
             || !((!clean_key.is_empty() && d.client_key == clean_key)
@@ -307,6 +316,7 @@ async fn api_auth_verify(
             "valid": true,
             "token": token,
             "deviceId": dev.id,
+            "serverId": cfg.server_id,
             "serverName": cfg.server_name,
         }))
     } else {
@@ -340,8 +350,8 @@ async fn api_pair_exchange(
         (id, token, cfg.server_name.clone())
     };
 
-    // Rotate code after pairing to prevent replay
     state.rotate_pairing();
+    state.emit_ui_event("devices-updated");
 
     let mut resp_headers = HeaderMap::new();
     let cookie = format!(
@@ -417,13 +427,28 @@ async fn api_notify(
         wake_screen: req.wake_screen,
         timestamp: Utc::now().timestamp_millis(),
     };
-    state.broadcast_event("notify.push", serde_json::to_value(&payload).unwrap_or_default());
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "id": payload.id }))).into_response()
+    state.broadcast_event(
+        "notify.push",
+        serde_json::to_value(&payload).unwrap_or_default(),
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "id": payload.id })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
 struct WsTokenQuery {
     token: Option<String>,
+}
+
+struct ConnectedClientMeta {
+    conn_id: String,
+    device_id: String,
+    device_key: String,
+    device_name: String,
+    screen: Option<DeviceScreenInfo>,
 }
 
 async fn ws_console_upgrade(
@@ -445,7 +470,12 @@ async fn ws_console_upgrade(
             .find(|d| d.token == token)
             .map(|d| {
                 d.last_seen_at = Utc::now().to_rfc3339();
-                d.id.clone()
+                let key = if d.client_key.trim().is_empty() {
+                    format!("dev-{}", d.id)
+                } else {
+                    d.client_key.clone()
+                };
+                (d.id.clone(), key, d.name.clone())
             });
         if found.is_some() {
             let _ = save_config(&cfg);
@@ -453,52 +483,58 @@ async fn ws_console_upgrade(
         found
     };
 
-    let Some(device_id) = matched_device else {
+    let Some((device_id, device_key, device_name)) = matched_device else {
         return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
     };
 
-    ws.on_upgrade(move |socket| handle_console_ws(socket, state, device_id))
-        .into_response()
+    ws.on_upgrade(move |socket| {
+        handle_console_ws(socket, state, device_id, device_key, device_name)
+    })
+    .into_response()
 }
 
-async fn handle_console_ws(socket: WebSocket, state: Arc<AppState>, device_id: String) {
-    state.online_devices.write().unwrap().insert(device_id.clone());
+async fn handle_console_ws(
+    socket: WebSocket,
+    state: Arc<AppState>,
+    device_id: String,
+    device_key: String,
+    device_name: String,
+) {
+    let conn_id = Uuid::new_v4().to_string();
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<String>();
-    let mut bcast_rx = state.console_tx.subscribe();
 
-    // Immediately push full state snapshot
-    let init_snap = serde_json::json!({
-        "v": PROTOCOL_VERSION,
-        "type": "state.snapshot",
-        "ts": Utc::now().timestamp_millis(),
-        "payload": state.snapshot_payload(),
+    state.register_console_client(ConsoleClientHandle {
+        conn_id: conn_id.clone(),
+        device_id: device_id.clone(),
+        device_key: device_key.clone(),
+        device_name: device_name.clone(),
+        screen: None,
+        tx: direct_tx.clone(),
     });
-    let _ = direct_tx.send(init_snap.to_string());
+
+    // Immediately push personalized state snapshot for this device
+    send_direct(
+        &direct_tx,
+        "state.snapshot",
+        state.snapshot_payload_for_device(&device_key),
+    );
 
     let send_task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                Some(msg) = direct_rx.recv() => {
-                    if ws_tx.send(Message::Text(msg.into())).await.is_err() {
-                        break;
-                    }
-                }
-                res = bcast_rx.recv() => {
-                    match res {
-                        Ok(msg) => {
-                            if ws_tx.send(Message::Text(msg.into())).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(_) => break,
-                    }
-                }
+        while let Some(msg) = direct_rx.recv().await {
+            if ws_tx.send(Message::Text(msg.into())).await.is_err() {
+                break;
             }
         }
     });
 
+    let mut client_meta = ConnectedClientMeta {
+        conn_id: conn_id.clone(),
+        device_id,
+        device_key,
+        device_name,
+        screen: None,
+    };
     let mut voice_sessions: HashMap<u32, ActiveVoiceSession> = HashMap::new();
     let mut held_mouse_buttons: HashSet<String> = HashSet::new();
 
@@ -507,6 +543,7 @@ async fn handle_console_ws(socket: WebSocket, state: Arc<AppState>, device_id: S
             Message::Text(txt) => {
                 handle_console_json(
                     &state,
+                    &mut client_meta,
                     &direct_tx,
                     &mut voice_sessions,
                     &mut held_mouse_buttons,
@@ -552,7 +589,7 @@ async fn handle_console_ws(socket: WebSocket, state: Arc<AppState>, device_id: S
         input::mouse_click(&btn, "up");
     }
     send_task.abort();
-    state.online_devices.write().unwrap().remove(&device_id);
+    state.unregister_console_client(&conn_id);
 }
 
 fn send_direct(tx: &mpsc::UnboundedSender<String>, event_type: &str, payload: serde_json::Value) {
@@ -566,13 +603,14 @@ fn send_direct(tx: &mpsc::UnboundedSender<String>, event_type: &str, payload: se
 }
 
 fn handle_input_error(tx: &mpsc::UnboundedSender<String>, err: String) {
-    if let Some(app) = err.strip_prefix("UIPI_BLOCKED:") {
+    if err.contains("UIPI") {
+        let fg = input::query_foreground_info();
         send_direct(
             tx,
             "input.blocked_uipi",
             serde_json::json!({
-                "foregroundApp": app,
-                "message": format!("前台窗口（{app}）以管理员权限运行，普通权限无法注入输入；请在 PC 端点击「以管理员权限重启」。")
+                "foregroundApp": fg.process_name,
+                "message": err,
             }),
         );
     } else {
@@ -584,8 +622,235 @@ fn handle_input_error(tx: &mpsc::UnboundedSender<String>, err: String) {
     }
 }
 
+fn ensure_device_layout_mut<'a>(
+    cfg: &'a mut crate::config::AppConfig,
+    device_key: &str,
+    device_name: &str,
+    screen: Option<DeviceScreenInfo>,
+) -> &'a mut crate::layout::DeviceLayoutProfile {
+    if !cfg.device_layouts.contains_key(device_key) {
+        let prof = new_device_profile_from_template(
+            device_key,
+            device_name,
+            screen,
+            &cfg.default_device_layout,
+        );
+        cfg.device_layouts.insert(device_key.to_string(), prof);
+    }
+    cfg.device_layouts.get_mut(device_key).unwrap()
+}
+
+/// Applies mobile single-canvas edit with optimistic revision checking and validation.
+fn apply_mobile_canvas_update(
+    cfg: &mut crate::config::AppConfig,
+    device_key: &str,
+    device_name: &str,
+    screen: Option<DeviceScreenInfo>,
+    base_revision: u64,
+    page_id: &str,
+    orientation: &str,
+    widgets: Vec<WidgetInstance>,
+) -> Result<(), String> {
+    let current_rev = cfg
+        .device_layouts
+        .get(device_key)
+        .map(|p| p.layout_revision)
+        .unwrap_or(0);
+    if current_rev != 0 && base_revision != current_rev {
+        return Err("REVISION_CONFLICT".to_string());
+    }
+    let is_landscape = orientation == "landscape";
+    let mut next = cfg.clone();
+    let prof = ensure_device_layout_mut(&mut next, device_key, device_name, screen);
+    let page = prof
+        .pages
+        .iter_mut()
+        .find(|p| p.id == page_id)
+        .ok_or_else(|| format!("未找到目标页面: {page_id}"))?;
+    let target_canvas = if is_landscape {
+        &mut page.landscape
+    } else {
+        &mut page.portrait
+    };
+    let candidate = PageCanvas {
+        cols: target_canvas.cols,
+        rows: target_canvas.rows,
+        widgets,
+    };
+    validate_canvas(&candidate, is_landscape)?;
+    *target_canvas = candidate;
+    prof.layout_revision = prof.layout_revision.saturating_add(1);
+    prof.updated_at = Utc::now().to_rfc3339();
+    *cfg = next;
+    Ok(())
+}
+
+/// Applies mobile pages list update (reorder / add from template / remove / update flags).
+fn apply_mobile_pages_update(
+    cfg: &mut crate::config::AppConfig,
+    device_key: &str,
+    device_name: &str,
+    screen: Option<DeviceScreenInfo>,
+    base_revision: u64,
+    pages: Vec<WorkspacePage>,
+) -> Result<(), String> {
+    let current_rev = cfg
+        .device_layouts
+        .get(device_key)
+        .map(|p| p.layout_revision)
+        .unwrap_or(0);
+    if current_rev != 0 && base_revision != current_rev {
+        return Err("REVISION_CONFLICT".to_string());
+    }
+    validate_pages(&pages)?;
+    let mut next = cfg.clone();
+    let prof = ensure_device_layout_mut(&mut next, device_key, device_name, screen);
+    prof.active_page_id = ensure_valid_active_page_id(&pages, &prof.active_page_id);
+    prof.pages = pages;
+    prof.layout_revision = prof.layout_revision.saturating_add(1);
+    prof.updated_at = Utc::now().to_rfc3339();
+    *cfg = next;
+    Ok(())
+}
+
+/// Applies one-click phone-to-new-PC full bundle push (pages + associated macro groups + settings).
+fn apply_phone_bundle_push(
+    cfg: &mut crate::config::AppConfig,
+    device_key: &str,
+    device_name: &str,
+    screen: Option<DeviceScreenInfo>,
+    pages: Vec<WorkspacePage>,
+    incoming_macro_groups: Vec<MacroGroup>,
+    active_page_id: Option<String>,
+    auto_switch_pages: Option<bool>,
+    set_as_default_template: bool,
+) -> Result<bool, String> {
+    validate_pages(&pages)?;
+    let mut next = cfg.clone();
+    let macros_changed = !incoming_macro_groups.is_empty();
+    if macros_changed {
+        merge_macro_groups(&mut next.macro_groups, &incoming_macro_groups);
+    }
+
+    let prev_rev = next
+        .device_layouts
+        .get(device_key)
+        .map(|p| p.layout_revision)
+        .unwrap_or(0);
+    let resolved_active = ensure_valid_active_page_id(
+        &pages,
+        active_page_id
+            .as_deref()
+            .unwrap_or(pages.first().map(|p| p.id.as_str()).unwrap_or("vibe-coding")),
+    );
+    let resolved_auto = auto_switch_pages.unwrap_or(true);
+
+    let profile = crate::layout::DeviceLayoutProfile {
+        device_key: device_key.to_string(),
+        device_name: if device_name.trim().is_empty() {
+            "未命名设备".to_string()
+        } else {
+            device_name.trim().to_string()
+        },
+        screen,
+        layout_revision: prev_rev.saturating_add(1),
+        auto_switch_pages: resolved_auto,
+        active_page_id: resolved_active.clone(),
+        pages: pages.clone(),
+        updated_at: Utc::now().to_rfc3339(),
+    };
+    next.device_layouts.insert(device_key.to_string(), profile);
+
+    if set_as_default_template {
+        next.default_device_layout = DeviceLayoutTemplate {
+            auto_switch_pages: resolved_auto,
+            active_page_id: resolved_active,
+            pages,
+        };
+    }
+
+    *cfg = next;
+    Ok(macros_changed)
+}
+
+/// Deep-copies another phone's layout (or `__default__`) into `target_device_key`.
+pub fn apply_clone_device_layout(
+    cfg: &mut crate::config::AppConfig,
+    source_device_key: &str,
+    target_device_key: &str,
+    target_device_name: &str,
+    target_screen: Option<DeviceScreenInfo>,
+) -> Result<(), String> {
+    let (src_pages, src_active, src_auto) = if source_device_key == DEFAULT_TEMPLATE_KEY {
+        (
+            cfg.default_device_layout.pages.clone(),
+            cfg.default_device_layout.active_page_id.clone(),
+            cfg.default_device_layout.auto_switch_pages,
+        )
+    } else {
+        let src = cfg
+            .device_layouts
+            .get(source_device_key)
+            .ok_or_else(|| format!("未找到源设备布局: {source_device_key}"))?;
+        (
+            src.pages.clone(),
+            src.active_page_id.clone(),
+            src.auto_switch_pages,
+        )
+    };
+    validate_pages(&src_pages)?;
+
+    if target_device_key == DEFAULT_TEMPLATE_KEY {
+        cfg.default_device_layout = DeviceLayoutTemplate {
+            auto_switch_pages: src_auto,
+            active_page_id: ensure_valid_active_page_id(&src_pages, &src_active),
+            pages: src_pages,
+        };
+        return Ok(());
+    }
+
+    let prev_rev = cfg
+        .device_layouts
+        .get(target_device_key)
+        .map(|p| p.layout_revision)
+        .unwrap_or(0);
+    let kept_name = cfg
+        .device_layouts
+        .get(target_device_key)
+        .map(|p| p.device_name.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if target_device_name.trim().is_empty() {
+                "未命名设备".to_string()
+            } else {
+                target_device_name.trim().to_string()
+            }
+        });
+    let kept_screen = target_screen.or_else(|| {
+        cfg.device_layouts
+            .get(target_device_key)
+            .and_then(|p| p.screen.clone())
+    });
+
+    cfg.device_layouts.insert(
+        target_device_key.to_string(),
+        crate::layout::DeviceLayoutProfile {
+            device_key: target_device_key.to_string(),
+            device_name: kept_name,
+            screen: kept_screen,
+            layout_revision: prev_rev.saturating_add(1),
+            auto_switch_pages: src_auto,
+            active_page_id: ensure_valid_active_page_id(&src_pages, &src_active),
+            pages: src_pages,
+            updated_at: Utc::now().to_rfc3339(),
+        },
+    );
+    Ok(())
+}
+
 async fn handle_console_json(
     state: &Arc<AppState>,
+    meta: &mut ConnectedClientMeta,
     tx: &mpsc::UnboundedSender<String>,
     voice_sessions: &mut HashMap<u32, ActiveVoiceSession>,
     held_mouse_buttons: &mut HashSet<String>,
@@ -612,8 +877,87 @@ async fn handle_console_json(
                 }),
             );
         }
-        "hello" | "state.request" => {
-            send_direct(tx, "state.snapshot", state.snapshot_payload());
+        "hello" => {
+            let incoming_key = payload
+                .get("clientKey")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let incoming_name = payload
+                .get("deviceName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let incoming_screen = payload
+                .get("screen")
+                .and_then(|v| serde_json::from_value::<DeviceScreenInfo>(v.clone()).ok())
+                .filter(|s| s.width_dp > 100.0 && s.height_dp > 100.0 && s.aspect_ratio > 0.4);
+
+            if let Some(k) = incoming_key {
+                meta.device_key = k;
+            }
+            if let Some(n) = incoming_name {
+                meta.device_name = n;
+            }
+            if let Some(scr) = incoming_screen.clone() {
+                meta.screen = Some(scr);
+            }
+
+            {
+                let mut clients = state.console_clients.write().unwrap();
+                if let Some(c) = clients.get_mut(&meta.conn_id) {
+                    c.device_key = meta.device_key.clone();
+                    c.device_name = meta.device_name.clone();
+                    c.screen = meta.screen.clone();
+                }
+            }
+
+            // Persist clientKey / deviceName / screen metadata if changed
+            {
+                let mut cfg = state.config.write().unwrap();
+                let mut dirty = false;
+                if let Some(dev) = cfg.paired_devices.iter_mut().find(|d| d.id == meta.device_id) {
+                    if dev.client_key != meta.device_key && !meta.device_key.starts_with("dev-") {
+                        dev.client_key = meta.device_key.clone();
+                        dirty = true;
+                    }
+                    if dev.name != meta.device_name {
+                        dev.name = meta.device_name.clone();
+                        dirty = true;
+                    }
+                }
+                if let Some(prof) = cfg.device_layouts.get_mut(&meta.device_key) {
+                    if prof.device_name != meta.device_name {
+                        prof.device_name = meta.device_name.clone();
+                        dirty = true;
+                    }
+                    if let Some(ref scr) = meta.screen {
+                        if prof.screen.as_ref() != Some(scr) {
+                            prof.screen = Some(scr.clone());
+                            dirty = true;
+                        }
+                    }
+                }
+                if dirty {
+                    let _ = save_config(&cfg);
+                }
+            }
+
+            state.emit_ui_event("devices-updated");
+            send_direct(
+                tx,
+                "state.snapshot",
+                state.snapshot_payload_for_device(&meta.device_key),
+            );
+        }
+        "state.request" => {
+            send_direct(
+                tx,
+                "state.snapshot",
+                state.snapshot_payload_for_device(&meta.device_key),
+            );
         }
         "windows.list" => {
             let windows = tokio::task::spawn_blocking(input::list_switchable_windows)
@@ -640,6 +984,289 @@ async fn handle_console_json(
                 Err(e) => handle_input_error(tx, e),
             }
         }
+        "page.select" => {
+            let page_id = payload
+                .get("pageId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if page_id.is_empty() {
+                return;
+            }
+            let updated = {
+                let mut cfg = state.config.write().unwrap();
+                let mut next = cfg.clone();
+                let prof = ensure_device_layout_mut(
+                    &mut next,
+                    &meta.device_key,
+                    &meta.device_name,
+                    meta.screen.clone(),
+                );
+                if prof.pages.iter().any(|p| p.id == page_id) {
+                    prof.active_page_id = page_id;
+                    prof.updated_at = Utc::now().to_rfc3339();
+                    let ok = save_config(&next).is_ok();
+                    if ok {
+                        *cfg = next;
+                    }
+                    ok
+                } else {
+                    false
+                }
+            };
+            if updated {
+                state.notify_device_layout_updated(&meta.device_key, "page_select", None);
+            }
+        }
+        "page.set_auto_switch" => {
+            let enabled = payload
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let updated = {
+                let mut cfg = state.config.write().unwrap();
+                let mut next = cfg.clone();
+                let prof = ensure_device_layout_mut(
+                    &mut next,
+                    &meta.device_key,
+                    &meta.device_name,
+                    meta.screen.clone(),
+                );
+                prof.auto_switch_pages = enabled;
+                prof.updated_at = Utc::now().to_rfc3339();
+                let ok = save_config(&next).is_ok();
+                if ok {
+                    *cfg = next;
+                }
+                ok
+            };
+            if updated {
+                state.notify_device_layout_updated(&meta.device_key, "auto_switch_toggle", None);
+            }
+        }
+        "layout.update_canvas" => {
+            let base_rev = payload
+                .get("baseRevision")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let page_id = payload
+                .get("pageId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let orientation = payload
+                .get("orientation")
+                .and_then(|v| v.as_str())
+                .unwrap_or("portrait")
+                .to_string();
+            let widgets: Vec<WidgetInstance> = payload
+                .get("widgets")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+
+            let res = {
+                let mut cfg = state.config.write().unwrap();
+                let r = apply_mobile_canvas_update(
+                    &mut cfg,
+                    &meta.device_key,
+                    &meta.device_name,
+                    meta.screen.clone(),
+                    base_rev,
+                    &page_id,
+                    &orientation,
+                    widgets,
+                );
+                if r.is_ok() {
+                    let _ = save_config(&cfg);
+                }
+                r
+            };
+            match res {
+                Ok(()) => {
+                    state.notify_device_layout_updated(&meta.device_key, "mobile_edit", None);
+                }
+                Err(e) if e == "REVISION_CONFLICT" => {
+                    send_direct(
+                        tx,
+                        "layout.updated",
+                        state.layout_updated_payload_for_device(
+                            &meta.device_key,
+                            "revision_conflict",
+                            None,
+                        ),
+                    );
+                }
+                Err(e) => {
+                    send_direct(
+                        tx,
+                        "error",
+                        serde_json::json!({ "code": "LAYOUT_INVALID", "message": e }),
+                    );
+                }
+            }
+        }
+        "layout.update_pages" => {
+            let base_rev = payload
+                .get("baseRevision")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let pages: Vec<WorkspacePage> = payload
+                .get("pages")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+
+            let res = {
+                let mut cfg = state.config.write().unwrap();
+                let r = apply_mobile_pages_update(
+                    &mut cfg,
+                    &meta.device_key,
+                    &meta.device_name,
+                    meta.screen.clone(),
+                    base_rev,
+                    pages,
+                );
+                if r.is_ok() {
+                    let _ = save_config(&cfg);
+                }
+                r
+            };
+            match res {
+                Ok(()) => {
+                    state.notify_device_layout_updated(&meta.device_key, "mobile_edit", None);
+                }
+                Err(e) if e == "REVISION_CONFLICT" => {
+                    send_direct(
+                        tx,
+                        "layout.updated",
+                        state.layout_updated_payload_for_device(
+                            &meta.device_key,
+                            "revision_conflict",
+                            None,
+                        ),
+                    );
+                }
+                Err(e) => {
+                    send_direct(
+                        tx,
+                        "error",
+                        serde_json::json!({ "code": "LAYOUT_INVALID", "message": e }),
+                    );
+                }
+            }
+        }
+        "layout.push_bundle" => {
+            let pages: Vec<WorkspacePage> = payload
+                .get("pages")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let macro_groups: Vec<MacroGroup> = payload
+                .get("macroGroups")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let active_page_id = payload
+                .get("activePageId")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let auto_switch_pages = payload.get("autoSwitchPages").and_then(|v| v.as_bool());
+            let set_as_default = payload
+                .get("setAsDefaultTemplate")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            let res = {
+                let mut cfg = state.config.write().unwrap();
+                let r = apply_phone_bundle_push(
+                    &mut cfg,
+                    &meta.device_key,
+                    &meta.device_name,
+                    meta.screen.clone(),
+                    pages,
+                    macro_groups,
+                    active_page_id,
+                    auto_switch_pages,
+                    set_as_default,
+                );
+                if r.is_ok() {
+                    let _ = save_config(&cfg);
+                }
+                r
+            };
+            match res {
+                Ok(macros_changed) => {
+                    if macros_changed {
+                        state.notify_all_devices_layout_updated("bundle_push");
+                    } else {
+                        state.notify_device_layout_updated(&meta.device_key, "bundle_push", None);
+                    }
+                }
+                Err(e) => {
+                    send_direct(
+                        tx,
+                        "error",
+                        serde_json::json!({ "code": "BUNDLE_SYNC_ERROR", "message": e }),
+                    );
+                }
+            }
+        }
+        "layout.accept_server_default" => {
+            let ok = {
+                let mut cfg = state.config.write().unwrap();
+                let mut next = cfg.clone();
+                let _ = ensure_device_layout_mut(
+                    &mut next,
+                    &meta.device_key,
+                    &meta.device_name,
+                    meta.screen.clone(),
+                );
+                let saved = save_config(&next).is_ok();
+                if saved {
+                    *cfg = next;
+                }
+                saved
+            };
+            if ok {
+                state.notify_device_layout_updated(&meta.device_key, "accept_default", None);
+            }
+        }
+        "layout.clone_from_device" => {
+            let source_key = payload
+                .get("sourceDeviceKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or(DEFAULT_TEMPLATE_KEY)
+                .to_string();
+            let res = {
+                let mut cfg = state.config.write().unwrap();
+                let mut next = cfg.clone();
+                let r = apply_clone_device_layout(
+                    &mut next,
+                    &source_key,
+                    &meta.device_key,
+                    &meta.device_name,
+                    meta.screen.clone(),
+                );
+                if r.is_ok() {
+                    let _ = save_config(&next);
+                    *cfg = next;
+                }
+                r
+            };
+            match res {
+                Ok(()) => {
+                    state.notify_device_layout_updated(&meta.device_key, "cloned", None);
+                }
+                Err(e) => {
+                    send_direct(
+                        tx,
+                        "error",
+                        serde_json::json!({ "code": "CLONE_ERROR", "message": e }),
+                    );
+                }
+            }
+        }
         "cursor.step" => {
             let dir = payload
                 .get("direction")
@@ -647,8 +1274,14 @@ async fn handle_console_json(
                 .unwrap_or("right")
                 .to_string();
             let count = payload.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-            let word = payload.get("word").and_then(|v| v.as_bool()).unwrap_or(false);
-            let select = payload.get("select").and_then(|v| v.as_bool()).unwrap_or(false);
+            let word = payload
+                .get("word")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let select = payload
+                .get("select")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             if let Err(e) = input::cursor_step(&dir, count, word, select) {
                 handle_input_error(tx, e);
             }
@@ -665,8 +1298,14 @@ async fn handle_console_json(
             input::mouse_move(dx, dy);
         }
         "mouse.click" => {
-            let btn = payload.get("button").and_then(|v| v.as_str()).unwrap_or("left");
-            let act = payload.get("action").and_then(|v| v.as_str()).unwrap_or("click");
+            let btn = payload
+                .get("button")
+                .and_then(|v| v.as_str())
+                .unwrap_or("left");
+            let act = payload
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("click");
             let norm_btn = match btn {
                 "right" | "middle" => btn,
                 _ => "left",
@@ -707,15 +1346,37 @@ async fn handle_console_json(
             }
         }
         "macro.run" => {
-            let profile_id = payload.get("profileId").and_then(|v| v.as_str()).unwrap_or("");
-            let button_id = payload.get("buttonId").and_then(|v| v.as_str()).unwrap_or("");
             let button = {
                 let cfg = state.config.read().unwrap();
-                cfg.profiles
-                    .iter()
-                    .find(|p| p.id == profile_id)
-                    .and_then(|p| p.buttons.iter().find(|b| b.id == button_id))
-                    .cloned()
+                let widget_id = payload.get("widgetId").and_then(|v| v.as_str());
+                if let Some(wid) = widget_id {
+                    let page_id = payload.get("pageId").and_then(|v| v.as_str()).unwrap_or("");
+                    let orientation = payload
+                        .get("orientation")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("portrait");
+                    let pages = cfg
+                        .device_layouts
+                        .get(&meta.device_key)
+                        .map(|p| p.pages.as_slice())
+                        .unwrap_or(&cfg.default_device_layout.pages);
+                    resolve_widget_button(&cfg.macro_groups, pages, page_id, orientation, wid)
+                } else {
+                    let group_id = payload
+                        .get("groupId")
+                        .or_else(|| payload.get("profileId"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let button_id = payload
+                        .get("buttonId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    cfg.macro_groups
+                        .iter()
+                        .find(|g| g.id == group_id)
+                        .and_then(|g| g.buttons.iter().find(|b| b.id == button_id))
+                        .cloned()
+                }
             };
             if let Some(btn) = button {
                 let res = tokio::task::spawn_blocking(move || input::execute_custom_button(&btn))
@@ -726,46 +1387,9 @@ async fn handle_console_json(
                 }
             }
         }
-        "profile.select" => {
-            let profile_id = payload
-                .get("profileId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let lock_auto = payload
-                .get("lockAutoSwitch")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let mut updated = None;
-            let mut synced_id = None;
-            {
-                let mut cfg = state.config.write().unwrap();
-                // Only sync mobile -> PC profile switches when profile sync/auto-switch is enabled
-                if apply_mobile_profile_select(&mut cfg, &profile_id) {
-                    let _ = save_config(&cfg);
-                    synced_id = Some(cfg.active_profile_id.clone());
-                    updated = Some(serde_json::json!({
-                        "profiles": cfg.profiles,
-                        "activeProfileId": cfg.active_profile_id,
-                        "autoSwitchProfiles": cfg.auto_switch_profiles,
-                        "reason": "mobile_select",
-                    }));
-                }
-            }
-            if let Some(pid) = synced_id {
-                state.hud.write().unwrap().active_profile_id = pid;
-                if lock_auto {
-                    *state.profile_manual_lock_until.write().unwrap() =
-                        Some(Utc::now() + Duration::seconds(20));
-                }
-            }
-            if let Some(p) = updated {
-                state.broadcast_event("profiles.updated", p);
-            }
-        }
-        "profile.reorder_buttons" => {
-            let profile_id = payload
-                .get("profileId")
+        "macro.reorder" => {
+            let group_id = payload
+                .get("groupId")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
@@ -778,33 +1402,36 @@ async fn handle_console_json(
                         .collect()
                 })
                 .unwrap_or_default();
-            if !profile_id.is_empty() && !ordered_ids.is_empty() {
-                let mut updated = None;
-                {
+            if !group_id.is_empty() && !ordered_ids.is_empty() {
+                let changed = {
                     let mut cfg = state.config.write().unwrap();
                     let mut next = cfg.clone();
-                    if let Some(prof) = next.profiles.iter_mut().find(|p| p.id == profile_id) {
-                        if reorder_profile_buttons(&mut prof.buttons, &ordered_ids)
+                    if let Some(group) = next.macro_groups.iter_mut().find(|g| g.id == group_id) {
+                        if reorder_group_buttons(&mut group.buttons, &ordered_ids)
                             && save_config(&next).is_ok()
                         {
-                            updated = Some(serde_json::json!({
-                                "profiles": next.profiles,
-                                "activeProfileId": next.active_profile_id,
-                                "autoSwitchProfiles": next.auto_switch_profiles,
-                                "reason": "mobile_reorder",
-                            }));
                             *cfg = next;
+                            true
+                        } else {
+                            false
                         }
+                    } else {
+                        false
                     }
-                }
-                if let Some(p) = updated {
-                    state.broadcast_event("profiles.updated", p);
+                };
+                if changed {
+                    state.notify_all_devices_layout_updated("macro_reorder");
                 }
             }
         }
         "volume.set_master" => {
-            let v = payload.get("volume").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32;
-            if let Ok(Ok(vol)) = tokio::task::spawn_blocking(move || audio::set_master_volume(v)).await {
+            let v = payload
+                .get("volume")
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.5) as f32;
+            if let Ok(Ok(vol)) =
+                tokio::task::spawn_blocking(move || audio::set_master_volume(v)).await
+            {
                 *state.volume.write().unwrap() = vol.clone();
                 state.broadcast_event("volume.updated", serde_json::json!({ "volume": vol }));
             }
@@ -817,12 +1444,16 @@ async fn handle_console_json(
         }
         "volume.set_app" => {
             let pid = payload.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-            let vol_opt = payload.get("volume").and_then(|x| x.as_f64()).map(|v| v as f32);
+            let vol_opt = payload
+                .get("volume")
+                .and_then(|x| x.as_f64())
+                .map(|v| v as f32);
             let muted_opt = payload.get("muted").and_then(|x| x.as_bool());
             if pid > 0 {
-                if let Ok(Ok(vol)) =
-                    tokio::task::spawn_blocking(move || audio::set_app_audio(pid, vol_opt, muted_opt))
-                        .await
+                if let Ok(Ok(vol)) = tokio::task::spawn_blocking(move || {
+                    audio::set_app_audio(pid, vol_opt, muted_opt)
+                })
+                .await
                 {
                     *state.volume.write().unwrap() = vol.clone();
                     state.broadcast_event("volume.updated", serde_json::json!({ "volume": vol }));
@@ -863,7 +1494,11 @@ async fn handle_console_json(
             .await
             .unwrap_or(Ok(()));
             if let Err(e) = res {
-                send_direct(tx, "error", serde_json::json!({ "code": "MEDIA_ERROR", "message": e }));
+                send_direct(
+                    tx,
+                    "error",
+                    serde_json::json!({ "code": "MEDIA_ERROR", "message": e }),
+                );
             } else {
                 let st_refresh = Arc::clone(state);
                 tokio::spawn(async move {
@@ -880,8 +1515,14 @@ async fn handle_console_json(
         }
         "voice.start" => {
             let sid = payload.get("sessionId").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-            let auto_enter = payload.get("autoEnter").and_then(|v| v.as_bool()).unwrap_or(false);
-            let draft_mode = payload.get("draftMode").and_then(|v| v.as_bool()).unwrap_or(false);
+            let auto_enter = payload
+                .get("autoEnter")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let draft_mode = payload
+                .get("draftMode")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             voice_sessions.insert(
                 sid,
                 ActiveVoiceSession {
@@ -978,7 +1619,11 @@ async fn ws_extension_upgrade(
 ) -> impl IntoResponse {
     // Hard security boundary: browser extension channel is loopback-only.
     if !addr.ip().is_loopback() {
-        return (StatusCode::FORBIDDEN, "Browser extension WebSocket is loopback-only").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "Browser extension WebSocket is loopback-only",
+        )
+            .into_response();
     }
     ws.on_upgrade(move |socket| handle_extension_ws(socket, state))
         .into_response()
@@ -1032,14 +1677,15 @@ async fn handle_extension_ws(socket: WebSocket, state: Arc<AppState>) {
                     .insert(browser_key.clone(), tx.clone());
 
                 if let Some(tabs_val) = payload.get("tabs") {
-                    if let Ok(tabs) = serde_json::from_value::<Vec<BrowserTabMedia>>(tabs_val.clone()) {
+                    if let Ok(tabs) =
+                        serde_json::from_value::<Vec<BrowserTabMedia>>(tabs_val.clone())
+                    {
                         state
                             .browser_tabs
                             .write()
                             .unwrap()
                             .insert(browser_key.clone(), tabs);
 
-                        // Trigger immediate media broadcast for snappy tab-switch feedback
                         let vol = state.volume.read().unwrap().clone();
                         let st_clone = Arc::clone(&state);
                         tokio::spawn(async move {
@@ -1065,19 +1711,7 @@ async fn handle_extension_ws(socket: WebSocket, state: Arc<AppState>) {
     state.browser_tabs.write().unwrap().remove(&browser_key);
 }
 
-fn apply_mobile_profile_select(cfg: &mut crate::config::AppConfig, profile_id: &str) -> bool {
-    if !cfg.auto_switch_profiles {
-        return false;
-    }
-    if cfg.profiles.iter().any(|p| p.id == profile_id) {
-        cfg.active_profile_id = profile_id.to_string();
-        true
-    } else {
-        false
-    }
-}
-
-fn reorder_profile_buttons(buttons: &mut Vec<CustomButton>, ordered_ids: &[String]) -> bool {
+fn reorder_group_buttons(buttons: &mut Vec<CustomButton>, ordered_ids: &[String]) -> bool {
     if buttons.len() <= 1 || ordered_ids.is_empty() {
         return false;
     }
@@ -1090,7 +1724,6 @@ fn reorder_profile_buttons(buttons: &mut Vec<CustomButton>, ordered_ids: &[Strin
             reordered.push(btn);
         }
     }
-    // Preserve any buttons absent from ordered_ids (e.g. concurrently added on desktop)
     for id in &old_ids {
         if let Some(btn) = by_id.remove(id) {
             reordered.push(btn);
@@ -1105,6 +1738,7 @@ fn reorder_profile_buttons(buttons: &mut Vec<CustomButton>, ordered_ids: &[Strin
 mod tests {
     use super::*;
     use crate::config::MacroActionType;
+    use crate::layout::{default_pages, WidgetType};
 
     fn sample_btn(id: &str) -> CustomButton {
         CustomButton {
@@ -1122,15 +1756,18 @@ mod tests {
     }
 
     #[test]
-    fn reorders_profile_buttons_safely_and_preserves_missing_ids() {
-        let mut btns = vec![sample_btn("a"), sample_btn("b"), sample_btn("c"), sample_btn("d")];
-        // Same order -> unchanged
-        assert!(!reorder_profile_buttons(
+    fn reorders_group_buttons_safely_and_preserves_missing_ids() {
+        let mut btns = vec![
+            sample_btn("a"),
+            sample_btn("b"),
+            sample_btn("c"),
+            sample_btn("d"),
+        ];
+        assert!(!reorder_group_buttons(
             &mut btns,
             &["a".into(), "b".into(), "c".into(), "d".into()]
         ));
-        // Partial + duplicate + unknown IDs -> reorders requested first, keeps missing ("d") in place at end
-        assert!(reorder_profile_buttons(
+        assert!(reorder_group_buttons(
             &mut btns,
             &["c".into(), "unknown".into(), "a".into(), "c".into(), "b".into()]
         ));
@@ -1139,19 +1776,86 @@ mod tests {
     }
 
     #[test]
-    fn mobile_profile_select_respects_sync_toggle() {
+    fn multi_device_isolation_clone_and_bundle_push_work_cleanly() {
         let mut cfg = crate::config::AppConfig::default();
-        cfg.active_profile_id = "vibe-coding".to_string();
-        cfg.auto_switch_profiles = false;
-        assert!(!apply_mobile_profile_select(&mut cfg, "media-chill"));
-        assert_eq!(cfg.active_profile_id, "vibe-coding");
 
-        cfg.auto_switch_profiles = true;
-        assert!(apply_mobile_profile_select(&mut cfg, "media-chill"));
-        assert_eq!(cfg.active_profile_id, "media-chill");
+        // Phone A pushes a custom bundle to a brand-new PC
+        let mut custom_pages = default_pages();
+        custom_pages[0].name = "小米11专属编程".to_string();
+        let phone_a_groups = vec![MacroGroup {
+            id: "phone-a-only".to_string(),
+            name: "手机A热键".to_string(),
+            icon: "bolt".to_string(),
+            buttons: vec![sample_btn("pa-1")],
+        }];
 
-        assert!(!apply_mobile_profile_select(&mut cfg, "non-existent"));
-        assert_eq!(cfg.active_profile_id, "media-chill");
+        let changed = apply_phone_bundle_push(
+            &mut cfg,
+            "and-mi11",
+            "Xiaomi 11",
+            None,
+            custom_pages,
+            phone_a_groups,
+            Some("vibe-coding".to_string()),
+            Some(false),
+            false,
+        )
+        .expect("bundle push must succeed");
+        assert!(changed);
+        assert!(cfg.device_layouts.contains_key("and-mi11"));
+        assert_eq!(
+            cfg.device_layouts["and-mi11"].pages[0].name,
+            "小米11专属编程"
+        );
+        assert!(!cfg.device_layouts["and-mi11"].auto_switch_pages);
+        assert!(cfg.macro_groups.iter().any(|g| g.id == "phone-a-only"));
+        // Factory macro groups were NOT deleted
+        assert!(cfg.macro_groups.iter().any(|g| g.id == "vibe-coding"));
+
+        // Clone Phone A -> Phone B, then edit Phone B independently
+        apply_clone_device_layout(&mut cfg, "and-mi11", "and-spare", "备用机", None)
+            .expect("clone must succeed");
+        assert_eq!(
+            cfg.device_layouts["and-spare"].pages[0].name,
+            "小米11专属编程"
+        );
+
+        let rev_b = cfg.device_layouts["and-spare"].layout_revision;
+        let mut pages_b = cfg.device_layouts["and-spare"].pages.clone();
+        pages_b[0].name = "备用机桌面".to_string();
+        apply_mobile_pages_update(&mut cfg, "and-spare", "备用机", None, rev_b, pages_b)
+            .expect("phone B edit must succeed");
+        // Phone A stays completely untouched!
+        assert_eq!(
+            cfg.device_layouts["and-mi11"].pages[0].name,
+            "小米11专属编程"
+        );
+        assert_eq!(
+            cfg.device_layouts["and-spare"].pages[0].name,
+            "备用机桌面"
+        );
+
+        // Stale revision on Phone B must return REVISION_CONFLICT
+        let err = apply_mobile_canvas_update(
+            &mut cfg,
+            "and-spare",
+            "备用机",
+            None,
+            rev_b, // stale!
+            "vibe-coding",
+            "portrait",
+            vec![WidgetInstance {
+                id: "w1".to_string(),
+                widget_type: WidgetType::VoicePad,
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 2,
+                config: serde_json::json!({}),
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(err, "REVISION_CONFLICT");
     }
 
     #[test]
@@ -1216,8 +1920,8 @@ mod tests {
         });
         let state = AppState::new(cfg);
 
-        // Prepare a temporary APK to test stream_apk_file_response directly
-        let tmp_dir = std::env::temp_dir().join(format!("muse_helm_srv_{}", Uuid::new_v4().simple()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("muse_helm_srv_{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let payload = vec![0x5Au8; 150_000];
         let apk_path = tmp_dir.join("Muse_Helm-android.apk");
@@ -1256,7 +1960,6 @@ mod tests {
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-        // Unauthorized request -> 401
         let unauth = client
             .get(format!("http://{addr}/api/android/update"))
             .send()
@@ -1264,7 +1967,6 @@ mod tests {
             .unwrap();
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-        // Authorized request via Bearer header -> 200 JSON with `available`
         let auth_ok = client
             .get(format!("http://{addr}/api/android/update"))
             .header("Authorization", "Bearer secret-token-123")
@@ -1275,7 +1977,6 @@ mod tests {
         let body: serde_json::Value = auth_ok.json().await.unwrap();
         assert!(body.get("available").and_then(|v| v.as_bool()).is_some());
 
-        // Streamed APK response preserves exact headers and multi-chunk payload
         let streamed = client
             .get(format!("http://{addr}/test/apk"))
             .send()

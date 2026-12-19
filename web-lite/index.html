@@ -242,7 +242,7 @@
 
     function send(type, payload = {}) {
       if (!ws || ws.readyState !== 1) return;
-      ws.send(JSON.stringify({ v: 1, type, ts: Date.now(), payload }));
+      ws.send(JSON.stringify({ v: 2, type, ts: Date.now(), payload }));
     }
 
     function fmtTime(sec) {
@@ -306,7 +306,7 @@
         document.getElementById('dot').classList.add('ok');
         document.getElementById('status-text').textContent = '已连接';
         document.getElementById('pair-card').style.display = 'none';
-        send('hello', { deviceName: 'Web 控制台', platform: 'web', capabilities: ['web_lite'] });
+        send('hello', { deviceName: 'Web 控制台', platform: 'web', clientKey: getOrCreateClientKey(), capabilities: ['web_lite', 'layout.v2'] });
         clearInterval(pingTimer);
         pingTimer = setInterval(() => send('ping', { clientTs: Date.now() }), 3000);
       };
@@ -316,14 +316,16 @@
         if (msg.type === 'pong') {
           document.getElementById('rtt').textContent = `${Date.now() - (msg.payload.clientTs || Date.now())} ms`;
         } else if (msg.type === 'state.snapshot') {
+          const prevGroupId = snapshot?.selectedGroupId;
           snapshot = msg.payload;
+          const groups = snapshot.macroGroups || [];
+          snapshot.selectedGroupId = groups.some(g => g.id === prevGroupId) ? prevGroupId : (groups[0]?.id || '');
           renderAll();
-        } else if (msg.type === 'profiles.updated' && snapshot) {
-          const prevActive = snapshot.activeProfileId;
+        } else if (msg.type === 'layout.updated' && snapshot) {
+          const prevGroupId = snapshot.selectedGroupId;
           Object.assign(snapshot, msg.payload);
-          if (snapshot.autoSwitchProfiles === false && prevActive && (snapshot.profiles || []).some(p => p.id === prevActive)) {
-            snapshot.activeProfileId = prevActive;
-          }
+          const groups = snapshot.macroGroups || [];
+          snapshot.selectedGroupId = groups.some(g => g.id === prevGroupId) ? prevGroupId : (groups[0]?.id || '');
           renderProfiles();
         } else if (msg.type === 'volume.updated' && snapshot) {
           snapshot.volume = msg.payload.volume;
@@ -375,30 +377,31 @@
     }
 
     function renderProfiles() {
-      if (!snapshot?.profiles) return;
+      const groups = snapshot?.macroGroups || [];
+      if (!groups.length) return;
       const tabs = document.getElementById('scene-tabs');
       tabs.innerHTML = '';
-      snapshot.profiles.forEach(p => {
+      if (!groups.some(g => g.id === snapshot.selectedGroupId)) {
+        snapshot.selectedGroupId = groups[0].id;
+      }
+      groups.forEach(g => {
         const b = document.createElement('button');
-        b.className = 'pill' + (p.id === snapshot.activeProfileId ? ' active' : '');
-        b.textContent = p.name;
+        b.className = 'pill' + (g.id === snapshot.selectedGroupId ? ' active' : '');
+        b.textContent = g.name;
         b.onclick = () => {
-          snapshot.activeProfileId = p.id;
+          snapshot.selectedGroupId = g.id;
           renderProfiles();
-          if (snapshot.autoSwitchProfiles !== false) {
-            send('profile.select', { profileId: p.id, lockAutoSwitch: true });
-          }
         };
         tabs.appendChild(b);
       });
-      const active = snapshot.profiles.find(p => p.id === snapshot.activeProfileId) || snapshot.profiles[0];
+      const active = groups.find(g => g.id === snapshot.selectedGroupId) || groups[0];
       const grid = document.getElementById('macro-grid');
       grid.innerHTML = '';
       (active?.buttons || []).forEach(btn => {
         const el = document.createElement('button');
         el.className = 'btn' + (btn.color === 'primary' ? ' primary' : btn.color === 'danger' ? ' danger' : '');
         el.innerHTML = `<div>${btn.label}</div><div class="muted" style="font-weight:400;opacity:0.8;">${btn.subtitle || ''}</div>`;
-        el.onclick = () => send('macro.run', { profileId: active.id, buttonId: btn.id });
+        el.onclick = () => send('macro.run', { groupId: active.id, buttonId: btn.id });
         grid.appendChild(el);
       });
     }

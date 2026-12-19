@@ -1,13 +1,28 @@
 export type DevicePlatform = 'android' | 'web';
+export type CanvasOrientation = 'portrait' | 'landscape';
+
+export const DEFAULT_TEMPLATE_KEY = '__default__';
+export const PORTRAIT_COLS = 4;
+export const PORTRAIT_ROWS = 10;
+export const LANDSCAPE_COLS = 12;
+export const LANDSCAPE_ROWS = 6;
 
 export interface PairedDevice {
   id: string;
+  clientKey: string;
   name: string;
   platform: DevicePlatform;
   token?: string;
   pairedAt: string;
   lastSeenAt: string;
   online?: boolean;
+}
+
+export interface DeviceScreenInfo {
+  widthDp: number;
+  heightDp: number;
+  aspectRatio: number;
+  orientation: CanvasOrientation;
 }
 
 export type MacroActionType =
@@ -36,12 +51,77 @@ export interface CustomButton {
   steps: MacroStep[];
 }
 
-export interface SceneProfile {
+export interface MacroGroup {
+  id: string;
+  name: string;
+  icon: string;
+  buttons: CustomButton[];
+}
+
+export type WidgetType =
+  | 'macro_grid'
+  | 'single_macro'
+  | 'voice_pad'
+  | 'trackpad'
+  | 'cursor_bar'
+  | 'media_player'
+  | 'master_volume'
+  | 'app_mixer'
+  | 'window_switcher'
+  | 'system_hud'
+  | 'page_jump';
+
+export interface WidgetInstance {
+  id: string;
+  type: WidgetType;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  config: Record<string, unknown>;
+}
+
+export interface PageCanvas {
+  cols: number;
+  rows: number;
+  widgets: WidgetInstance[];
+}
+
+export interface WorkspacePage {
   id: string;
   name: string;
   icon: string;
   matchProcesses: string[];
-  buttons: CustomButton[];
+  lockAutoLeave: boolean;
+  immersive: boolean;
+  portrait: PageCanvas;
+  landscape: PageCanvas;
+}
+
+export interface DeviceLayoutTemplate {
+  autoSwitchPages: boolean;
+  activePageId: string;
+  pages: WorkspacePage[];
+}
+
+export interface DeviceLayoutProfile {
+  deviceKey: string;
+  deviceName: string;
+  screen?: DeviceScreenInfo | null;
+  layoutRevision: number;
+  autoSwitchPages: boolean;
+  activePageId: string;
+  pages: WorkspacePage[];
+  updatedAt: string;
+}
+
+export interface DeviceLayoutSummary {
+  deviceKey: string;
+  deviceName: string;
+  pageCount: number;
+  updatedAt: string;
+  online: boolean;
+  screen?: DeviceScreenInfo | null;
 }
 
 export type AsrEngineKind = 'sensevoice_local' | 'cloud_openai_compat';
@@ -76,19 +156,20 @@ export interface ProxyConfig {
 
 export interface AppConfig {
   version: number;
+  serverId: string;
   serverName: string;
   port: number;
   theme: 'system' | 'light' | 'dark';
   autostart: boolean;
   minimizeToTray: boolean;
-  autoSwitchProfiles: boolean;
-  activeProfileId: string;
   allowLanWebhook: boolean;
   webhookToken: string;
   adbPath: string;
   proxy: ProxyConfig;
   pairedDevices: PairedDevice[];
-  profiles: SceneProfile[];
+  macroGroups: MacroGroup[];
+  defaultDeviceLayout: DeviceLayoutTemplate;
+  deviceLayouts: Record<string, DeviceLayoutProfile>;
   asr: AsrConfig;
 }
 
@@ -152,8 +233,15 @@ export interface HudStats {
   cpuPercent: number;
   memoryPercent: number;
   elevatedWarning: boolean;
-  activeProfileId: string;
-  autoSwitchProfiles: boolean;
+}
+
+export interface SwitchableWindow {
+  hwnd: number;
+  pid: number;
+  processName: string;
+  windowTitle: string;
+  isForeground: boolean;
+  isMinimized: boolean;
 }
 
 export interface ModelInstallProgress {
@@ -178,6 +266,7 @@ export interface DashboardPayload {
   config: AppConfig;
   endpoints: NetworkEndpoints;
   devices: PairedDevice[];
+  deviceLayoutSummaries: DeviceLayoutSummary[];
   volume: VolumeState;
   media: MediaState;
   hud: HudStats;

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Copy,
-  Keyboard,
+  LayoutGrid,
   Mic,
   Minus,
   Radio,
@@ -19,7 +19,7 @@ import {
 } from '@/components/liquid-glass/glass-button-group';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 
-export type NavTab = 'connect' | 'macros' | 'voice' | 'media' | 'settings';
+export type NavTab = 'connect' | 'layout' | 'voice' | 'media' | 'settings';
 
 interface TitleBarProps {
   activeTab: NavTab;
@@ -96,7 +96,7 @@ export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps)
           highlightClassName="bg-white dark:bg-[#232B3B]"
           options={[
             { value: 'connect', label: '连接', icon: <Radio /> },
-            { value: 'macros', label: '按键场景', icon: <Keyboard /> },
+            { value: 'layout', label: '页面与布局', icon: <LayoutGrid /> },
             { value: 'voice', label: '语音识别', icon: <Mic /> },
             { value: 'media', label: '媒体混音', icon: <SlidersHorizontal /> },
             { value: 'settings', label: '设置', icon: <Settings /> },

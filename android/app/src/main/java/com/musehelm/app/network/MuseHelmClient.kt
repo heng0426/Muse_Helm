@@ -11,6 +11,7 @@ import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ByteString
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
 import java.net.Socket
@@ -37,7 +38,11 @@ private class NoDelaySocketFactory : SocketFactory() {
         delegate.createSocket(address, port, localAddress, localPort).tune()
 }
 
-class MuseHelmClient(private val scope: CoroutineScope) {
+class MuseHelmClient(
+    private val scope: CoroutineScope,
+    private val clientKeyProvider: () -> String,
+    private val screenInfoProvider: () -> DeviceScreenInfo?,
+) {
     private val client = OkHttpClient.Builder()
         .socketFactory(NoDelaySocketFactory())
         .connectTimeout(4, TimeUnit.SECONDS)
@@ -72,6 +77,9 @@ class MuseHelmClient(private val scope: CoroutineScope) {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val errors = _errors.asSharedFlow()
 
+    private val _layoutSyncEvents = MutableSharedFlow<LayoutSyncEvent>(extraBufferCapacity = 16)
+    val layoutSyncEvents = _layoutSyncEvents.asSharedFlow()
+
     private val _switchableWindows = MutableStateFlow<List<SwitchableWindow>>(emptyList())
     val switchableWindows = _switchableWindows.asStateFlow()
 
@@ -90,6 +98,32 @@ class MuseHelmClient(private val scope: CoroutineScope) {
     private var pingJob: Job? = null
     private var backoffMs = 400L
     private val seqCounter = AtomicInteger(1)
+
+    fun seedOfflineLayout(
+        pages: List<WorkspacePage>,
+        macroGroups: List<MacroGroup>,
+        activePageId: String,
+        autoSwitchPages: Boolean,
+        serverId: String = "",
+        serverName: String = "",
+        layoutRevision: Long = 0L,
+    ) {
+        val cur = _snapshot.value
+        val validActive = if (pages.any { it.id == activePageId }) activePageId else pages.firstOrNull()?.id.orEmpty()
+        _snapshot.value = cur.copy(
+            serverId = serverId.ifBlank { cur.serverId },
+            serverName = serverName.ifBlank { cur.serverName },
+            layoutRevision = layoutRevision,
+            pages = pages,
+            macroGroups = macroGroups,
+            activePageId = validActive,
+            autoSwitchPages = autoSwitchPages,
+        )
+    }
+
+    fun applyOptimisticSnapshot(transform: (ConsoleSnapshot) -> ConsoleSnapshot) {
+        _snapshot.value = transform(_snapshot.value)
+    }
 
     suspend fun pairWithCode(
         host: String,
@@ -166,6 +200,23 @@ class MuseHelmClient(private val scope: CoroutineScope) {
         openSocket()
     }
 
+    fun sendHello() {
+        if (ws == null) return
+        sendJson(
+            "hello",
+            JSONObject().apply {
+                put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android 手机" })
+                put("platform", "android")
+                put("clientKey", clientKeyProvider())
+                put(
+                    "capabilities",
+                    JSONArray(listOf("layout.v2", "layout.per_device_v2", "voice.pcm_v1", "haptics.linear", "oled.standby")),
+                )
+                screenInfoProvider()?.let { put("screen", it.toJson()) }
+            },
+        )
+    }
+
     private fun openSocket() {
         val old: WebSocket?
         val req: Request
@@ -193,14 +244,7 @@ class MuseHelmClient(private val scope: CoroutineScope) {
                         }
                         backoffMs = 400L
                         _connectionState.value = ConnectionState.CONNECTED
-                        sendJson(
-                            "hello",
-                            JSONObject().apply {
-                                put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
-                                put("platform", "android")
-                                put("capabilities", org.json.JSONArray(listOf("voice.pcm_v1", "haptics.linear", "oled.standby")))
-                            },
-                        )
+                        sendHello()
                         startPingLoop()
                     }
 
@@ -247,7 +291,6 @@ class MuseHelmClient(private val scope: CoroutineScope) {
                 },
             )
         }
-        // Close replaced socket AFTER detaching `ws` so its async onClosed/onFailure is safely ignored
         old?.close(1000, "replaced")
     }
 
@@ -289,34 +332,60 @@ class MuseHelmClient(private val scope: CoroutineScope) {
                 }
             }
             "state.snapshot" -> {
-                val cur = _snapshot.value
                 val incoming = ProtocolParsers.parseSnapshot(payload)
-                val keepLocal = !incoming.autoSwitchProfiles &&
-                    cur.activeProfileId.isNotBlank() &&
-                    incoming.profiles.any { it.id == cur.activeProfileId }
-                _snapshot.value = if (keepLocal) {
-                    incoming.copy(activeProfileId = cur.activeProfileId)
-                } else {
-                    incoming
-                }
+                _snapshot.value = incoming
+                _layoutSyncEvents.tryEmit(
+                    LayoutSyncEvent(
+                        serverId = incoming.serverId,
+                        serverName = incoming.serverName,
+                        hasDeviceLayout = incoming.hasDeviceLayout,
+                        layoutRevision = incoming.layoutRevision,
+                        reason = "snapshot",
+                        followPreviewPageId = null,
+                        snapshot = incoming,
+                    ),
+                )
             }
-            "profiles.updated" -> {
+            "layout.updated" -> {
                 val cur = _snapshot.value
-                val parsedProfiles = ProtocolParsers.parseProfiles(payload.optJSONArray("profiles"))
-                val nextAuto = payload.optBoolean("autoSwitchProfiles", cur.autoSwitchProfiles)
-                val incomingActive = payload.optString("activeProfileId", cur.activeProfileId)
-                val curStillExists = cur.activeProfileId.isNotBlank() &&
-                    parsedProfiles.any { it.id == cur.activeProfileId }
-                // When sync/auto-switch is OFF, keep phone's active scene independent from desktop
-                val nextActive = if (!nextAuto) {
-                    if (curStillExists) cur.activeProfileId else incomingActive
+                val parsedPages = ProtocolParsers.parsePages(payload.optJSONArray("pages"))
+                val parsedGroups = ProtocolParsers.parseMacroGroups(payload.optJSONArray("macroGroups"))
+                val reason = payload.optString("reason", "desktop_edit")
+                val followPreview = payload.optString("followPreviewPageId").ifBlank { null }
+                val rawActive = payload.optString("activePageId", cur.activePageId)
+                val preferredActive = followPreview ?: rawActive
+                val finalPages = if (parsedPages.isNotEmpty()) parsedPages else cur.pages
+                val resolvedActive = if (finalPages.any { it.id == preferredActive }) {
+                    preferredActive
+                } else if (finalPages.any { it.id == cur.activePageId }) {
+                    cur.activePageId
                 } else {
-                    incomingActive
+                    finalPages.firstOrNull()?.id.orEmpty()
                 }
-                _snapshot.value = cur.copy(
-                    profiles = parsedProfiles,
-                    activeProfileId = nextActive,
-                    autoSwitchProfiles = nextAuto,
+                val updated = cur.copy(
+                    serverId = payload.optString("serverId").ifBlank { cur.serverId },
+                    deviceKey = payload.optString("deviceKey").ifBlank { cur.deviceKey },
+                    hasDeviceLayout = payload.optBoolean("hasDeviceLayout", cur.hasDeviceLayout),
+                    layoutRevision = payload.optLong("layoutRevision", cur.layoutRevision),
+                    pages = finalPages,
+                    macroGroups = if (parsedGroups.isNotEmpty()) parsedGroups else cur.macroGroups,
+                    activePageId = resolvedActive,
+                    autoSwitchPages = payload.optBoolean("autoSwitchPages", cur.autoSwitchPages),
+                    availableDeviceLayouts = ProtocolParsers.parseDeviceLayoutSummaries(
+                        payload.optJSONArray("availableDeviceLayouts"),
+                    ),
+                )
+                _snapshot.value = updated
+                _layoutSyncEvents.tryEmit(
+                    LayoutSyncEvent(
+                        serverId = updated.serverId,
+                        serverName = updated.serverName,
+                        hasDeviceLayout = updated.hasDeviceLayout,
+                        layoutRevision = updated.layoutRevision,
+                        reason = reason,
+                        followPreviewPageId = followPreview,
+                        snapshot = updated,
+                    ),
                 )
             }
             "volume.updated" -> {
@@ -388,7 +457,7 @@ class MuseHelmClient(private val scope: CoroutineScope) {
 
     fun sendJson(type: String, payload: JSONObject = JSONObject()) {
         val env = JSONObject().apply {
-            put("v", 1)
+            put("v", PROTOCOL_VERSION)
             put("type", type)
             put("seq", seqCounter.getAndIncrement())
             put("ts", System.currentTimeMillis())
@@ -407,7 +476,8 @@ class MuseHelmClient(private val scope: CoroutineScope) {
         socket.send(ByteString.of(*buf))
     }
 
-    // ---- High-level semantic command helpers ----
+    fun requestStateSnapshot() = sendJson("state.request")
+
     fun cursorStep(direction: String, count: Int = 1, word: Boolean = false, select: Boolean = false) {
         sendJson(
             "cursor.step",
@@ -422,9 +492,6 @@ class MuseHelmClient(private val scope: CoroutineScope) {
 
     fun cursorKey(key: String) = sendJson("cursor.key", JSONObject().put("key", key))
 
-    /**
-     * Zero-allocation 5-byte binary frame `[0x02][dx: i16 LE][dy: i16 LE]` for 120Hz butter-smooth mouse motion.
-     */
     fun mouseMove(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
         val socket = ws ?: return
@@ -444,10 +511,8 @@ class MuseHelmClient(private val scope: CoroutineScope) {
     fun mouseClick(button: String = "left", action: String = "click") =
         sendJson("mouse.click", JSONObject().put("button", button).put("action", action))
 
-    /** Discrete wheel clicks (1 = 120 wheel units). */
     fun mouseScroll(dy: Int) = sendJson("mouse.scroll", JSONObject().put("dy", dy))
 
-    /** Smooth high-resolution 3-byte binary wheel frame `[0x03][wheelDelta: i16 LE]` for 2-finger trackpad scroll. */
     fun mouseScrollSmooth(wheelDelta: Int) {
         if (wheelDelta == 0) return
         val socket = ws ?: return
@@ -472,50 +537,114 @@ class MuseHelmClient(private val scope: CoroutineScope) {
         )
     }
 
-    fun runMacro(profileId: String, buttonId: String) {
+    fun runMacro(groupId: String, buttonId: String) {
         sendJson(
             "macro.run",
-            JSONObject().put("profileId", profileId).put("buttonId", buttonId),
+            JSONObject().put("groupId", groupId).put("buttonId", buttonId),
         )
     }
 
-    fun selectProfile(profileId: String, lockAutoSwitch: Boolean = true) {
-        val cur = _snapshot.value
-        if (cur.profiles.none { it.id == profileId }) return
-        _snapshot.value = cur.copy(activeProfileId = profileId)
-        if (cur.autoSwitchProfiles) {
-            sendJson(
-                "profile.select",
-                JSONObject().put("profileId", profileId).put("lockAutoSwitch", lockAutoSwitch),
-            )
-        }
+    fun runSingleMacroWidget(pageId: String, isLandscape: Boolean, widgetId: String) {
+        sendJson(
+            "macro.run",
+            JSONObject()
+                .put("pageId", pageId)
+                .put("orientation", if (isLandscape) "landscape" else "portrait")
+                .put("widgetId", widgetId),
+        )
     }
 
-    fun reorderProfileButtons(profileId: String, orderedButtonIds: List<String>) {
-        if (profileId.isBlank() || orderedButtonIds.isEmpty()) return
+    fun selectPage(pageId: String) {
         val cur = _snapshot.value
-        val updatedProfiles = cur.profiles.map { prof ->
-            if (prof.id != profileId) {
-                prof
+        if (cur.pages.none { it.id == pageId }) return
+        _snapshot.value = cur.copy(activePageId = pageId)
+        sendJson("page.select", JSONObject().put("pageId", pageId).put("manual", true))
+    }
+
+    fun setAutoSwitchPages(enabled: Boolean) {
+        _snapshot.value = _snapshot.value.copy(autoSwitchPages = enabled)
+        sendJson("page.set_auto_switch", JSONObject().put("enabled", enabled))
+    }
+
+    fun updateCanvas(
+        baseRevision: Long,
+        pageId: String,
+        isLandscape: Boolean,
+        widgets: List<WidgetInstance>,
+    ) {
+        sendJson(
+            "layout.update_canvas",
+            JSONObject().apply {
+                put("baseRevision", baseRevision)
+                put("pageId", pageId)
+                put("orientation", if (isLandscape) "landscape" else "portrait")
+                put("widgets", ProtocolSerializers.widgetsToJson(widgets))
+            },
+        )
+    }
+
+    fun updatePages(baseRevision: Long, pages: List<WorkspacePage>) {
+        sendJson(
+            "layout.update_pages",
+            JSONObject().apply {
+                put("baseRevision", baseRevision)
+                put("pages", ProtocolSerializers.pagesToJson(pages))
+            },
+        )
+    }
+
+    fun pushLayoutBundle(
+        pages: List<WorkspacePage>,
+        macroGroups: List<MacroGroup>,
+        activePageId: String,
+        autoSwitchPages: Boolean,
+        setAsDefaultTemplate: Boolean = false,
+    ) {
+        sendJson(
+            "layout.push_bundle",
+            JSONObject().apply {
+                put("pages", ProtocolSerializers.pagesToJson(pages))
+                put("macroGroups", ProtocolSerializers.macroGroupsToJson(macroGroups))
+                put("activePageId", activePageId)
+                put("autoSwitchPages", autoSwitchPages)
+                put("setAsDefaultTemplate", setAsDefaultTemplate)
+            },
+        )
+    }
+
+    fun acceptServerDefaultLayout() {
+        sendJson("layout.accept_server_default")
+    }
+
+    fun cloneFromDevice(sourceDeviceKey: String) {
+        sendJson("layout.clone_from_device", JSONObject().put("sourceDeviceKey", sourceDeviceKey))
+    }
+
+    fun reorderMacroGroup(groupId: String, orderedButtonIds: List<String>) {
+        if (groupId.isBlank() || orderedButtonIds.isEmpty()) return
+        val cur = _snapshot.value
+        val updatedGroups = cur.macroGroups.map { grp ->
+            if (grp.id != groupId) {
+                grp
             } else {
-                val byId = prof.buttons.associateBy { it.id }.toMutableMap()
+                val byId = grp.buttons.associateBy { it.id }.toMutableMap()
                 val reordered = buildList {
                     for (id in orderedButtonIds) {
                         byId.remove(id)?.let { add(it) }
                     }
-                    for (orig in prof.buttons) {
+                    for (orig in grp.buttons) {
                         byId.remove(orig.id)?.let { add(it) }
                     }
                 }
-                prof.copy(buttons = reordered)
+                grp.copy(buttons = reordered)
             }
         }
-        _snapshot.value = cur.copy(profiles = updatedProfiles)
+        _snapshot.value = cur.copy(macroGroups = updatedGroups)
         sendJson(
-            "profile.reorder_buttons",
+            "macro.reorder",
             JSONObject().apply {
-                put("profileId", profileId)
-                put("buttonIds", org.json.JSONArray(orderedButtonIds))
+                put("groupId", groupId)
+                put("buttonIds", JSONArray(orderedButtonIds))
             },
         )
     }

@@ -345,10 +345,7 @@ pub fn spawn_local_model_install(state: Arc<AppState>) -> Result<(), String> {
         match res {
             Ok(()) => {
                 update_progress(&state, false, "SenseVoice 本地引擎已就绪", 100, None);
-                state.broadcast_event(
-                    "state.snapshot",
-                    state.snapshot_payload(),
-                );
+                state.notify_all_devices_snapshot();
             }
             Err(err) => {
                 update_progress(&state, false, "下载或解压失败", 0, Some(err));
