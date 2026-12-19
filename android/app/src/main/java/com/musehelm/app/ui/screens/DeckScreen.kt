@@ -410,7 +410,11 @@ fun DeckScreen(
                                         },
                                         onMouseMove = { dx, dy -> vm.client.mouseMove(dx, dy) },
                                         onMouseClick = { b, act ->
-                                            vm.haptics.buttonClick()
+                                            when (act) {
+                                                "down" -> vm.haptics.keyDown()
+                                                "up" -> Unit
+                                                else -> vm.haptics.buttonClick()
+                                            }
                                             vm.client.mouseClick(b, act)
                                         },
                                         onMouseScroll = { dy -> vm.client.mouseScroll(dy) },
@@ -622,7 +626,11 @@ fun DeckScreen(
                                     },
                                     onMouseMove = { dx, dy -> vm.client.mouseMove(dx, dy) },
                                     onMouseClick = { b, act ->
-                                        vm.haptics.buttonClick()
+                                        when (act) {
+                                            "down" -> vm.haptics.keyDown()
+                                            "up" -> Unit
+                                            else -> vm.haptics.buttonClick()
+                                        }
                                         vm.client.mouseClick(b, act)
                                     },
                                     onMouseScroll = { dy -> vm.client.mouseScroll(dy) },

@@ -4,7 +4,7 @@
 
 ---
 
-## 核心特性（V1.2.2）
+## 核心特性（V1.2.3）
 
 1. **双模式语音输入文字**：
    - 主模式：手机原生 `AudioRecord`（16kHz PCM 二进制低延迟推流，无视局域网 HTTP 限制），支持 **按住说话（PTT）** + **点击锁定长录**，PC 端内置插件化 ASR（**本地离线 SenseVoice-Small ONNX** 一键下载至 `D:\Develop\AI-Cache\muse-helm\` + **云端 OpenAI/SiliconFlow/Groq 兼容 API**），配本地 **Vibe Coding 编程热词表** 与预留云端 LLM 口语纠偏开关。

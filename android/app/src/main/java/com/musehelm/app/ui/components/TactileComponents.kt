@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -426,14 +427,29 @@ fun MiniTactileKey(
     active: Boolean = false,
     accent: Color? = null,
     minHeight: Dp = 48.dp,
+    onHoldChange: ((Boolean) -> Unit)? = null,
 ) {
     val p = LocalExpressivePalette.current
     val view = LocalView.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val clickPressed by interaction.collectIsPressedAsState()
+    var holdPressed by remember { mutableStateOf(false) }
+    val latestOnHoldChange by rememberUpdatedState(onHoldChange)
+    val pressed = if (onHoldChange != null) holdPressed else clickPressed
 
     LaunchedEffect(pressed) {
         if (pressed) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+
+    if (onHoldChange != null) {
+        DisposableEffect(Unit) {
+            onDispose {
+                if (holdPressed) {
+                    holdPressed = false
+                    latestOnHoldChange?.invoke(false)
+                }
+            }
+        }
     }
 
     val lipDp = 3.dp
@@ -491,17 +507,42 @@ fun MiniTactileKey(
                 .clip(shape)
                 .background(lipColor),
         )
+        val surfaceGestureModifier = if (onHoldChange != null) {
+            Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    holdPressed = true
+                    latestOnHoldChange?.invoke(true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val target = event.changes.firstOrNull { it.id == down.id }
+                            if (target == null || !target.pressed) break
+                            target.consume()
+                        }
+                    } finally {
+                        if (holdPressed) {
+                            holdPressed = false
+                            latestOnHoldChange?.invoke(false)
+                        }
+                    }
+                }
+            }
+        } else {
+            Modifier.clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = activeAccent),
+                onClick = onClick,
+            )
+        }
         Surface(
             modifier = Modifier
                 .matchParentSize()
                 .padding(bottom = lipDp)
                 .graphicsLayer { translationY = sinkPx }
                 .clip(shape)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = ripple(bounded = true, color = activeAccent),
-                    onClick = onClick,
-                ),
+                .then(surfaceGestureModifier),
             shape = shape,
             color = bg,
             border = BorderStroke(1.dp, if (active) Color.White.copy(alpha = 0.25f) else p.keyNeutral.rim),
