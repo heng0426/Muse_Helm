@@ -7,6 +7,13 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 
+const val PROTOCOL_VERSION = 2
+const val PORTRAIT_GRID_COLS = 4
+const val PORTRAIT_GRID_ROWS = 10
+const val LANDSCAPE_GRID_COLS = 12
+const val LANDSCAPE_GRID_ROWS = 6
+const val DEFAULT_TEMPLATE_KEY = "__default__"
+
 enum class ConnectionState {
     DISCONNECTED,
     CONNECTING,
@@ -88,22 +95,164 @@ data class PairQrPayload(
 }
 
 @Immutable
-data class CustomButton(
-    val id: String,
-    val label: String,
-    val subtitle: String,
-    val icon: String,
-    val color: String,
-    val actionType: String,
-    val target: String,
+data class DeviceScreenInfo(
+    val widthDp: Float,
+    val heightDp: Float,
+    val aspectRatio: Float,
+    val orientation: String,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("widthDp", widthDp.toDouble())
+        put("heightDp", heightDp.toDouble())
+        put("aspectRatio", aspectRatio.toDouble())
+        put("orientation", orientation)
+    }
+}
+
+@Immutable
+data class MacroStep(
+    val kind: String,
+    val value: String,
 )
 
 @Immutable
-data class SceneProfile(
+data class CustomButton(
+    val id: String,
+    val label: String,
+    val subtitle: String = "",
+    val icon: String = "zap",
+    val color: String = "neutral",
+    val actionType: String = "hotkey",
+    val target: String = "",
+    val args: String = "",
+    val autoEnter: Boolean = false,
+    val steps: List<MacroStep> = emptyList(),
+)
+
+@Immutable
+data class MacroGroup(
     val id: String,
     val name: String,
-    val icon: String,
-    val buttons: List<CustomButton>,
+    val icon: String = "sparkles",
+    val buttons: List<CustomButton> = emptyList(),
+)
+
+enum class WidgetType(val wireName: String) {
+    MACRO_GRID("macro_grid"),
+    SINGLE_MACRO("single_macro"),
+    VOICE_PAD("voice_pad"),
+    TRACKPAD("trackpad"),
+    CURSOR_BAR("cursor_bar"),
+    MEDIA_PLAYER("media_player"),
+    MASTER_VOLUME("master_volume"),
+    APP_MIXER("app_mixer"),
+    WINDOW_SWITCHER("window_switcher"),
+    SYSTEM_HUD("system_hud"),
+    PAGE_JUMP("page_jump");
+
+    companion object {
+        fun fromWire(raw: String): WidgetType? = entries.firstOrNull { it.wireName == raw }
+    }
+}
+
+@Immutable
+data class WidgetInstance(
+    val id: String,
+    val type: WidgetType,
+    val x: Int,
+    val y: Int,
+    val w: Int,
+    val h: Int,
+    val configJson: String = "{}",
+) {
+    fun configObj(): JSONObject = runCatching { JSONObject(configJson) }.getOrElse { JSONObject() }
+
+    fun cfgString(key: String, default: String = ""): String = configObj().optString(key, default)
+
+    fun cfgBool(key: String, default: Boolean = false): Boolean {
+        val obj = configObj()
+        return if (obj.has(key) && !obj.isNull(key)) obj.optBoolean(key, default) else default
+    }
+
+    fun cfgIntOrNull(key: String): Int? {
+        val obj = configObj()
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val v = obj.opt(key)
+        return when (v) {
+            is Number -> v.toInt()
+            is String -> v.toIntOrNull()
+            else -> null
+        }
+    }
+
+    fun cfgStringList(key: String): List<String> {
+        val arr = configObj().optJSONArray(key) ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.isNotBlank()) add(s)
+            }
+        }
+    }
+
+    fun withPatchedConfig(mutator: JSONObject.() -> Unit): WidgetInstance {
+        val next = configObj().apply(mutator)
+        return copy(configJson = next.toString())
+    }
+}
+
+@Immutable
+data class PageCanvas(
+    val cols: Int,
+    val rows: Int,
+    val widgets: List<WidgetInstance>,
+)
+
+@Immutable
+data class WorkspacePage(
+    val id: String,
+    val name: String,
+    val icon: String = "layout",
+    val matchProcesses: List<String> = emptyList(),
+    val lockAutoLeave: Boolean = false,
+    val immersive: Boolean = false,
+    val portrait: PageCanvas,
+    val landscape: PageCanvas,
+) {
+    fun canvasFor(isLandscape: Boolean): PageCanvas = if (isLandscape) landscape else portrait
+}
+
+@Immutable
+data class DeviceLayoutSummary(
+    val deviceKey: String,
+    val deviceName: String,
+    val pageCount: Int,
+    val updatedAt: String,
+    val online: Boolean,
+)
+
+@Immutable
+data class LocalPhoneLayoutBundle(
+    val schemaVersion: Int = 2,
+    val deviceKey: String,
+    val deviceName: String,
+    val customized: Boolean,
+    val lastSyncedServerId: String,
+    val lastSyncedServerName: String,
+    val layoutRevision: Long,
+    val updatedAt: String,
+    val autoSwitchPages: Boolean,
+    val activePageId: String,
+    val pages: List<WorkspacePage>,
+    val macroGroups: List<MacroGroup>,
+)
+
+@Immutable
+data class VoiceHistoryEntry(
+    val id: Long,
+    val text: String,
+    val timestampMs: Long,
+    val injected: Boolean,
 )
 
 @Immutable
@@ -158,8 +307,6 @@ data class HudStats(
     val cpuPercent: Float = 0f,
     val memoryPercent: Float = 0f,
     val elevatedWarning: Boolean = false,
-    val activeProfileId: String = "",
-    val autoSwitchProfiles: Boolean = true,
 )
 
 @Immutable
@@ -202,11 +349,28 @@ data class VoiceResultBanner(
 )
 
 @Immutable
+data class LayoutSyncEvent(
+    val serverId: String,
+    val serverName: String,
+    val hasDeviceLayout: Boolean,
+    val layoutRevision: Long,
+    val reason: String,
+    val followPreviewPageId: String?,
+    val snapshot: ConsoleSnapshot,
+)
+
+@Immutable
 data class ConsoleSnapshot(
+    val serverId: String = "",
     val serverName: String = "",
-    val profiles: List<SceneProfile> = emptyList(),
-    val activeProfileId: String = "",
-    val autoSwitchProfiles: Boolean = true,
+    val deviceKey: String = "",
+    val hasDeviceLayout: Boolean = false,
+    val layoutRevision: Long = 0L,
+    val pages: List<WorkspacePage> = emptyList(),
+    val macroGroups: List<MacroGroup> = emptyList(),
+    val activePageId: String = "",
+    val autoSwitchPages: Boolean = true,
+    val availableDeviceLayouts: List<DeviceLayoutSummary> = emptyList(),
     val volume: VolumeState = VolumeState(),
     val media: MediaState = MediaState(),
     val hud: HudStats = HudStats(),
@@ -215,59 +379,163 @@ data class ConsoleSnapshot(
 )
 
 object ProtocolParsers {
-    fun parseProfiles(arr: JSONArray?): List<SceneProfile> {
-        if (arr == null) return emptyList()
-        val list = mutableListOf<SceneProfile>()
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val btnsArr = obj.optJSONArray("buttons")
-            val btns = mutableListOf<CustomButton>()
-            if (btnsArr != null) {
-                for (j in 0 until btnsArr.length()) {
-                    val b = btnsArr.optJSONObject(j) ?: continue
-                    btns.add(
-                        CustomButton(
-                            id = b.optString("id"),
-                            label = b.optString("label"),
-                            subtitle = b.optString("subtitle"),
-                            icon = b.optString("icon", "zap"),
-                            color = b.optString("color", "neutral"),
-                            actionType = b.optString("actionType", "hotkey"),
-                            target = b.optString("target"),
-                        ),
-                    )
+    fun parseButton(b: JSONObject): CustomButton {
+        val stepsArr = b.optJSONArray("steps")
+        val steps = buildList {
+            if (stepsArr != null) {
+                for (k in 0 until stepsArr.length()) {
+                    val s = stepsArr.optJSONObject(k) ?: continue
+                    add(MacroStep(s.optString("kind"), s.optString("value")))
                 }
             }
-            list.add(
-                SceneProfile(
-                    id = obj.optString("id"),
-                    name = obj.optString("name"),
-                    icon = obj.optString("icon", "sparkles"),
-                    buttons = btns,
-                ),
-            )
         }
-        return list
+        return CustomButton(
+            id = b.optString("id"),
+            label = b.optString("label"),
+            subtitle = b.optString("subtitle"),
+            icon = b.optString("icon", "zap"),
+            color = b.optString("color", "neutral"),
+            actionType = b.optString("actionType", "hotkey"),
+            target = b.optString("target"),
+            args = b.optString("args"),
+            autoEnter = b.optBoolean("autoEnter", false),
+            steps = steps,
+        )
+    }
+
+    fun parseMacroGroups(arr: JSONArray?): List<MacroGroup> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val btnsArr = obj.optJSONArray("buttons")
+                val btns = buildList {
+                    if (btnsArr != null) {
+                        for (j in 0 until btnsArr.length()) {
+                            val b = btnsArr.optJSONObject(j) ?: continue
+                            add(parseButton(b))
+                        }
+                    }
+                }
+                add(
+                    MacroGroup(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        icon = obj.optString("icon", "sparkles"),
+                        buttons = btns,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun parseWidget(obj: JSONObject): WidgetInstance? {
+        val type = WidgetType.fromWire(obj.optString("type")) ?: return null
+        val cfgObj = obj.optJSONObject("config") ?: JSONObject()
+        return WidgetInstance(
+            id = obj.optString("id"),
+            type = type,
+            x = obj.optInt("x", 0),
+            y = obj.optInt("y", 0),
+            w = obj.optInt("w", 1),
+            h = obj.optInt("h", 1),
+            configJson = cfgObj.toString(),
+        )
+    }
+
+    fun parseCanvas(obj: JSONObject?, defaultCols: Int, defaultRows: Int): PageCanvas {
+        if (obj == null) return PageCanvas(defaultCols, defaultRows, emptyList())
+        val cols = obj.optInt("cols", defaultCols).coerceIn(1, 24)
+        val rows = obj.optInt("rows", defaultRows).coerceIn(1, 24)
+        val arr = obj.optJSONArray("widgets")
+        val widgets = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val wObj = arr.optJSONObject(i) ?: continue
+                    parseWidget(wObj)?.let { add(it) }
+                }
+            }
+        }
+        return PageCanvas(cols = cols, rows = rows, widgets = widgets)
+    }
+
+    fun parsePages(arr: JSONArray?): List<WorkspacePage> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val procsArr = obj.optJSONArray("matchProcesses")
+                val procs = buildList {
+                    if (procsArr != null) {
+                        for (k in 0 until procsArr.length()) {
+                            val s = procsArr.optString(k)
+                            if (s.isNotBlank()) add(s)
+                        }
+                    }
+                }
+                add(
+                    WorkspacePage(
+                        id = obj.optString("id"),
+                        name = obj.optString("name", "未命名"),
+                        icon = obj.optString("icon", "layout"),
+                        matchProcesses = procs,
+                        lockAutoLeave = obj.optBoolean("lockAutoLeave", false),
+                        immersive = obj.optBoolean("immersive", false),
+                        portrait = parseCanvas(
+                            obj.optJSONObject("portrait"),
+                            PORTRAIT_GRID_COLS,
+                            PORTRAIT_GRID_ROWS,
+                        ),
+                        landscape = parseCanvas(
+                            obj.optJSONObject("landscape"),
+                            LANDSCAPE_GRID_COLS,
+                            LANDSCAPE_GRID_ROWS,
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun parseDeviceLayoutSummaries(arr: JSONArray?): List<DeviceLayoutSummary> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val key = obj.optString("deviceKey")
+                if (key.isBlank()) continue
+                add(
+                    DeviceLayoutSummary(
+                        deviceKey = key,
+                        deviceName = obj.optString("deviceName", key),
+                        pageCount = obj.optInt("pageCount", 0),
+                        updatedAt = obj.optString("updatedAt"),
+                        online = obj.optBoolean("online", false),
+                    ),
+                )
+            }
+        }
     }
 
     fun parseVolume(obj: JSONObject?): VolumeState {
         if (obj == null) return VolumeState()
         val arr = obj.optJSONArray("sessions")
-        val sessions = mutableListOf<AppAudioSession>()
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val s = arr.optJSONObject(i) ?: continue
-                sessions.add(
-                    AppAudioSession(
-                        id = s.optString("id"),
-                        pid = s.optInt("pid"),
-                        processName = s.optString("processName"),
-                        displayName = s.optString("displayName"),
-                        volume = s.optDouble("volume", 1.0).toFloat(),
-                        muted = s.optBoolean("muted", false),
-                        active = s.optBoolean("active", false),
-                    ),
-                )
+        val sessions = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    add(
+                        AppAudioSession(
+                            id = s.optString("id"),
+                            pid = s.optInt("pid"),
+                            processName = s.optString("processName"),
+                            displayName = s.optString("displayName"),
+                            volume = s.optDouble("volume", 1.0).toFloat(),
+                            muted = s.optBoolean("muted", false),
+                            active = s.optBoolean("active", false),
+                        ),
+                    )
+                }
             }
         }
         return VolumeState(
@@ -280,29 +548,30 @@ object ProtocolParsers {
     fun parseMedia(obj: JSONObject?): MediaState {
         if (obj == null) return MediaState()
         val arr = obj.optJSONArray("sources")
-        val sources = mutableListOf<MediaSource>()
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val s = arr.optJSONObject(i) ?: continue
-                sources.add(
-                    MediaSource(
-                        id = s.optString("id"),
-                        kind = s.optString("kind"),
-                        appName = s.optString("appName"),
-                        badge = s.optString("badge"),
-                        title = s.optString("title"),
-                        artist = s.optString("artist"),
-                        status = s.optString("status", "paused"),
-                        positionSec = if (s.isNull("positionSec")) null else s.optDouble("positionSec"),
-                        durationSec = if (s.isNull("durationSec")) null else s.optDouble("durationSec"),
-                        canSeek = s.optBoolean("canSeek", false),
-                        canSkip = s.optBoolean("canSkip", false),
-                        volume = if (s.isNull("volume")) null else s.optDouble("volume").toFloat(),
-                        muted = if (s.isNull("muted")) null else s.optBoolean("muted"),
-                        pid = if (s.isNull("pid")) null else s.optInt("pid"),
-                        siteAdapter = s.optString("siteAdapter").ifBlank { null },
-                    ),
-                )
+        val sources = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    add(
+                        MediaSource(
+                            id = s.optString("id"),
+                            kind = s.optString("kind"),
+                            appName = s.optString("appName"),
+                            badge = s.optString("badge"),
+                            title = s.optString("title"),
+                            artist = s.optString("artist"),
+                            status = s.optString("status", "paused"),
+                            positionSec = if (s.isNull("positionSec")) null else s.optDouble("positionSec"),
+                            durationSec = if (s.isNull("durationSec")) null else s.optDouble("durationSec"),
+                            canSeek = s.optBoolean("canSeek", false),
+                            canSkip = s.optBoolean("canSkip", false),
+                            volume = if (s.isNull("volume")) null else s.optDouble("volume").toFloat(),
+                            muted = if (s.isNull("muted")) null else s.optBoolean("muted"),
+                            pid = if (s.isNull("pid")) null else s.optInt("pid"),
+                            siteAdapter = s.optString("siteAdapter").ifBlank { null },
+                        ),
+                    )
+                }
             }
         }
         return MediaState(
@@ -321,8 +590,6 @@ object ProtocolParsers {
             cpuPercent = obj.optDouble("cpuPercent", 0.0).toFloat(),
             memoryPercent = obj.optDouble("memoryPercent", 0.0).toFloat(),
             elevatedWarning = obj.optBoolean("elevatedWarning", false),
-            activeProfileId = obj.optString("activeProfileId"),
-            autoSwitchProfiles = obj.optBoolean("autoSwitchProfiles", true),
         )
     }
 
@@ -338,36 +605,149 @@ object ProtocolParsers {
 
     fun parseSwitchableWindows(arr: JSONArray?): List<SwitchableWindow> {
         if (arr == null) return emptyList()
-        val list = mutableListOf<SwitchableWindow>()
-        for (i in 0 until arr.length()) {
-            val w = arr.optJSONObject(i) ?: continue
-            val hwnd = w.optLong("hwnd", 0L)
-            if (hwnd == 0L) continue
-            list.add(
-                SwitchableWindow(
-                    hwnd = hwnd,
-                    pid = w.optInt("pid", 0),
-                    processName = w.optString("processName"),
-                    windowTitle = w.optString("windowTitle"),
-                    isForeground = w.optBoolean("isForeground", false),
-                    isMinimized = w.optBoolean("isMinimized", false),
-                ),
-            )
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val w = arr.optJSONObject(i) ?: continue
+                val hwnd = w.optLong("hwnd", 0L)
+                if (hwnd == 0L) continue
+                add(
+                    SwitchableWindow(
+                        hwnd = hwnd,
+                        pid = w.optInt("pid", 0),
+                        processName = w.optString("processName"),
+                        windowTitle = w.optString("windowTitle"),
+                        isForeground = w.optBoolean("isForeground", false),
+                        isMinimized = w.optBoolean("isMinimized", false),
+                    ),
+                )
+            }
         }
-        return list
     }
 
     fun parseSnapshot(obj: JSONObject): ConsoleSnapshot {
+        val pages = parsePages(obj.optJSONArray("pages"))
+        val rawActive = obj.optString("activePageId")
+        val resolvedActive = if (pages.any { it.id == rawActive }) rawActive else pages.firstOrNull()?.id.orEmpty()
         return ConsoleSnapshot(
+            serverId = obj.optString("serverId"),
             serverName = obj.optString("serverName"),
-            profiles = parseProfiles(obj.optJSONArray("profiles")),
-            activeProfileId = obj.optString("activeProfileId"),
-            autoSwitchProfiles = obj.optBoolean("autoSwitchProfiles", true),
+            deviceKey = obj.optString("deviceKey"),
+            hasDeviceLayout = obj.optBoolean("hasDeviceLayout", false),
+            layoutRevision = obj.optLong("layoutRevision", 0L),
+            pages = pages,
+            macroGroups = parseMacroGroups(obj.optJSONArray("macroGroups")),
+            activePageId = resolvedActive,
+            autoSwitchPages = obj.optBoolean("autoSwitchPages", true),
+            availableDeviceLayouts = parseDeviceLayoutSummaries(obj.optJSONArray("availableDeviceLayouts")),
             volume = parseVolume(obj.optJSONObject("volume")),
             media = parseMedia(obj.optJSONObject("media")),
             hud = parseHud(obj.optJSONObject("hud")),
             voice = parseVoice(obj.optJSONObject("voice")),
             androidUpdate = AndroidUpdateManifest.parseOrNull(obj.optJSONObject("androidUpdate")),
         )
+    }
+
+    fun parseLocalBundle(obj: JSONObject): LocalPhoneLayoutBundle? {
+        val pages = parsePages(obj.optJSONArray("pages"))
+        if (pages.isEmpty()) return null
+        return LocalPhoneLayoutBundle(
+            schemaVersion = obj.optInt("schemaVersion", 2),
+            deviceKey = obj.optString("deviceKey"),
+            deviceName = obj.optString("deviceName"),
+            customized = obj.optBoolean("customized", false),
+            lastSyncedServerId = obj.optString("lastSyncedServerId"),
+            lastSyncedServerName = obj.optString("lastSyncedServerName"),
+            layoutRevision = obj.optLong("layoutRevision", 0L),
+            updatedAt = obj.optString("updatedAt"),
+            autoSwitchPages = obj.optBoolean("autoSwitchPages", true),
+            activePageId = obj.optString("activePageId").ifBlank { pages.first().id },
+            pages = pages,
+            macroGroups = parseMacroGroups(obj.optJSONArray("macroGroups")),
+        )
+    }
+}
+
+object ProtocolSerializers {
+    fun buttonToJson(b: CustomButton): JSONObject = JSONObject().apply {
+        put("id", b.id)
+        put("label", b.label)
+        put("subtitle", b.subtitle)
+        put("icon", b.icon)
+        put("color", b.color)
+        put("actionType", b.actionType)
+        put("target", b.target)
+        put("args", b.args)
+        put("autoEnter", b.autoEnter)
+        put(
+            "steps",
+            JSONArray().apply {
+                b.steps.forEach { st ->
+                    put(JSONObject().put("kind", st.kind).put("value", st.value))
+                }
+            },
+        )
+    }
+
+    fun macroGroupsToJson(groups: List<MacroGroup>): JSONArray = JSONArray().apply {
+        groups.forEach { g ->
+            put(
+                JSONObject().apply {
+                    put("id", g.id)
+                    put("name", g.name)
+                    put("icon", g.icon)
+                    put("buttons", JSONArray().apply { g.buttons.forEach { put(buttonToJson(it)) } })
+                },
+            )
+        }
+    }
+
+    fun widgetToJson(w: WidgetInstance): JSONObject = JSONObject().apply {
+        put("id", w.id)
+        put("type", w.type.wireName)
+        put("x", w.x)
+        put("y", w.y)
+        put("w", w.w)
+        put("h", w.h)
+        put("config", w.configObj())
+    }
+
+    fun widgetsToJson(widgets: List<WidgetInstance>): JSONArray = JSONArray().apply {
+        widgets.forEach { put(widgetToJson(it)) }
+    }
+
+    fun canvasToJson(c: PageCanvas): JSONObject = JSONObject().apply {
+        put("cols", c.cols)
+        put("rows", c.rows)
+        put("widgets", widgetsToJson(c.widgets))
+    }
+
+    fun pageToJson(p: WorkspacePage): JSONObject = JSONObject().apply {
+        put("id", p.id)
+        put("name", p.name)
+        put("icon", p.icon)
+        put("matchProcesses", JSONArray(p.matchProcesses))
+        put("lockAutoLeave", p.lockAutoLeave)
+        put("immersive", p.immersive)
+        put("portrait", canvasToJson(p.portrait))
+        put("landscape", canvasToJson(p.landscape))
+    }
+
+    fun pagesToJson(pages: List<WorkspacePage>): JSONArray = JSONArray().apply {
+        pages.forEach { put(pageToJson(it)) }
+    }
+
+    fun localBundleToJson(b: LocalPhoneLayoutBundle): JSONObject = JSONObject().apply {
+        put("schemaVersion", b.schemaVersion)
+        put("deviceKey", b.deviceKey)
+        put("deviceName", b.deviceName)
+        put("customized", b.customized)
+        put("lastSyncedServerId", b.lastSyncedServerId)
+        put("lastSyncedServerName", b.lastSyncedServerName)
+        put("layoutRevision", b.layoutRevision)
+        put("updatedAt", b.updatedAt)
+        put("autoSwitchPages", b.autoSwitchPages)
+        put("activePageId", b.activePageId)
+        put("pages", pagesToJson(b.pages))
+        put("macroGroups", macroGroupsToJson(b.macroGroups))
     }
 }

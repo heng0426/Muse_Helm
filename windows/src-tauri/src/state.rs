@@ -1,4 +1,5 @@
-use crate::config::{AppConfig, PairedDevicePublic};
+use crate::config::{AppConfig, PairedDevicePublic, PROTOCOL_VERSION};
+use crate::layout::{DeviceLayoutSummary, DeviceScreenInfo};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -68,8 +69,6 @@ pub struct HudStats {
     pub cpu_percent: f32,
     pub memory_percent: f32,
     pub elevated_warning: bool,
-    pub active_profile_id: String,
-    pub auto_switch_profiles: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,41 +146,47 @@ impl Default for ModelInstallProgress {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ConsoleClientHandle {
+    pub conn_id: String,
+    pub device_id: String,
+    pub device_key: String,
+    pub device_name: String,
+    pub screen: Option<DeviceScreenInfo>,
+    pub tx: mpsc::UnboundedSender<String>,
+}
+
 pub struct AppState {
     pub config: RwLock<AppConfig>,
     pub pairing: RwLock<PairingSession>,
     pub online_devices: RwLock<HashSet<String>>,
+    pub console_clients: RwLock<HashMap<String, ConsoleClientHandle>>,
     pub volume: RwLock<VolumeState>,
     pub media: RwLock<MediaState>,
     pub browser_tabs: RwLock<HashMap<String, Vec<BrowserTabMedia>>>,
     pub hud: RwLock<HudStats>,
-    pub profile_manual_lock_until: RwLock<Option<DateTime<Utc>>>,
+    pub last_foreground_stem: RwLock<String>,
     pub extension_tx: RwLock<HashMap<String, mpsc::UnboundedSender<String>>>,
-    pub console_tx: broadcast::Sender<String>,
+    pub ui_event_tx: broadcast::Sender<String>,
     pub model_progress: RwLock<ModelInstallProgress>,
 }
 
 impl AppState {
     pub fn new(config: AppConfig) -> Arc<Self> {
-        let (console_tx, _) = broadcast::channel(256);
-        let active_profile_id = config.active_profile_id.clone();
-        let auto_switch = config.auto_switch_profiles;
+        let (ui_event_tx, _) = broadcast::channel(128);
 
         Arc::new(Self {
             config: RwLock::new(config),
             pairing: RwLock::new(Self::generate_pairing_session()),
             online_devices: RwLock::new(HashSet::new()),
+            console_clients: RwLock::new(HashMap::new()),
             volume: RwLock::new(VolumeState::default()),
             media: RwLock::new(MediaState::default()),
             browser_tabs: RwLock::new(HashMap::new()),
-            hud: RwLock::new(HudStats {
-                active_profile_id,
-                auto_switch_profiles: auto_switch,
-                ..Default::default()
-            }),
-            profile_manual_lock_until: RwLock::new(None),
+            hud: RwLock::new(HudStats::default()),
+            last_foreground_stem: RwLock::new(String::new()),
             extension_tx: RwLock::new(HashMap::new()),
-            console_tx,
+            ui_event_tx,
             model_progress: RwLock::new(ModelInstallProgress::default()),
         })
     }
@@ -218,15 +223,86 @@ impl AppState {
         fresh
     }
 
-    pub fn broadcast_event(&self, event_type: &str, payload: serde_json::Value) {
+    pub fn emit_ui_event(&self, event_name: &str) {
+        let _ = self.ui_event_tx.send(event_name.to_string());
+    }
+
+    pub fn register_console_client(&self, handle: ConsoleClientHandle) {
+        let device_id = handle.device_id.clone();
+        self.console_clients
+            .write()
+            .unwrap()
+            .insert(handle.conn_id.clone(), handle);
+        self.online_devices.write().unwrap().insert(device_id);
+        self.emit_ui_event("devices-updated");
+    }
+
+    pub fn unregister_console_client(&self, conn_id: &str) {
+        let removed = self.console_clients.write().unwrap().remove(conn_id);
+        if let Some(handle) = removed {
+            let still_online = self
+                .console_clients
+                .read()
+                .unwrap()
+                .values()
+                .any(|c| c.device_id == handle.device_id);
+            if !still_online {
+                self.online_devices.write().unwrap().remove(&handle.device_id);
+            }
+            self.emit_ui_event("devices-updated");
+        }
+    }
+
+    pub fn online_device_keys(&self) -> Vec<String> {
+        let clients = self.console_clients.read().unwrap();
+        let mut set = HashSet::new();
+        for c in clients.values() {
+            set.insert(c.device_key.clone());
+        }
+        set.into_iter().collect()
+    }
+
+    fn format_envelope(event_type: &str, payload: serde_json::Value) -> Option<String> {
         let envelope = serde_json::json!({
-            "v": crate::config::PROTOCOL_VERSION,
+            "v": PROTOCOL_VERSION,
             "type": event_type,
             "ts": Utc::now().timestamp_millis(),
             "payload": payload,
         });
-        if let Ok(text) = serde_json::to_string(&envelope) {
-            let _ = self.console_tx.send(text);
+        serde_json::to_string(&envelope).ok()
+    }
+
+    pub fn broadcast_event(&self, event_type: &str, payload: serde_json::Value) {
+        if let Some(text) = Self::format_envelope(event_type, payload) {
+            let txs: Vec<mpsc::UnboundedSender<String>> = self
+                .console_clients
+                .read()
+                .unwrap()
+                .values()
+                .map(|c| c.tx.clone())
+                .collect();
+            for tx in txs {
+                let _ = tx.send(text.clone());
+            }
+        }
+        if event_type == "media.updated" {
+            self.emit_ui_event("media-updated");
+        }
+    }
+
+    pub fn send_to_device(&self, device_key: &str, event_type: &str, payload: serde_json::Value) {
+        if let Some(text) = Self::format_envelope(event_type, payload) {
+            let txs: Vec<mpsc::UnboundedSender<String>> = self
+                .console_clients
+                .read()
+                .unwrap()
+                .values()
+                .filter(|c| c.device_key == device_key)
+                .map(|c| c.tx.clone())
+                .collect();
+            for tx in txs {
+                let _ = tx.send(text.clone());
+            }
         }
     }
 
@@ -237,11 +313,43 @@ impl AppState {
             .iter()
             .map(|d| PairedDevicePublic {
                 id: d.id.clone(),
+                client_key: if d.client_key.trim().is_empty() {
+                    format!("dev-{}", d.id)
+                } else {
+                    d.client_key.clone()
+                },
                 name: d.name.clone(),
                 platform: d.platform.clone(),
                 paired_at: d.paired_at.clone(),
                 last_seen_at: d.last_seen_at.clone(),
                 online: online.contains(&d.id),
+            })
+            .collect()
+    }
+
+    pub fn available_device_layout_summaries(
+        &self,
+        exclude_device_key: Option<&str>,
+    ) -> Vec<DeviceLayoutSummary> {
+        let cfg = self.config.read().unwrap();
+        let online_keys: HashSet<String> = self
+            .console_clients
+            .read()
+            .unwrap()
+            .values()
+            .map(|c| c.device_key.clone())
+            .collect();
+
+        cfg.device_layouts
+            .values()
+            .filter(|p| exclude_device_key.map(|ex| ex != p.device_key).unwrap_or(true))
+            .map(|p| DeviceLayoutSummary {
+                device_key: p.device_key.clone(),
+                device_name: p.device_name.clone(),
+                page_count: p.pages.len(),
+                updated_at: p.updated_at.clone(),
+                online: online_keys.contains(&p.device_key),
+                screen: p.screen.clone(),
             })
             .collect()
     }
@@ -263,24 +371,126 @@ impl AppState {
         }
     }
 
-    pub fn snapshot_payload(&self) -> serde_json::Value {
+    pub fn layout_updated_payload_for_device(
+        &self,
+        device_key: &str,
+        reason: &str,
+        follow_preview_page_id: Option<&str>,
+    ) -> serde_json::Value {
+        let cfg = self.config.read().unwrap();
+        let summaries = self.available_device_layout_summaries(Some(device_key));
+        let (has_layout, revision, pages, active_page_id, auto_switch) =
+            if let Some(prof) = cfg.device_layouts.get(device_key) {
+                (
+                    true,
+                    prof.layout_revision,
+                    prof.pages.clone(),
+                    prof.active_page_id.clone(),
+                    prof.auto_switch_pages,
+                )
+            } else {
+                (
+                    false,
+                    0u64,
+                    cfg.default_device_layout.pages.clone(),
+                    cfg.default_device_layout.active_page_id.clone(),
+                    cfg.default_device_layout.auto_switch_pages,
+                )
+            };
+
+        let mut obj = serde_json::json!({
+            "serverId": cfg.server_id,
+            "deviceKey": device_key,
+            "hasDeviceLayout": has_layout,
+            "layoutRevision": revision,
+            "pages": pages,
+            "macroGroups": cfg.macro_groups,
+            "activePageId": active_page_id,
+            "autoSwitchPages": auto_switch,
+            "availableDeviceLayouts": summaries,
+            "reason": reason,
+        });
+        if let Some(fp) = follow_preview_page_id {
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("followPreviewPageId".to_string(), serde_json::json!(fp));
+            }
+        }
+        obj
+    }
+
+    pub fn snapshot_payload_for_device(&self, device_key: &str) -> serde_json::Value {
         let cfg = self.config.read().unwrap();
         let volume = self.volume.read().unwrap().clone();
         let media = self.media.read().unwrap().clone();
         let hud = self.hud.read().unwrap().clone();
         let voice = self.voice_summary();
         let android_update = crate::android_update::resolve_android_update().map(|(m, _)| m);
+        let summaries = self.available_device_layout_summaries(Some(device_key));
+
+        let (has_layout, revision, pages, active_page_id, auto_switch) =
+            if let Some(prof) = cfg.device_layouts.get(device_key) {
+                (
+                    true,
+                    prof.layout_revision,
+                    prof.pages.clone(),
+                    prof.active_page_id.clone(),
+                    prof.auto_switch_pages,
+                )
+            } else {
+                (
+                    false,
+                    0u64,
+                    cfg.default_device_layout.pages.clone(),
+                    cfg.default_device_layout.active_page_id.clone(),
+                    cfg.default_device_layout.auto_switch_pages,
+                )
+            };
 
         serde_json::json!({
+            "serverId": cfg.server_id,
             "serverName": cfg.server_name,
-            "profiles": cfg.profiles,
-            "activeProfileId": cfg.active_profile_id,
-            "autoSwitchProfiles": cfg.auto_switch_profiles,
+            "deviceKey": device_key,
+            "hasDeviceLayout": has_layout,
+            "layoutRevision": revision,
+            "pages": pages,
+            "macroGroups": cfg.macro_groups,
+            "activePageId": active_page_id,
+            "autoSwitchPages": auto_switch,
+            "availableDeviceLayouts": summaries,
             "volume": volume,
             "media": media,
             "voice": voice,
             "hud": hud,
             "androidUpdate": android_update,
         })
+    }
+
+    pub fn notify_device_layout_updated(
+        &self,
+        device_key: &str,
+        reason: &str,
+        follow_preview_page_id: Option<&str>,
+    ) {
+        let payload =
+            self.layout_updated_payload_for_device(device_key, reason, follow_preview_page_id);
+        self.send_to_device(device_key, "layout.updated", payload);
+        self.emit_ui_event("layout-updated");
+    }
+
+    pub fn notify_all_devices_layout_updated(&self, reason: &str) {
+        let keys = self.online_device_keys();
+        for key in keys {
+            let payload = self.layout_updated_payload_for_device(&key, reason, None);
+            self.send_to_device(&key, "layout.updated", payload);
+        }
+        self.emit_ui_event("layout-updated");
+    }
+
+    pub fn notify_all_devices_snapshot(&self) {
+        let keys = self.online_device_keys();
+        for key in keys {
+            let payload = self.snapshot_payload_for_device(&key);
+            self.send_to_device(&key, "state.snapshot", payload);
+        }
     }
 }

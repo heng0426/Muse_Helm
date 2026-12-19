@@ -1,12 +1,19 @@
-// Muse_Helm Protocol v1 — Shared Schema (Windows / Web-Lite / Browser Extension / Android mirror)
+// Muse_Helm Protocol v2 — Shared Schema (Windows / Web-Lite / Browser Extension / Android mirror)
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const DEFAULT_HTTP_PORT = 28910;
 export const DEFAULT_DISCOVERY_UDP_PORT = 28911;
+export const PORTRAIT_GRID_COLS = 4;
+export const PORTRAIT_GRID_ROWS = 10;
+export const LANDSCAPE_GRID_COLS = 12;
+export const LANDSCAPE_GRID_ROWS = 6;
+export const DEFAULT_TEMPLATE_DEVICE_KEY = "__default__";
 
 export type DevicePlatform = "android" | "web";
+export type CanvasOrientation = "portrait" | "landscape";
 
 export interface ServerInfo {
+  serverId: string;
   name: string;
   version: string;
   protocolVersion: number;
@@ -21,6 +28,7 @@ export interface PairExchangeRequest {
   code: string;
   deviceName: string;
   platform: DevicePlatform;
+  clientKey?: string;
 }
 
 export interface PairExchangeResponse {
@@ -32,6 +40,7 @@ export interface PairExchangeResponse {
 
 export interface PairedDevice {
   id: string;
+  clientKey: string;
   name: string;
   platform: DevicePlatform;
   pairedAt: string;
@@ -39,7 +48,14 @@ export interface PairedDevice {
   online: boolean;
 }
 
-// ---------------- Profiles & Custom Actions ----------------
+export interface DeviceScreenInfo {
+  widthDp: number;
+  heightDp: number;
+  aspectRatio: number;
+  orientation: CanvasOrientation;
+}
+
+// ---------------- Macro Groups & Custom Actions ----------------
 
 export type MacroActionType =
   | "launch_app"
@@ -67,12 +83,94 @@ export interface CustomButton {
   steps?: MacroStep[];
 }
 
-export interface SceneProfile {
+export interface MacroGroup {
   id: string;
   name: string;
   icon: string;
-  matchProcesses: string[]; // e.g. ["Code.exe", "Antigravity.exe"] for auto-switch
   buttons: CustomButton[];
+}
+
+// ---------------- Modular Pages & Multi-Device Layouts ----------------
+
+export type WidgetType =
+  | "macro_grid"
+  | "single_macro"
+  | "voice_pad"
+  | "trackpad"
+  | "cursor_bar"
+  | "media_player"
+  | "master_volume"
+  | "app_mixer"
+  | "window_switcher"
+  | "system_hud"
+  | "page_jump";
+
+export interface WidgetInstance {
+  id: string;
+  type: WidgetType;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  config: Record<string, unknown>;
+}
+
+export interface PageCanvas {
+  cols: number;
+  rows: number;
+  widgets: WidgetInstance[];
+}
+
+export interface WorkspacePage {
+  id: string;
+  name: string;
+  icon: string;
+  matchProcesses: string[];
+  lockAutoLeave: boolean;
+  immersive: boolean;
+  portrait: PageCanvas;
+  landscape: PageCanvas;
+}
+
+export interface DeviceLayoutTemplate {
+  autoSwitchPages: boolean;
+  activePageId: string;
+  pages: WorkspacePage[];
+}
+
+export interface DeviceLayoutProfile {
+  deviceKey: string;
+  deviceName: string;
+  screen?: DeviceScreenInfo | null;
+  layoutRevision: number;
+  autoSwitchPages: boolean;
+  activePageId: string;
+  pages: WorkspacePage[];
+  updatedAt: string;
+}
+
+export interface DeviceLayoutSummary {
+  deviceKey: string;
+  deviceName: string;
+  pageCount: number;
+  updatedAt: string;
+  online: boolean;
+  screen?: DeviceScreenInfo | null;
+}
+
+export interface LocalPhoneLayoutBundle {
+  schemaVersion: 2;
+  deviceKey: string;
+  deviceName: string;
+  customized: boolean;
+  lastSyncedServerId: string;
+  lastSyncedServerName: string;
+  layoutRevision: number;
+  updatedAt: string;
+  autoSwitchPages: boolean;
+  activePageId: string;
+  pages: WorkspacePage[];
+  macroGroups: MacroGroup[];
 }
 
 // ---------------- Audio & Multi-Source Media ----------------
@@ -139,7 +237,7 @@ export interface VoiceConfigSummary {
   glossaryCount: number;
 }
 
-// ---------------- HUD & Notifications ----------------
+// ---------------- HUD, Windows & Notifications ----------------
 
 export interface HudStats {
   foregroundApp: string;
@@ -147,8 +245,15 @@ export interface HudStats {
   cpuPercent: number;
   memoryPercent: number;
   elevatedWarning: boolean;
-  activeProfileId: string;
-  autoSwitchProfiles: boolean;
+}
+
+export interface SwitchableWindow {
+  hwnd: number;
+  pid: number;
+  processName: string;
+  windowTitle: string;
+  isForeground: boolean;
+  isMinimized: boolean;
 }
 
 export interface NotifyPayload {
@@ -171,8 +276,6 @@ export interface WsEnvelope<T = unknown> {
   payload?: T;
 }
 
-// Binary audio frame format:
-// Byte 0: 0x01 (PCM_16K_S16LE_MONO)
-// Byte 1..4: uint32 little-endian sessionId
-// Byte 5..N: raw 16kHz 16-bit signed little-endian mono PCM samples
 export const BINARY_FRAME_PCM_16K = 0x01;
+export const BINARY_FRAME_MOUSE_MOVE = 0x02;
+export const BINARY_FRAME_MOUSE_SCROLL = 0x03;

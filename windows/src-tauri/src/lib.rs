@@ -4,6 +4,7 @@ mod audio;
 mod config;
 mod discovery;
 mod input;
+mod layout;
 mod media;
 mod proxy;
 mod server;
@@ -12,12 +13,19 @@ mod watcher;
 
 use crate::config::{
     config_root_dir, load_config, save_config, AppConfig, AsrConfig, PairedDevicePublic,
-    ProxyConfig, ProxyMode, SceneProfile, APP_VERSION,
+    ProxyConfig, ProxyMode, APP_VERSION,
 };
 use crate::discovery::{build_network_endpoints, enable_adb_reverse, AdbTunnelResult, NetworkEndpoints};
-use crate::input::RunningAppInfo;
-use crate::state::{AppState, HudStats, MediaState, ModelInstallProgress, NotifyPayload, VolumeState};
-use chrono::{Duration, Utc};
+use crate::input::{RunningAppInfo, SwitchableWindowInfo};
+use crate::layout::{
+    default_device_layout_template, default_pages, ensure_valid_active_page_id, validate_pages,
+    DeviceLayoutProfile, DeviceLayoutSummary, DeviceLayoutTemplate, MacroGroup, WorkspacePage,
+    DEFAULT_TEMPLATE_KEY,
+};
+use crate::state::{
+    AppState, HudStats, MediaState, ModelInstallProgress, NotifyPayload, VolumeState,
+};
+use chrono::Utc;
 use serde::Serialize;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -32,6 +40,7 @@ struct DashboardPayload {
     config: AppConfig,
     endpoints: NetworkEndpoints,
     devices: Vec<PairedDevicePublic>,
+    device_layout_summaries: Vec<DeviceLayoutSummary>,
     volume: VolumeState,
     media: MediaState,
     hud: HudStats,
@@ -51,6 +60,7 @@ fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> DashboardPayload {
     DashboardPayload {
         endpoints: build_network_endpoints(&state),
         devices: state.public_devices(),
+        device_layout_summaries: state.available_device_layout_summaries(None),
         volume: state.volume.read().unwrap().clone(),
         media: state.media.read().unwrap().clone(),
         hud: state.hud.read().unwrap().clone(),
@@ -77,7 +87,10 @@ fn rotate_pair_code(state: State<'_, Arc<AppState>>) -> NetworkEndpoints {
 }
 
 #[tauri::command]
-fn revoke_device(state: State<'_, Arc<AppState>>, device_id: String) -> Result<Vec<PairedDevicePublic>, String> {
+fn revoke_device(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+) -> Result<Vec<PairedDevicePublic>, String> {
     {
         let mut cfg = state.config.write().unwrap();
         cfg.paired_devices.retain(|d| d.id != device_id);
@@ -88,98 +101,227 @@ fn revoke_device(state: State<'_, Arc<AppState>>, device_id: String) -> Result<V
 }
 
 #[tauri::command]
-fn save_profiles(
+fn get_layout_templates() -> Vec<WorkspacePage> {
+    default_pages()
+}
+
+#[tauri::command]
+fn save_device_layout(
     state: State<'_, Arc<AppState>>,
-    profiles: Vec<SceneProfile>,
-    active_profile_id: String,
-    auto_switch_profiles: Option<bool>,
-) -> Result<(), String> {
-    let (final_active, final_auto, active_changed) = {
+    device_key: String,
+    pages: Vec<WorkspacePage>,
+    active_page_id: String,
+    auto_switch_pages: bool,
+    push_to_device: bool,
+    follow_preview_page_id: Option<String>,
+) -> Result<u64, String> {
+    validate_pages(&pages)?;
+    let valid_active = ensure_valid_active_page_id(&pages, &active_page_id);
+    let rev = {
         let mut cfg = state.config.write().unwrap();
         let mut next = cfg.clone();
-        let changed = next.active_profile_id != active_profile_id;
-        next.profiles = profiles.clone();
-        next.active_profile_id = active_profile_id;
-        if let Some(enabled) = auto_switch_profiles {
-            next.auto_switch_profiles = enabled;
-        }
+        let next_rev = if device_key == DEFAULT_TEMPLATE_KEY {
+            next.default_device_layout = DeviceLayoutTemplate {
+                auto_switch_pages,
+                active_page_id: valid_active,
+                pages,
+            };
+            0
+        } else {
+            let fallback_name = next
+                .paired_devices
+                .iter()
+                .find(|d| {
+                    d.client_key == device_key || format!("dev-{}", d.id) == device_key
+                })
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| "未命名设备".to_string());
+            let prev_rev = next
+                .device_layouts
+                .get(&device_key)
+                .map(|p| p.layout_revision)
+                .unwrap_or(0);
+            let existing_name = next
+                .device_layouts
+                .get(&device_key)
+                .map(|p| p.device_name.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback_name);
+            let existing_screen = next
+                .device_layouts
+                .get(&device_key)
+                .and_then(|p| p.screen.clone());
+            let new_rev = prev_rev.saturating_add(1);
+            next.device_layouts.insert(
+                device_key.clone(),
+                DeviceLayoutProfile {
+                    device_key: device_key.clone(),
+                    device_name: existing_name,
+                    screen: existing_screen,
+                    layout_revision: new_rev,
+                    auto_switch_pages,
+                    active_page_id: valid_active,
+                    pages,
+                    updated_at: Utc::now().to_rfc3339(),
+                },
+            );
+            new_rev
+        };
         save_config(&next)?;
-        let res = (
-            next.active_profile_id.clone(),
-            next.auto_switch_profiles,
-            changed,
-        );
         *cfg = next;
-        res
+        next_rev
     };
-    if active_changed {
-        *state.profile_manual_lock_until.write().unwrap() =
-            Some(Utc::now() + Duration::seconds(20));
+
+    if push_to_device && device_key != DEFAULT_TEMPLATE_KEY {
+        state.notify_device_layout_updated(
+            &device_key,
+            "desktop_edit",
+            follow_preview_page_id.as_deref(),
+        );
+    } else {
+        state.emit_ui_event("layout-updated");
     }
+    Ok(rev)
+}
+
+#[tauri::command]
+fn save_macro_groups(
+    state: State<'_, Arc<AppState>>,
+    macro_groups: Vec<MacroGroup>,
+    push_to_devices: bool,
+) -> Result<(), String> {
     {
-        let mut hud = state.hud.write().unwrap();
-        hud.active_profile_id = final_active.clone();
-        hud.auto_switch_profiles = final_auto;
+        let mut cfg = state.config.write().unwrap();
+        let mut next = cfg.clone();
+        next.macro_groups = macro_groups;
+        save_config(&next)?;
+        *cfg = next;
     }
-    state.broadcast_event(
-        "profiles.updated",
-        serde_json::json!({
-            "profiles": profiles,
-            "activeProfileId": final_active,
-            "autoSwitchProfiles": final_auto,
-            "reason": "desktop_update",
-        }),
-    );
+    if push_to_devices {
+        state.notify_all_devices_layout_updated("desktop_edit");
+    } else {
+        state.emit_ui_event("layout-updated");
+    }
     Ok(())
 }
 
 #[tauri::command]
-fn set_auto_switch_profiles(
+fn clone_device_layout(
     state: State<'_, Arc<AppState>>,
-    enabled: bool,
-    active_profile_id: Option<String>,
-) -> Result<bool, String> {
-    let (profiles, active_id) = {
+    source_device_key: String,
+    target_device_key: String,
+    push_to_device: bool,
+) -> Result<(), String> {
+    {
+        let mut cfg = state.config.write().unwrap();
+        let target_name = cfg
+            .paired_devices
+            .iter()
+            .find(|d| {
+                d.client_key == target_device_key
+                    || format!("dev-{}", d.id) == target_device_key
+            })
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        let mut next = cfg.clone();
+        server::apply_clone_device_layout(
+            &mut next,
+            &source_device_key,
+            &target_device_key,
+            &target_name,
+            None,
+        )?;
+        save_config(&next)?;
+        *cfg = next;
+    }
+    if push_to_device && target_device_key != DEFAULT_TEMPLATE_KEY {
+        state.notify_device_layout_updated(&target_device_key, "cloned", None);
+    } else {
+        state.emit_ui_event("layout-updated");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn reset_device_layout(
+    state: State<'_, Arc<AppState>>,
+    target_device_key: String,
+    push_to_device: bool,
+) -> Result<(), String> {
+    let factory = default_device_layout_template();
+    {
         let mut cfg = state.config.write().unwrap();
         let mut next = cfg.clone();
-        next.auto_switch_profiles = enabled;
-        if enabled {
-            if let Some(pid) = active_profile_id {
-                if next.profiles.iter().any(|p| p.id == pid) {
-                    next.active_profile_id = pid;
-                }
-            }
+        if target_device_key == DEFAULT_TEMPLATE_KEY {
+            next.default_device_layout = factory;
+        } else {
+            let prev = next.device_layouts.get(&target_device_key).cloned();
+            let fallback_name = next
+                .paired_devices
+                .iter()
+                .find(|d| {
+                    d.client_key == target_device_key
+                        || format!("dev-{}", d.id) == target_device_key
+                })
+                .map(|d| d.name.clone())
+                .unwrap_or_else(|| "未命名设备".to_string());
+            next.device_layouts.insert(
+                target_device_key.clone(),
+                DeviceLayoutProfile {
+                    device_key: target_device_key.clone(),
+                    device_name: prev
+                        .as_ref()
+                        .map(|p| p.device_name.clone())
+                        .unwrap_or(fallback_name),
+                    screen: prev.as_ref().and_then(|p| p.screen.clone()),
+                    layout_revision: prev
+                        .as_ref()
+                        .map(|p| p.layout_revision)
+                        .unwrap_or(0)
+                        .saturating_add(1),
+                    auto_switch_pages: factory.auto_switch_pages,
+                    active_page_id: factory.active_page_id,
+                    pages: factory.pages,
+                    updated_at: Utc::now().to_rfc3339(),
+                },
+            );
         }
         save_config(&next)?;
-        let snap = (next.profiles.clone(), next.active_profile_id.clone());
         *cfg = next;
-        snap
-    };
-    if enabled {
-        *state.profile_manual_lock_until.write().unwrap() = None;
+    }
+    if push_to_device && target_device_key != DEFAULT_TEMPLATE_KEY {
+        state.notify_device_layout_updated(&target_device_key, "desktop_edit", None);
+    } else {
+        state.emit_ui_event("layout-updated");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_device_layout(
+    state: State<'_, Arc<AppState>>,
+    device_key: String,
+) -> Result<(), String> {
+    if device_key == DEFAULT_TEMPLATE_KEY {
+        return Err("不能删除新设备默认模板".to_string());
     }
     {
-        let mut hud = state.hud.write().unwrap();
-        hud.auto_switch_profiles = enabled;
-        hud.active_profile_id = active_id.clone();
+        let mut cfg = state.config.write().unwrap();
+        cfg.device_layouts.remove(&device_key);
+        save_config(&cfg)?;
     }
-    let hud_snap = state.hud.read().unwrap().clone();
-    state.broadcast_event(
-        "profiles.updated",
-        serde_json::json!({
-            "profiles": profiles,
-            "activeProfileId": active_id,
-            "autoSwitchProfiles": enabled,
-            "reason": "auto_switch_toggle",
-        }),
-    );
-    state.broadcast_event("hud.stats", serde_json::json!({ "hud": hud_snap }));
-    Ok(enabled)
+    state.emit_ui_event("layout-updated");
+    Ok(())
 }
 
 #[tauri::command]
 fn list_running_apps() -> Vec<RunningAppInfo> {
     input::list_running_apps()
+}
+
+#[tauri::command]
+fn list_switchable_windows() -> Vec<SwitchableWindowInfo> {
+    input::list_switchable_windows()
 }
 
 #[tauri::command]
@@ -202,7 +344,7 @@ fn save_asr_config(state: State<'_, Arc<AppState>>, asr_cfg: AsrConfig) -> Resul
         cfg.asr = asr_cfg;
         save_config(&cfg)?;
     }
-    state.broadcast_event("state.snapshot", state.snapshot_payload());
+    state.notify_all_devices_snapshot();
     Ok(ready)
 }
 
@@ -274,7 +416,11 @@ async fn start_local_model_install(state: State<'_, Arc<AppState>>) -> Result<()
 }
 
 #[tauri::command]
-fn test_notify_phone(state: State<'_, Arc<AppState>>, title: String, body: String) -> Result<(), String> {
+fn test_notify_phone(
+    state: State<'_, Arc<AppState>>,
+    title: String,
+    body: String,
+) -> Result<(), String> {
     let payload = NotifyPayload {
         id: Uuid::new_v4().to_string(),
         title: if title.trim().is_empty() {
@@ -322,7 +468,10 @@ fn desktop_media_control(
 }
 
 #[tauri::command]
-fn desktop_media_select(state: State<'_, Arc<AppState>>, source_id: String) -> Result<(), String> {
+fn desktop_media_select(
+    state: State<'_, Arc<AppState>>,
+    source_id: String,
+) -> Result<(), String> {
     let mut med = state.media.write().unwrap();
     if med.sources.iter().any(|s| s.id == source_id) {
         med.active_source_id = Some(source_id);
@@ -335,7 +484,10 @@ fn desktop_media_select(state: State<'_, Arc<AppState>>, source_id: String) -> R
 }
 
 #[tauri::command]
-fn desktop_set_master_volume(state: State<'_, Arc<AppState>>, volume: f32) -> Result<VolumeState, String> {
+fn desktop_set_master_volume(
+    state: State<'_, Arc<AppState>>,
+    volume: f32,
+) -> Result<VolumeState, String> {
     let vol = audio::set_master_volume(volume)?;
     *state.volume.write().unwrap() = vol.clone();
     state.broadcast_event("volume.updated", serde_json::json!({ "volume": vol }));
@@ -391,16 +543,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
         .setup(move |app| {
-            // Start wireless server, LAN discovery, and system watchers inside Tauri runtime
             let app_handle_for_events = app.handle().clone();
-            let mut rx_for_ui = state_for_setup.console_tx.subscribe();
+            let mut rx_for_ui = state_for_setup.ui_event_tx.subscribe();
             tauri::async_runtime::spawn(async move {
-                while let Ok(msg) = rx_for_ui.recv().await {
-                    if msg.contains("\"type\":\"profiles.updated\"") {
-                        let _ = app_handle_for_events.emit("profiles-updated", ());
-                    } else if msg.contains("\"type\":\"media.updated\"") {
-                        let _ = app_handle_for_events.emit("media-updated", ());
-                    }
+                while let Ok(evt_name) = rx_for_ui.recv().await {
+                    let _ = app_handle_for_events.emit(&evt_name, ());
                 }
             });
 
@@ -413,7 +560,6 @@ pub fn run() {
                 }
             });
 
-            // System tray setup
             let show_i = MenuItem::with_id(app, "show", "打开 Muse Helm", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "彻底退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
@@ -466,9 +612,14 @@ pub fn run() {
             scan_system_proxy,
             rotate_pair_code,
             revoke_device,
-            save_profiles,
-            set_auto_switch_profiles,
+            get_layout_templates,
+            save_device_layout,
+            save_macro_groups,
+            clone_device_layout,
+            reset_device_layout,
+            delete_device_layout,
             list_running_apps,
+            list_switchable_windows,
             record_hotkey_once,
             cancel_hotkey_recording,
             save_asr_config,

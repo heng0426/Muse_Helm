@@ -1,11 +1,17 @@
+use crate::layout::{
+    default_device_layout_template, default_macro_groups, default_pages,
+    ensure_valid_active_page_id, DeviceLayoutProfile, DeviceLayoutTemplate, MacroGroup,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "1.3.0";
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const APP_VERSION: &str = "2.0.0";
+pub const PROTOCOL_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
 pub const DEFAULT_DISCOVERY_PORT: u16 = 28911;
 pub const DEFAULT_MODEL_DIR: &str = r"D:\Develop\AI-Cache\muse-helm";
@@ -34,6 +40,7 @@ pub struct PairedDevice {
 #[serde(rename_all = "camelCase")]
 pub struct PairedDevicePublic {
     pub id: String,
+    pub client_key: String,
     pub name: String,
     pub platform: DevicePlatform,
     pub paired_at: String,
@@ -86,23 +93,6 @@ fn default_btn_icon() -> String {
 
 fn default_btn_color() -> String {
     "neutral".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SceneProfile {
-    pub id: String,
-    pub name: String,
-    #[serde(default = "default_scene_icon")]
-    pub icon: String,
-    #[serde(default)]
-    pub match_processes: Vec<String>,
-    #[serde(default)]
-    pub buttons: Vec<CustomButton>,
-}
-
-fn default_scene_icon() -> String {
-    "sparkles".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -189,51 +179,57 @@ impl Default for ProxyConfig {
     }
 }
 
+fn default_server_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub version: u32,
+    #[serde(default = "default_server_id")]
+    pub server_id: String,
     pub server_name: String,
     pub port: u16,
     pub theme: String, // "system" | "light" | "dark"
     pub autostart: bool,
     pub minimize_to_tray: bool,
-    pub auto_switch_profiles: bool,
-    pub active_profile_id: String,
     pub allow_lan_webhook: bool,
     pub webhook_token: String,
     pub adb_path: String,
     #[serde(default)]
     pub proxy: ProxyConfig,
+    #[serde(default)]
     pub paired_devices: Vec<PairedDevice>,
-    pub profiles: Vec<SceneProfile>,
+    #[serde(default = "default_macro_groups")]
+    pub macro_groups: Vec<MacroGroup>,
+    #[serde(default = "default_device_layout_template")]
+    pub default_device_layout: DeviceLayoutTemplate,
+    #[serde(default)]
+    pub device_layouts: BTreeMap<String, DeviceLayoutProfile>,
+    #[serde(default)]
     pub asr: AsrConfig,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows-PC".to_string());
-        let profiles = default_profiles();
-        let active_profile_id = profiles
-            .first()
-            .map(|p| p.id.clone())
-            .unwrap_or_else(|| "vibe-coding".to_string());
-
         Self {
-            version: 1,
+            version: CONFIG_SCHEMA_VERSION,
+            server_id: Uuid::new_v4().to_string(),
             server_name: host,
             port: DEFAULT_HTTP_PORT,
             theme: "system".to_string(),
             autostart: false,
             minimize_to_tray: true,
-            auto_switch_profiles: true,
-            active_profile_id,
             allow_lan_webhook: false,
             webhook_token: Uuid::new_v4().simple().to_string(),
             adb_path: r"D:\Develop\Android\Sdk\platform-tools\adb.exe".to_string(),
             proxy: ProxyConfig::default(),
             paired_devices: Vec::new(),
-            profiles,
+            macro_groups: default_macro_groups(),
+            default_device_layout: default_device_layout_template(),
+            device_layouts: BTreeMap::new(),
             asr: AsrConfig::default(),
         }
     }
@@ -267,283 +263,182 @@ pub fn default_glossary() -> Vec<GlossaryEntry> {
     .collect()
 }
 
-pub fn default_profiles() -> Vec<SceneProfile> {
-    vec![
-        SceneProfile {
-            id: "vibe-coding".to_string(),
-            name: "Vibe Coding".to_string(),
-            icon: "code".to_string(),
-            match_processes: vec![
-                "Code.exe".to_string(),
-                "Antigravity.exe".to_string(),
-                "WindowsTerminal.exe".to_string(),
-                "Cursor.exe".to_string(),
-            ],
-            buttons: vec![
-                CustomButton {
-                    id: "vc-continue".to_string(),
-                    label: "继续执行".to_string(),
-                    subtitle: "同意并继续".to_string(),
-                    icon: "play".to_string(),
-                    color: "primary".to_string(),
-                    action_type: MacroActionType::InjectText,
-                    target: "继续".to_string(),
-                    args: String::new(),
-                    auto_enter: true,
-                    steps: vec![],
+// One-time loader for v1 config.json migration (never written back in v1 format).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacySceneProfileV1 {
+    id: String,
+    name: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    match_processes: Vec<String>,
+    #[serde(default)]
+    buttons: Vec<CustomButton>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyAppConfigV1 {
+    #[serde(default)]
+    server_name: String,
+    #[serde(default = "default_port")]
+    port: u16,
+    #[serde(default = "default_theme")]
+    theme: String,
+    #[serde(default)]
+    autostart: bool,
+    #[serde(default = "default_true")]
+    minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    auto_switch_profiles: bool,
+    #[serde(default)]
+    allow_lan_webhook: bool,
+    #[serde(default)]
+    webhook_token: String,
+    #[serde(default)]
+    adb_path: String,
+    #[serde(default)]
+    proxy: ProxyConfig,
+    #[serde(default)]
+    paired_devices: Vec<PairedDevice>,
+    #[serde(default)]
+    profiles: Vec<LegacySceneProfileV1>,
+    #[serde(default)]
+    asr: AsrConfig,
+}
+
+fn default_port() -> u16 {
+    DEFAULT_HTTP_PORT
+}
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Parses v2 config directly, or performs lossless one-time v1 -> v2 migration.
+/// Returns `(config, needs_save)`.
+pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("解析 JSON 失败: {e}"))?;
+    let ver = val.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+
+    if ver >= 2 && val.get("defaultDeviceLayout").is_some() {
+        let mut cfg: AppConfig =
+            serde_json::from_value(val).map_err(|e| format!("解析 v2 配置失败: {e}"))?;
+        let mut touched = false;
+        if cfg.server_id.trim().is_empty() {
+            cfg.server_id = Uuid::new_v4().to_string();
+            touched = true;
+        }
+        if cfg.default_device_layout.pages.is_empty() {
+            cfg.default_device_layout = default_device_layout_template();
+            touched = true;
+        } else {
+            let valid_active = ensure_valid_active_page_id(
+                &cfg.default_device_layout.pages,
+                &cfg.default_device_layout.active_page_id,
+            );
+            if valid_active != cfg.default_device_layout.active_page_id {
+                cfg.default_device_layout.active_page_id = valid_active;
+                touched = true;
+            }
+        }
+        if cfg.macro_groups.is_empty() {
+            cfg.macro_groups = default_macro_groups();
+            touched = true;
+        }
+        return Ok((cfg, touched));
+    }
+
+    // One-time v1 -> v2 migration
+    let legacy: LegacyAppConfigV1 =
+        serde_json::from_value(val).map_err(|e| format!("解析旧版 v1 配置失败: {e}"))?;
+    let defaults = AppConfig::default();
+
+    let macro_groups: Vec<MacroGroup> = if legacy.profiles.is_empty() {
+        default_macro_groups()
+    } else {
+        legacy
+            .profiles
+            .iter()
+            .map(|p| MacroGroup {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                icon: if p.icon.trim().is_empty() {
+                    "sparkles".to_string()
+                } else {
+                    p.icon.clone()
                 },
-                CustomButton {
-                    id: "vc-ctrl-c".to_string(),
-                    label: "终端打断".to_string(),
-                    subtitle: "Ctrl+C".to_string(),
-                    icon: "square".to_string(),
-                    color: "danger".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Ctrl+C".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "vc-vscode".to_string(),
-                    label: "VS Code".to_string(),
-                    subtitle: "启动/置顶".to_string(),
-                    icon: "terminal".to_string(),
-                    color: "secondary".to_string(),
-                    action_type: MacroActionType::LaunchApp,
-                    target: r"D:\Develop\Microsoft VS Code\Code.exe".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "vc-wt".to_string(),
-                    label: "终端".to_string(),
-                    subtitle: "Windows Terminal".to_string(),
-                    icon: "terminal".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::LaunchApp,
-                    target: "wt.exe".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "vc-explain".to_string(),
-                    label: "解释报错".to_string(),
-                    subtitle: "Prompt".to_string(),
-                    icon: "sparkles".to_string(),
-                    color: "tertiary".to_string(),
-                    action_type: MacroActionType::InjectText,
-                    target: "请定位这个报错的根本原因并给出最小修复方案。".to_string(),
-                    args: String::new(),
-                    auto_enter: true,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "vc-git-status".to_string(),
-                    label: "Git 状态".to_string(),
-                    subtitle: "git status".to_string(),
-                    icon: "git".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::InjectText,
-                    target: "git status -sb".to_string(),
-                    args: String::new(),
-                    auto_enter: true,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "vc-new-chat".to_string(),
-                    label: "新建对话".to_string(),
-                    subtitle: "Ctrl+L".to_string(),
-                    icon: "plus".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Ctrl+L".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "vc-save-all".to_string(),
-                    label: "全部保存".to_string(),
-                    subtitle: "Ctrl+K S".to_string(),
-                    icon: "save".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Ctrl+S".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-            ],
+                buttons: p.buttons.clone(),
+            })
+            .collect()
+    };
+
+    let mut pages = default_pages();
+    for lp in &legacy.profiles {
+        let target_page_id = match lp.id.as_str() {
+            "vibe-coding" => Some("vibe-coding"),
+            "media-chill" => Some("media-studio"),
+            "general-desk" => Some("general-desk"),
+            _ => None,
+        };
+        if let Some(pid) = target_page_id {
+            if let Some(page) = pages.iter_mut().find(|p| p.id == pid) {
+                page.match_processes = lp.match_processes.clone();
+            }
+        }
+    }
+
+    let default_device_layout = DeviceLayoutTemplate {
+        auto_switch_pages: legacy.auto_switch_profiles,
+        active_page_id: pages
+            .first()
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| "vibe-coding".to_string()),
+        pages,
+    };
+
+    let migrated = AppConfig {
+        version: CONFIG_SCHEMA_VERSION,
+        server_id: Uuid::new_v4().to_string(),
+        server_name: if legacy.server_name.trim().is_empty() {
+            defaults.server_name
+        } else {
+            legacy.server_name
         },
-        SceneProfile {
-            id: "media-chill".to_string(),
-            name: "影音刷视频".to_string(),
-            icon: "film".to_string(),
-            match_processes: vec![
-                "Douyin.exe".to_string(),
-                "PotPlayerMini64.exe".to_string(),
-                "vlc.exe".to_string(),
-                "cloudmusic.exe".to_string(),
-            ],
-            buttons: vec![
-                CustomButton {
-                    id: "md-fullscreen".to_string(),
-                    label: "全屏切换".to_string(),
-                    subtitle: "F 键".to_string(),
-                    icon: "maximize".to_string(),
-                    color: "primary".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "F".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "md-danmu".to_string(),
-                    label: "弹幕开关".to_string(),
-                    subtitle: "D 键".to_string(),
-                    icon: "message".to_string(),
-                    color: "secondary".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "D".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "md-like".to_string(),
-                    label: "抖音点赞".to_string(),
-                    subtitle: "Z 键".to_string(),
-                    icon: "heart".to_string(),
-                    color: "danger".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Z".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "md-next-vid".to_string(),
-                    label: "下一条视频".to_string(),
-                    subtitle: "Down 键".to_string(),
-                    icon: "chevron_down".to_string(),
-                    color: "tertiary".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Down".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "md-prev-vid".to_string(),
-                    label: "上一条视频".to_string(),
-                    subtitle: "Up 键".to_string(),
-                    icon: "chevron_up".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Up".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "md-mute".to_string(),
-                    label: "网页静音".to_string(),
-                    subtitle: "M 键".to_string(),
-                    icon: "volume_x".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "M".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-            ],
+        port: if legacy.port >= 1024 {
+            legacy.port
+        } else {
+            DEFAULT_HTTP_PORT
         },
-        SceneProfile {
-            id: "general-desk".to_string(),
-            name: "常用桌面".to_string(),
-            icon: "layout".to_string(),
-            match_processes: vec![],
-            buttons: vec![
-                CustomButton {
-                    id: "gn-edge".to_string(),
-                    label: "Edge 浏览器".to_string(),
-                    subtitle: "启动/置顶".to_string(),
-                    icon: "globe".to_string(),
-                    color: "primary".to_string(),
-                    action_type: MacroActionType::LaunchApp,
-                    target: "msedge.exe".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "gn-snip".to_string(),
-                    label: "区域截图".to_string(),
-                    subtitle: "Win+Shift+S".to_string(),
-                    icon: "scissors".to_string(),
-                    color: "secondary".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Win+Shift+S".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "gn-alt-tab".to_string(),
-                    label: "切换窗口".to_string(),
-                    subtitle: "Alt+Tab".to_string(),
-                    icon: "layers".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Alt+Tab".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "gn-desktop".to_string(),
-                    label: "显示桌面".to_string(),
-                    subtitle: "Win+D".to_string(),
-                    icon: "monitor".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Win+D".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "gn-undo".to_string(),
-                    label: "撤销".to_string(),
-                    subtitle: "Ctrl+Z".to_string(),
-                    icon: "undo".to_string(),
-                    color: "neutral".to_string(),
-                    action_type: MacroActionType::Hotkey,
-                    target: "Ctrl+Z".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-                CustomButton {
-                    id: "gn-lock".to_string(),
-                    label: "离开锁屏".to_string(),
-                    subtitle: "Win+L".to_string(),
-                    icon: "lock".to_string(),
-                    color: "danger".to_string(),
-                    action_type: MacroActionType::RunCommand,
-                    target: "rundll32.exe user32.dll,LockWorkStation".to_string(),
-                    args: String::new(),
-                    auto_enter: false,
-                    steps: vec![],
-                },
-            ],
+        theme: legacy.theme,
+        autostart: legacy.autostart,
+        minimize_to_tray: legacy.minimize_to_tray,
+        allow_lan_webhook: legacy.allow_lan_webhook,
+        webhook_token: if legacy.webhook_token.trim().is_empty() {
+            defaults.webhook_token
+        } else {
+            legacy.webhook_token
         },
-    ]
+        adb_path: if legacy.adb_path.trim().is_empty() {
+            defaults.adb_path
+        } else {
+            legacy.adb_path
+        },
+        proxy: legacy.proxy,
+        paired_devices: legacy.paired_devices,
+        macro_groups,
+        default_device_layout,
+        device_layouts: BTreeMap::new(),
+        asr: legacy.asr,
+    };
+
+    Ok((migrated, true))
 }
 
 /// Single authoritative config directory resolver per Section 5.5 of local dev spec:
@@ -562,7 +457,10 @@ pub fn config_file_path() -> PathBuf {
 pub fn load_config() -> AppConfig {
     let path = config_file_path();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+        if let Ok((cfg, needs_save)) = parse_or_migrate_config(&raw) {
+            if needs_save {
+                let _ = save_config(&cfg);
+            }
             return cfg;
         }
     }
@@ -610,4 +508,100 @@ fn rotate_backup(root: &Path, src: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_v1_config_preserving_devices_asr_proxy_and_custom_macros() {
+        let v1_json = serde_json::json!({
+            "version": 1,
+            "serverName": "Heng-PC",
+            "port": 28910,
+            "theme": "dark",
+            "autostart": true,
+            "minimizeToTray": true,
+            "autoSwitchProfiles": false,
+            "activeProfileId": "media-chill",
+            "allowLanWebhook": true,
+            "webhookToken": "tok-abc",
+            "adbPath": "D:\\adb.exe",
+            "proxy": { "mode": "custom", "url": "http://127.0.0.1:7890" },
+            "pairedDevices": [{
+                "id": "dev-1",
+                "clientKey": "and-xiaomi11",
+                "name": "Xiaomi 11",
+                "platform": "android",
+                "token": "secret-tok",
+                "pairedAt": "2026-01-01T00:00:00Z",
+                "lastSeenAt": "2026-01-02T00:00:00Z"
+            }],
+            "profiles": [
+                {
+                    "id": "vibe-coding",
+                    "name": "我的编程",
+                    "icon": "code",
+                    "matchProcesses": ["Code.exe", "Idea64.exe"],
+                    "buttons": [{
+                        "id": "custom-b1",
+                        "label": "提交",
+                        "subtitle": "git commit",
+                        "icon": "git",
+                        "color": "primary",
+                        "actionType": "inject_text",
+                        "target": "git commit"
+                    }]
+                },
+                {
+                    "id": "extra-scene",
+                    "name": "自定义组",
+                    "icon": "star",
+                    "matchProcesses": [],
+                    "buttons": []
+                }
+            ],
+            "asr": {
+                "engine": "cloud_openai_compat",
+                "modelDir": "D:\\models",
+                "cloudProvider": "openai",
+                "cloudBaseUrl": "https://api.example.com/v1/audio/transcriptions",
+                "cloudApiKey": "sk-test-secret",
+                "cloudModel": "whisper-1",
+                "language": "zh",
+                "llmPolishEnabled": false,
+                "llmBaseUrl": "",
+                "llmApiKey": "",
+                "llmModel": "",
+                "glossary": []
+            }
+        })
+        .to_string();
+
+        let (cfg, migrated) = parse_or_migrate_config(&v1_json).expect("v1 migration must succeed");
+        assert!(migrated);
+        assert_eq!(cfg.version, CONFIG_SCHEMA_VERSION);
+        assert!(!cfg.server_id.is_empty());
+        assert_eq!(cfg.server_name, "Heng-PC");
+        assert_eq!(cfg.paired_devices.len(), 1);
+        assert_eq!(cfg.paired_devices[0].token, "secret-tok");
+        assert_eq!(cfg.asr.cloud_api_key, "sk-test-secret");
+        assert_eq!(cfg.proxy.url, "http://127.0.0.1:7890");
+        assert!(!cfg.default_device_layout.auto_switch_pages);
+        assert_eq!(cfg.macro_groups.len(), 2);
+        assert_eq!(cfg.macro_groups[0].buttons[0].id, "custom-b1");
+        assert_eq!(cfg.default_device_layout.pages.len(), 5);
+        assert_eq!(
+            cfg.default_device_layout.pages[0].match_processes,
+            vec!["Code.exe", "Idea64.exe"]
+        );
+
+        // Round-trip v2 should not flag migration again
+        let v2_json = serde_json::to_string(&cfg).unwrap();
+        let (cfg2, migrated2) = parse_or_migrate_config(&v2_json).unwrap();
+        assert!(!migrated2);
+        assert_eq!(cfg2.server_id, cfg.server_id);
+        assert_eq!(cfg2.macro_groups.len(), 2);
+    }
 }

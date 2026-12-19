@@ -1,87 +1,96 @@
 use crate::audio;
-use crate::config::SceneProfile;
 use crate::input;
+use crate::layout::DeviceLayoutProfile;
 use crate::media;
 use crate::state::{AppState, HudStats};
-use chrono::Utc;
 use std::sync::Arc;
 use std::time::Duration;
 use sysinfo::System;
 
-pub fn resolve_auto_switch_profile<'a>(
-    auto_switch_profiles: bool,
-    manual_locked: bool,
+pub fn normalize_process_stem(process_name: &str) -> String {
+    let low = process_name.trim().to_lowercase();
+    low.strip_suffix(".exe").unwrap_or(&low).to_string()
+}
+
+/// Event-driven auto-switch evaluator for a single phone:
+/// - Only triggers when `foreground_changed == true` (so manual page switches on phone never bounce back while staying in the same PC app).
+/// - Respects both the phone's global `auto_switch_pages` toggle AND the current page's `lock_auto_leave` flag.
+pub fn resolve_auto_switch_page_for_device<'a>(
+    profile: &'a DeviceLayoutProfile,
+    foreground_changed: bool,
     foreground_process: &str,
-    current_profile_id: &str,
-    profiles: &'a [SceneProfile],
 ) -> Option<&'a str> {
-    if !auto_switch_profiles || manual_locked {
+    if !profile.auto_switch_pages || !foreground_changed {
         return None;
     }
-    let fg_low = foreground_process.trim().to_lowercase();
-    if fg_low.is_empty() {
+    let fg_stem = normalize_process_stem(foreground_process);
+    if fg_stem.is_empty() {
         return None;
     }
-    let fg_stem = fg_low.strip_suffix(".exe").unwrap_or(&fg_low);
-    let matched = profiles.iter().find(|p| {
-        p.match_processes.iter().any(|proc_pat| {
-            let pat = proc_pat.trim().to_lowercase();
-            if pat.is_empty() {
-                return false;
-            }
-            let pat_stem = pat.strip_suffix(".exe").unwrap_or(&pat);
-            pat == fg_low || pat_stem == fg_stem
+    if let Some(current) = profile.pages.iter().find(|p| p.id == profile.active_page_id) {
+        if current.lock_auto_leave {
+            return None;
+        }
+    }
+    let matched = profile.pages.iter().find(|page| {
+        page.match_processes.iter().any(|pat| {
+            let pat_stem = normalize_process_stem(pat);
+            !pat_stem.is_empty() && pat_stem == fg_stem
         })
     })?;
-    if matched.id != current_profile_id {
+    if matched.id != profile.active_page_id {
         Some(matched.id.as_str())
     } else {
         None
     }
 }
 
-pub fn sync_foreground_hud(state: &Arc<AppState>, fg: input::ForegroundInfo) {
-    let mut profile_changed = false;
-    {
-        let manual_locked = state
-            .profile_manual_lock_until
-            .read()
-            .unwrap()
-            .map(|t| t > Utc::now())
-            .unwrap_or(false);
+fn apply_foreground_auto_switch(state: &Arc<AppState>, foreground_process: &str) {
+    let next_stem = normalize_process_stem(foreground_process);
+    if next_stem.is_empty() {
+        return;
+    }
+    let foreground_changed = {
+        let mut last = state.last_foreground_stem.write().unwrap();
+        if *last != next_stem {
+            *last = next_stem;
+            true
+        } else {
+            false
+        }
+    };
+    if !foreground_changed {
+        return;
+    }
 
+    let online_keys = state.online_device_keys();
+    if online_keys.is_empty() {
+        return;
+    }
+
+    let mut switched_keys: Vec<String> = Vec::new();
+    {
         let mut cfg = state.config.write().unwrap();
-        if let Some(next_id) = resolve_auto_switch_profile(
-            cfg.auto_switch_profiles,
-            manual_locked,
-            &fg.process_name,
-            &cfg.active_profile_id,
-            &cfg.profiles,
-        )
-        .map(|s| s.to_string())
-        {
-            cfg.active_profile_id = next_id;
-            profile_changed = true;
+        for key in &online_keys {
+            if let Some(prof) = cfg.device_layouts.get_mut(key) {
+                if let Some(next_page_id) =
+                    resolve_auto_switch_page_for_device(prof, true, foreground_process)
+                        .map(|s| s.to_string())
+                {
+                    prof.active_page_id = next_page_id;
+                    switched_keys.push(key.clone());
+                }
+            }
         }
     }
 
-    if profile_changed {
-        let cfg = state.config.read().unwrap();
-        state.broadcast_event(
-            "profiles.updated",
-            serde_json::json!({
-                "profiles": cfg.profiles,
-                "activeProfileId": cfg.active_profile_id,
-                "autoSwitchProfiles": cfg.auto_switch_profiles,
-                "reason": "auto_switch",
-            }),
-        );
+    for key in switched_keys {
+        state.notify_device_layout_updated(&key, "auto_switch", None);
     }
+}
 
-    let (active_profile_id, auto_switch) = {
-        let cfg = state.config.read().unwrap();
-        (cfg.active_profile_id.clone(), cfg.auto_switch_profiles)
-    };
+pub fn sync_foreground_hud(state: &Arc<AppState>, fg: input::ForegroundInfo) {
+    apply_foreground_auto_switch(state, &fg.process_name);
 
     let (cpu_percent, memory_percent) = {
         let cur = state.hud.read().unwrap();
@@ -94,15 +103,13 @@ pub fn sync_foreground_hud(state: &Arc<AppState>, fg: input::ForegroundInfo) {
         cpu_percent,
         memory_percent,
         elevated_warning: fg.blocked_by_uipi,
-        active_profile_id,
-        auto_switch_profiles: auto_switch,
     };
     *state.hud.write().unwrap() = hud.clone();
     state.broadcast_event("hud.stats", serde_json::json!({ "hud": hud }));
 }
 
 pub fn start_background_watchers(state: Arc<AppState>) {
-    // 1. Foreground window + HUD CPU/RAM + optional auto profile switching
+    // 1. Foreground window + HUD CPU/RAM + event-driven per-device page auto-switching
     let st_hud = Arc::clone(&state);
     tokio::spawn(async move {
         let mut sys = System::new_all();
@@ -130,48 +137,7 @@ pub fn start_background_watchers(state: Arc<AppState>) {
             let used_mem = sys.used_memory() as f64;
             let mem_pct = ((used_mem / total_mem) * 100.0) as f32;
 
-            // Optional auto-switch profile based on foreground process name
-            let mut profile_changed = false;
-            {
-                let manual_locked = st_hud
-                    .profile_manual_lock_until
-                    .read()
-                    .unwrap()
-                    .map(|t| t > Utc::now())
-                    .unwrap_or(false);
-
-                let mut cfg = st_hud.config.write().unwrap();
-                if let Some(next_id) = resolve_auto_switch_profile(
-                    cfg.auto_switch_profiles,
-                    manual_locked,
-                    &fg.process_name,
-                    &cfg.active_profile_id,
-                    &cfg.profiles,
-                )
-                .map(|s| s.to_string())
-                {
-                    cfg.active_profile_id = next_id;
-                    profile_changed = true;
-                }
-            }
-
-            if profile_changed {
-                let cfg = st_hud.config.read().unwrap();
-                st_hud.broadcast_event(
-                    "profiles.updated",
-                    serde_json::json!({
-                        "profiles": cfg.profiles,
-                        "activeProfileId": cfg.active_profile_id,
-                        "autoSwitchProfiles": cfg.auto_switch_profiles,
-                        "reason": "auto_switch",
-                    }),
-                );
-            }
-
-            let (active_profile_id, auto_switch) = {
-                let cfg = st_hud.config.read().unwrap();
-                (cfg.active_profile_id.clone(), cfg.auto_switch_profiles)
-            };
+            apply_foreground_auto_switch(&st_hud, &fg.process_name);
 
             let hud = HudStats {
                 foreground_app: fg.process_name,
@@ -179,8 +145,6 @@ pub fn start_background_watchers(state: Arc<AppState>) {
                 cpu_percent: (cpu * 10.0).round() / 10.0,
                 memory_percent: (mem_pct * 10.0).round() / 10.0,
                 elevated_warning: fg.blocked_by_uipi,
-                active_profile_id,
-                auto_switch_profiles: auto_switch,
             };
 
             *st_hud.hud.write().unwrap() = hud.clone();
@@ -236,26 +200,43 @@ pub fn start_background_watchers(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::default_profiles;
+    use crate::layout::{default_device_layout_template, new_device_profile_from_template};
 
     #[test]
-    fn disabled_auto_switch_never_changes_profile() {
-        let profiles = default_profiles();
+    fn event_driven_auto_switch_respects_toggle_same_app_and_lock_auto_leave() {
+        let tpl = default_device_layout_template();
+        let mut prof = new_device_profile_from_template("and-1", "Xiaomi 11", None, &tpl);
+        prof.active_page_id = "vibe-coding".to_string();
+
+        // 1. Global toggle OFF -> never switches
+        prof.auto_switch_pages = false;
         assert_eq!(
-            resolve_auto_switch_profile(false, false, "Douyin.exe", "vibe-coding", &profiles),
+            resolve_auto_switch_page_for_device(&prof, true, "Douyin.exe"),
             None
         );
+
+        // 2. Same foreground app (no transition event) -> never bounces back!
+        prof.auto_switch_pages = true;
         assert_eq!(
-            resolve_auto_switch_profile(true, true, "Douyin.exe", "vibe-coding", &profiles),
+            resolve_auto_switch_page_for_device(&prof, false, "Douyin.exe"),
             None
         );
+
+        // 3. Genuine foreground transition to Douyin -> switches to media-studio
         assert_eq!(
-            resolve_auto_switch_profile(true, false, "douyin.exe", "vibe-coding", &profiles),
-            Some("media-chill")
+            resolve_auto_switch_page_for_device(&prof, true, "Douyin.exe"),
+            Some("media-studio")
         );
         assert_eq!(
-            resolve_auto_switch_profile(true, false, "Douyin", "vibe-coding", &profiles),
-            Some("media-chill")
+            resolve_auto_switch_page_for_device(&prof, true, "douyin"),
+            Some("media-studio")
+        );
+
+        // 4. Current page has lock_auto_leave == true (voice-studio) -> stays locked even on app change
+        prof.active_page_id = "voice-studio".to_string();
+        assert_eq!(
+            resolve_auto_switch_page_for_device(&prof, true, "Code.exe"),
+            None
         );
     }
 }

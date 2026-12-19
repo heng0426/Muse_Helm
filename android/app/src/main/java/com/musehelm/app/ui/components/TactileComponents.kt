@@ -183,6 +183,8 @@ fun semanticIcon(name: String): ImageVector = when (name.lowercase()) {
     "lock" -> Icons.Rounded.Lock
     "film" -> Icons.Rounded.Movie
     "layout" -> Icons.Rounded.GridView
+    "mic" -> Icons.Rounded.Mic
+    "touch" -> Icons.Rounded.TouchApp
     else -> Icons.Rounded.Bolt
 }
 

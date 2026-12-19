@@ -1,0 +1,454 @@
+package com.musehelm.app.ui.canvas
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.musehelm.app.model.PageCanvas
+import com.musehelm.app.model.WidgetInstance
+import com.musehelm.app.ui.theme.LocalExpressivePalette
+import com.musehelm.app.ui.widgets.AdaptiveWidgetView
+import com.musehelm.app.ui.widgets.WidgetHostContext
+import kotlin.math.roundToInt
+
+private data class ActiveEditDrag(
+    val widgetId: String,
+    val isResize: Boolean,
+    val previewRect: GridRect,
+    val valid: Boolean,
+)
+
+/**
+ * 120Hz Elastic Grid Canvas:
+ * - Uses a custom single-pass Compose `Layout` (`MeasurePolicy`) so widgets tile the exact
+ *   `(cols x rows)` viewport with zero nested scrolling friction and 1:1 parity with Windows preview.
+ * - In `editMode`, renders a dashed grid backdrop and an interactive drag/resize overlay per widget
+ *   so fingers never accidentally trigger macros/trackpad while rearranging the layout.
+ */
+@Composable
+fun PageGridCanvas(
+    canvas: PageCanvas,
+    isLandscape: Boolean,
+    editMode: Boolean,
+    selectedWidgetId: String?,
+    hostContext: WidgetHostContext,
+    onSelectWidget: (String?) -> Unit,
+    onCommitWidgets: (List<WidgetInstance>) -> Unit,
+    onRequestConfigWidget: (WidgetInstance) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalExpressivePalette.current
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val gapDp = if (isLandscape) 8.dp else 9.dp
+    val gapPx = with(density) { gapDp.roundToPx() }
+
+    var activeDrag by remember(canvas.cols, canvas.rows, editMode) { mutableStateOf<ActiveEditDrag?>(null) }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .then(
+                if (editMode) {
+                    Modifier.pointerInput(Unit) {
+                        detectTapGestures { onSelectWidget(null) }
+                    }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        val totalW = constraints.maxWidth.coerceAtLeast(1)
+        val totalH = constraints.maxHeight.coerceAtLeast(1)
+        val cols = canvas.cols.coerceAtLeast(1)
+        val rows = canvas.rows.coerceAtLeast(1)
+        val cellW = ((totalW - gapPx * (cols - 1)).toFloat() / cols).coerceAtLeast(1f)
+        val cellH = ((totalH - gapPx * (rows - 1)).toFloat() / rows).coerceAtLeast(1f)
+
+        // Subtle dashed grid guide cells in Edit Mode
+        if (editMode) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx()))
+                        val r = 12.dp.toPx()
+                        val strokeCol = p.accentPrimary.copy(alpha = if (p.isDark) 0.24f else 0.20f)
+                        val fillCol = p.deckSurface.copy(alpha = if (p.isDark) 0.22f else 0.28f)
+                        for (row in 0 until rows) {
+                            for (col in 0 until cols) {
+                                val left = col * (cellW + gapPx)
+                                val top = row * (cellH + gapPx)
+                                drawRoundRect(
+                                    color = fillCol,
+                                    topLeft = Offset(left, top),
+                                    size = Size(cellW, cellH),
+                                    cornerRadius = CornerRadius(r, r),
+                                )
+                                drawRoundRect(
+                                    color = strokeCol,
+                                    topLeft = Offset(left, top),
+                                    size = Size(cellW, cellH),
+                                    cornerRadius = CornerRadius(r, r),
+                                    style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
+                                )
+                            }
+                        }
+
+                        // Highlight magnetic drop / resize ghost
+                        val d = activeDrag
+                        if (d != null) {
+                            val gx = d.previewRect.x * (cellW + gapPx)
+                            val gy = d.previewRect.y * (cellH + gapPx)
+                            val gw = d.previewRect.w * cellW + (d.previewRect.w - 1) * gapPx
+                            val gh = d.previewRect.h * cellH + (d.previewRect.h - 1) * gapPx
+                            val ghostCol = if (d.valid) p.accentPrimary else p.accentDanger
+                            drawRoundRect(
+                                color = ghostCol.copy(alpha = 0.20f),
+                                topLeft = Offset(gx, gy),
+                                size = Size(gw, gh),
+                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                            )
+                            drawRoundRect(
+                                color = ghostCol.copy(alpha = 0.85f),
+                                topLeft = Offset(gx, gy),
+                                size = Size(gw, gh),
+                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                                style = Stroke(width = 2.dp.toPx(), pathEffect = dash),
+                            )
+                        }
+                    },
+            )
+        }
+
+        // Exact Grid Layout Placement
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                canvas.widgets.forEach { widget ->
+                    key(widget.id) {
+                        val isSelected = editMode && widget.id == selectedWidgetId
+                        val draggingThis = activeDrag?.widgetId == widget.id
+                        val liveRect = if (draggingThis && activeDrag?.valid == true) {
+                            activeDrag!!.previewRect
+                        } else {
+                            GridRect(widget.x, widget.y, widget.w, widget.h)
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (draggingThis) 30f else if (isSelected) 20f else 1f)
+                                .graphicsLayer {
+                                    if (draggingThis) {
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                    }
+                                },
+                        ) {
+                            AdaptiveWidgetView(
+                                widget = widget.copy(w = liveRect.w, h = liveRect.h),
+                                ctx = hostContext,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+
+                            if (editMode) {
+                                WidgetEditChromeOverlay(
+                                    widget = widget,
+                                    liveRect = liveRect,
+                                    canvas = canvas,
+                                    isLandscape = isLandscape,
+                                    selected = isSelected,
+                                    cellW = cellW,
+                                    cellH = cellH,
+                                    gapPx = gapPx,
+                                    onSelect = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        onSelectWidget(widget.id)
+                                    },
+                                    onDragUpdate = { dragState ->
+                                        if (activeDrag?.previewRect != dragState?.previewRect && dragState != null) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                        activeDrag = dragState
+                                    },
+                                    onCommitRect = { rect ->
+                                        activeDrag = null
+                                        if (rect.x != widget.x || rect.y != widget.y || rect.w != widget.w || rect.h != widget.h) {
+                                            val next = canvas.widgets.map { item ->
+                                                if (item.id == widget.id) {
+                                                    item.copy(x = rect.x, y = rect.y, w = rect.w, h = rect.h)
+                                                } else {
+                                                    item
+                                                }
+                                            }
+                                            onCommitWidgets(next)
+                                        }
+                                    },
+                                    onOpenConfig = { onRequestConfigWidget(widget) },
+                                    onDelete = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        onSelectWidget(null)
+                                        onCommitWidgets(canvas.widgets.filterNot { it.id == widget.id })
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val wTotal = constraints.maxWidth.coerceAtLeast(1)
+            val hTotal = constraints.maxHeight.coerceAtLeast(1)
+            val cW = ((wTotal - gapPx * (cols - 1)).toFloat() / cols).coerceAtLeast(1f)
+            val cH = ((hTotal - gapPx * (rows - 1)).toFloat() / rows).coerceAtLeast(1f)
+
+            val placeables = measurables.mapIndexed { idx, measurable ->
+                val widget = canvas.widgets[idx]
+                val rect = if (activeDrag?.widgetId == widget.id && activeDrag?.valid == true) {
+                    activeDrag!!.previewRect
+                } else {
+                    GridRect(widget.x, widget.y, widget.w, widget.h)
+                }
+                val itemW = (rect.w * cW + (rect.w - 1) * gapPx).roundToInt().coerceAtLeast(1)
+                val itemH = (rect.h * cH + (rect.h - 1) * gapPx).roundToInt().coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(itemW, itemH))
+                val xPx = (rect.x * (cW + gapPx)).roundToInt()
+                val yPx = (rect.y * (cH + gapPx)).roundToInt()
+                Triple(placeable, xPx, yPx)
+            }
+
+            layout(wTotal, hTotal) {
+                placeables.forEach { (placeable, xPx, yPx) ->
+                    placeable.placeRelative(xPx, yPx)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WidgetEditChromeOverlay(
+    widget: WidgetInstance,
+    liveRect: GridRect,
+    canvas: PageCanvas,
+    isLandscape: Boolean,
+    selected: Boolean,
+    cellW: Float,
+    cellH: Float,
+    gapPx: Int,
+    onSelect: () -> Unit,
+    onDragUpdate: (ActiveEditDrag?) -> Unit,
+    onCommitRect: (GridRect) -> Unit,
+    onOpenConfig: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    val latestCanvas by rememberUpdatedState(canvas)
+    val latestWidget by rememberUpdatedState(widget)
+    val latestOnDragUpdate by rememberUpdatedState(onDragUpdate)
+    val latestOnCommitRect by rememberUpdatedState(onCommitRect)
+
+    val borderCol = if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.42f)
+    val shape = RoundedCornerShape(22.dp)
+
+    // Full-widget transparent shield intercepts taps & drags so underlying controls stay locked in edit mode
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(shape)
+            .background(if (selected) p.accentPrimary.copy(alpha = 0.10f) else Color.Transparent)
+            .border(if (selected) 2.2.dp else 1.2.dp, borderCol, shape)
+            .pointerInput(widget.id) {
+                detectTapGestures { onSelect() }
+            }
+            .pointerInput(widget.id, cellW, cellH) {
+                var accX = 0f
+                var accY = 0f
+                var lastValid: GridRect? = null
+                detectDragGestures(
+                    onDragStart = {
+                        onSelect()
+                        accX = 0f
+                        accY = 0f
+                        lastValid = GridRect(latestWidget.x, latestWidget.y, latestWidget.w, latestWidget.h)
+                    },
+                    onDragEnd = {
+                        val commit = lastValid
+                        if (commit != null) {
+                            latestOnCommitRect(commit)
+                        } else {
+                            latestOnDragUpdate(null)
+                        }
+                    },
+                    onDragCancel = { latestOnDragUpdate(null) },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        accX += dragAmount.x
+                        accY += dragAmount.y
+                        val w = latestWidget
+                        val stepW = (cellW + gapPx).coerceAtLeast(1f)
+                        val stepH = (cellH + gapPx).coerceAtLeast(1f)
+                        val desiredX = w.x + accX / stepW
+                        val desiredY = w.y + accY / stepH
+                        val snapped = GridMath.findNearestValidPos(
+                            canvas = latestCanvas,
+                            desiredX = desiredX,
+                            desiredY = desiredY,
+                            w = w.w,
+                            h = w.h,
+                            ignoreWidgetId = w.id,
+                        )
+                        if (snapped != null) {
+                            lastValid = snapped
+                            latestOnDragUpdate(ActiveEditDrag(w.id, false, snapped, true))
+                        } else {
+                            val clamped = GridRect(
+                                x = desiredX.roundToInt().coerceIn(0, (latestCanvas.cols - w.w).coerceAtLeast(0)),
+                                y = desiredY.roundToInt().coerceIn(0, (latestCanvas.rows - w.h).coerceAtLeast(0)),
+                                w = w.w,
+                                h = w.h,
+                            )
+                            latestOnDragUpdate(ActiveEditDrag(w.id, false, clamped, false))
+                        }
+                    },
+                )
+            },
+    ) {
+        // Top-Left Label Badge
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(6.dp)
+                .clip(CircleShape)
+                .background(if (selected) p.accentPrimary else p.deckElevated.copy(alpha = 0.92f))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = "${GridMath.widgetLabel(widget.type)} ${liveRect.w}×${liveRect.h}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (selected) Color.White else p.inkPrimary,
+                maxLines = 1,
+            )
+        }
+
+        if (selected) {
+            // Top-Right Config & Delete Action Pills
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(p.accentSecondary)
+                        .clickable { onOpenConfig() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(p.accentDanger)
+                        .clickable { onDelete() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            // Bottom-Right Drag-to-Resize Handle
+            val (minW, minH) = GridMath.minSize(widget.type, isLandscape)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(topStart = 12.dp, bottomEnd = 18.dp))
+                    .background(p.accentPrimary)
+                    .pointerInput(widget.id, cellW, cellH, isLandscape) {
+                        var accX = 0f
+                        var accY = 0f
+                        var lastValid: GridRect? = null
+                        detectDragGestures(
+                            onDragStart = {
+                                accX = 0f
+                                accY = 0f
+                                lastValid = GridRect(latestWidget.x, latestWidget.y, latestWidget.w, latestWidget.h)
+                            },
+                            onDragEnd = {
+                                val commit = lastValid
+                                if (commit != null) {
+                                    latestOnCommitRect(commit)
+                                } else {
+                                    latestOnDragUpdate(null)
+                                }
+                            },
+                            onDragCancel = { latestOnDragUpdate(null) },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                accX += dragAmount.x
+                                accY += dragAmount.y
+                                val w = latestWidget
+                                val stepW = (cellW + gapPx).coerceAtLeast(1f)
+                                val stepH = (cellH + gapPx).coerceAtLeast(1f)
+                                val nextW = (w.w + accX / stepW).roundToInt()
+                                    .coerceIn(minW, (latestCanvas.cols - w.x).coerceAtLeast(minW))
+                                val nextH = (w.h + accY / stepH).roundToInt()
+                                    .coerceIn(minH, (latestCanvas.rows - w.y).coerceAtLeast(minH))
+                                val cand = GridRect(w.x, w.y, nextW, nextH)
+                                val ok = GridMath.canPlace(latestCanvas, cand, w.id)
+                                if (ok) lastValid = cand
+                                latestOnDragUpdate(ActiveEditDrag(w.id, true, cand, ok))
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = "调整大小",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}

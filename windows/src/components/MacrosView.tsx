@@ -28,24 +28,9 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { GlassSelect, type GlassSelectOption } from '@/components/GlassSelect';
-import { ProcessMatcherBar } from '@/components/ProcessMatcherBar';
-import type { CustomButton, MacroActionType, SceneProfile } from '@/types';
+import type { CustomButton, MacroActionType, MacroGroup } from '@/types';
 
-interface MacrosViewProps {
-  profiles: SceneProfile[];
-  activeProfileId: string;
-  autoSwitchProfiles: boolean;
-  onSaveProfiles: (
-    profiles: SceneProfile[],
-    activeProfileId: string,
-  ) => Promise<void>;
-  onToggleAutoSwitch: (
-    enabled: boolean,
-    activeProfileId?: string,
-  ) => Promise<void>;
-}
-
-const ACTION_LABELS: Record<MacroActionType, string> = {
+export const ACTION_LABELS: Record<MacroActionType, string> = {
   launch_app: '打开 / 置顶软件',
   hotkey: '快捷键组合',
   inject_text: '输入常用 Prompt / 文本',
@@ -58,7 +43,7 @@ const ACTION_OPTIONS: GlassSelectOption<MacroActionType>[] = (
   Object.entries(ACTION_LABELS) as [MacroActionType, string][]
 ).map(([value, label]) => ({ value, label }));
 
-const COLOR_OPTIONS: GlassSelectOption<string>[] = [
+export const BUTTON_COLOR_OPTIONS: GlassSelectOption<string>[] = [
   { value: 'neutral', label: '柔和中性', dotClassName: 'bg-slate-400' },
   { value: 'primary', label: '主色高亮', dotClassName: 'bg-blue-500' },
   { value: 'secondary', label: '靛紫强调', dotClassName: 'bg-indigo-500' },
@@ -74,68 +59,31 @@ const COLOR_STYLES: Record<string, string> = {
   neutral: 'border-[var(--hairline)] bg-[var(--surface-card)]',
 };
 
-interface ActiveDrag {
-  btn: CustomButton;
-  width: number;
-  height: number;
-  dropping: boolean;
+interface ButtonEditorDialogProps {
+  button: CustomButton | null;
+  title: string;
+  onClose: () => void;
+  onSave: (button: CustomButton) => void | Promise<void>;
 }
 
-export function MacrosView({
-  profiles,
-  activeProfileId,
-  autoSwitchProfiles,
-  onSaveProfiles,
-  onToggleAutoSwitch,
-}: MacrosViewProps) {
-  const [selectedProfileId, setSelectedProfileId] = useState(
-    activeProfileId || profiles[0]?.id || '',
-  );
-  const lastSyncedActiveRef = useRef(activeProfileId);
-  const [autoSwitch, setAutoSwitch] = useState(autoSwitchProfiles);
-  const autoSwitchRef = useRef(autoSwitch);
-  autoSwitchRef.current = autoSwitch;
-  const lastSyncedAutoRef = useRef(autoSwitchProfiles);
-
-  const [editingBtn, setEditingBtn] = useState<CustomButton | null>(null);
-  const [isNewBtn, setIsNewBtn] = useState(false);
+export function ButtonEditorDialog({
+  button,
+  title,
+  onClose,
+  onSave,
+}: ButtonEditorDialogProps) {
+  const [draft, setDraft] = useState<CustomButton | null>(button);
   const [recordingKey, setRecordingKey] = useState(false);
-
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [profileName, setProfileName] = useState('');
-  const [profileProcs, setProfileProcs] = useState<string[]>([]);
-
-  // Pointer-based drag-and-drop state with smooth FLIP sibling glide & zero-flash landing
-  const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
-  const [dragOrder, setDragOrder] = useState<CustomButton[] | null>(null);
-  const [justDroppedId, setJustDroppedId] = useState<string | null>(null);
-  const gridRef = useRef<HTMLDivElement>(null);
-  const ghostRef = useRef<HTMLDivElement>(null);
-  const ghostVeilRef = useRef<HTMLDivElement>(null);
-  const ghostAnimRef = useRef<Animation | null>(null);
-  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
-  const runningAnimsRef = useRef<Map<string, Animation>>(new Map());
-  const dragOrderRef = useRef<CustomButton[] | null>(null);
-  const draggingIdRef = useRef<string | null>(null);
-  const dragPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const settlingRef = useRef(false);
   const recordingRef = useRef(false);
 
   useEffect(() => {
-    if (autoSwitchProfiles === lastSyncedAutoRef.current) return;
-    lastSyncedAutoRef.current = autoSwitchProfiles;
-    setAutoSwitch(autoSwitchProfiles);
-  }, [autoSwitchProfiles]);
-
-  // When sync/auto-switch is ON, follow scene switches from phone or foreground window immediately
-  useEffect(() => {
-    if (activeProfileId === lastSyncedActiveRef.current) return;
-    lastSyncedActiveRef.current = activeProfileId;
-    if (autoSwitchRef.current && activeProfileId) {
-      setSelectedProfileId(activeProfileId);
+    setDraft(button ? { ...button, steps: [...(button.steps || [])] } : null);
+    if (!button && recordingRef.current) {
+      recordingRef.current = false;
+      setRecordingKey(false);
+      void invoke('cancel_hotkey_recording');
     }
-  }, [activeProfileId]);
+  }, [button]);
 
   useEffect(() => {
     return () => {
@@ -159,179 +107,6 @@ export function MacrosView({
     return () => window.removeEventListener('blur', onBlur);
   }, [recordingKey]);
 
-  const currentProfile = useMemo(
-    () => profiles.find((p) => p.id === selectedProfileId) || profiles[0],
-    [profiles, selectedProfileId],
-  );
-
-  const displayedButtons = dragOrder ?? currentProfile?.buttons ?? [];
-
-  // FLIP animation: smoothly glide displaced cards from their previous visual rect to new grid cell
-  useLayoutEffect(() => {
-    if (prevRectsRef.current.size === 0) return;
-    const prevMap = prevRectsRef.current;
-    prevRectsRef.current = new Map();
-    const draggedId = draggingIdRef.current;
-
-    cardRefs.current.forEach((el, id) => {
-      if (id === draggedId) return;
-      const prev = prevMap.get(id);
-      if (!prev) return;
-
-      const existing = runningAnimsRef.current.get(id);
-      if (existing) {
-        existing.cancel();
-        runningAnimsRef.current.delete(id);
-      }
-
-      const next = el.getBoundingClientRect();
-      const dx = prev.left - next.left;
-      const dy = prev.top - next.top;
-      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
-
-      const anim = el.animate(
-        [
-          { transform: `translate3d(${dx}px, ${dy}px, 0)` },
-          { transform: 'translate3d(0, 0, 0)' },
-        ],
-        {
-          duration: 280,
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-        },
-      );
-      runningAnimsRef.current.set(id, anim);
-      anim.onfinish = () => {
-        if (runningAnimsRef.current.get(id) === anim) {
-          runningAnimsRef.current.delete(id);
-        }
-      };
-    });
-  }, [dragOrder]);
-
-  // Smooth pickup pop (animates independent CSS `scale` so `translate3d` tracks cursor with 0ms lag)
-  useLayoutEffect(() => {
-    if (!activeDrag || activeDrag.dropping) return;
-    const el = ghostRef.current;
-    if (!el) return;
-    const { x, y } = dragPosRef.current;
-    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    ghostAnimRef.current?.cancel();
-    ghostAnimRef.current = el.animate(
-      [
-        {
-          scale: '1',
-          boxShadow:
-            '0 0 0 0px rgba(0,122,255,0), 0 4px 12px rgba(15,23,42,0.08)',
-        },
-        {
-          scale: '1.035',
-          boxShadow:
-            '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)',
-        },
-      ],
-      {
-        duration: 140,
-        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-        fill: 'forwards',
-      },
-    );
-  }, [activeDrag?.btn.id]);
-
-  const persist = async (
-    nextProfiles: SceneProfile[],
-    nextActiveId = activeProfileId,
-  ): Promise<boolean> => {
-    try {
-      await onSaveProfiles(nextProfiles, nextActiveId);
-      return true;
-    } catch (e) {
-      toast.error(`保存失败: ${String(e)}`);
-      return false;
-    }
-  };
-
-  const handleToggleAutoSwitch = async (checked: boolean) => {
-    setAutoSwitch(checked);
-    lastSyncedAutoRef.current = checked;
-    if (checked && selectedProfileId) {
-      lastSyncedActiveRef.current = selectedProfileId;
-    }
-    try {
-      await onToggleAutoSwitch(
-        checked,
-        checked ? selectedProfileId || activeProfileId : undefined,
-      );
-      toast.success(
-        checked
-          ? '已开启联动切换（电脑与手机双向同步，并跟随前台窗口）'
-          : '已关闭联动切换（电脑与手机各自独立切换，互不影响）',
-      );
-    } catch (e) {
-      setAutoSwitch(autoSwitchProfiles);
-      lastSyncedAutoRef.current = autoSwitchProfiles;
-      toast.error(`切换失败: ${String(e)}`);
-    }
-  };
-
-  const handleSetActiveProfile = (id: string) => {
-    setSelectedProfileId(id);
-    if (autoSwitch) {
-      lastSyncedActiveRef.current = id;
-      void persist(profiles, id);
-    }
-  };
-
-  const handleCreateProfile = async () => {
-    const trimmed = profileName.trim();
-    if (!trimmed) {
-      toast.error('请填写场景名称');
-      return;
-    }
-    const id = `scene-${Date.now()}`;
-    const next: SceneProfile = {
-      id,
-      name: trimmed,
-      icon: 'sparkles',
-      matchProcesses: profileProcs,
-      buttons: [],
-    };
-    const updated = [...profiles, next];
-    setSelectedProfileId(id);
-    setProfileModalOpen(false);
-    setProfileName('');
-    setProfileProcs([]);
-    const nextActive = autoSwitch ? id : activeProfileId;
-    if (autoSwitch) lastSyncedActiveRef.current = id;
-    if (await persist(updated, nextActive)) {
-      toast.success(`已创建场景「${trimmed}」`);
-    }
-  };
-
-  const handleDeleteProfile = async (id: string) => {
-    if (profiles.length <= 1) {
-      toast.info('至少保留一个场景');
-      return;
-    }
-    const updated = profiles.filter((p) => p.id !== id);
-    const fallbackId = updated[0].id;
-    if (selectedProfileId === id) {
-      setSelectedProfileId(fallbackId);
-    }
-    const nextActive =
-      id === activeProfileId || autoSwitch ? fallbackId : activeProfileId;
-    if (await persist(updated, nextActive)) {
-      toast.success('已删除场景');
-    }
-  };
-
-  const handleUpdateMatchProcesses = (list: string[]) => {
-    if (!currentProfile) return;
-    const updated = profiles.map((p) =>
-      p.id === currentProfile.id ? { ...p, matchProcesses: list } : p,
-    );
-    void persist(updated);
-  };
-
   const stopRecordingHotkey = () => {
     if (recordingRef.current) {
       recordingRef.current = false;
@@ -352,7 +127,7 @@ export function MacrosView({
     try {
       const chord = await invoke<string | null>('record_hotkey_once');
       if (chord && chord.trim()) {
-        setEditingBtn((prev) => (prev ? { ...prev, target: chord } : prev));
+        setDraft((prev) => (prev ? { ...prev, target: chord } : prev));
         toast.success(`已录制快捷键：${chord}`);
       }
     } catch (e) {
@@ -363,13 +138,325 @@ export function MacrosView({
     }
   };
 
-  const closeEditDialog = () => {
+  const pickExecutable = async () => {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: '可执行文件', extensions: ['exe', 'bat', 'cmd', 'lnk'] }],
+    });
+    if (typeof selected === 'string' && draft) {
+      setDraft({ ...draft, target: selected });
+    }
+  };
+
+  const handleClose = () => {
     stopRecordingHotkey();
-    setEditingBtn(null);
+    onClose();
+  };
+
+  const handleConfirm = async () => {
+    if (!draft) return;
+    if (!draft.label.trim() || !draft.target.trim()) {
+      toast.error('请填写按键名称与目标内容');
+      return;
+    }
+    stopRecordingHotkey();
+    await onSave(draft);
+  };
+
+  return (
+    <GlassDialog
+      open={Boolean(draft)}
+      onOpenChange={(o) => {
+        if (!o) handleClose();
+      }}
+    >
+      <GlassDialogContent className="w-[min(34rem,calc(100%-2rem))]!">
+        <GlassDialogTitle>{title}</GlassDialogTitle>
+        {draft && (
+          <div className="space-y-3 py-1">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="mb-1 text-[12px] text-[var(--text-muted)]">名称</div>
+                <GlassInput
+                  size="sm"
+                  clearable={false}
+                  value={draft.label}
+                  onValueChange={(v) => setDraft({ ...draft, label: v })}
+                  placeholder="如：打开 VS Code"
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <div className="mb-1 text-[12px] text-[var(--text-muted)]">副标题</div>
+                <GlassInput
+                  size="sm"
+                  clearable={false}
+                  value={draft.subtitle}
+                  onValueChange={(v) => setDraft({ ...draft, subtitle: v })}
+                  placeholder="如：Ctrl+Shift+P"
+                  className="w-full"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="mb-1 text-[12px] text-[var(--text-muted)]">动作类型</div>
+                <GlassSelect<MacroActionType>
+                  aria-label="动作类型"
+                  value={draft.actionType}
+                  onValueChange={(actionType) => {
+                    stopRecordingHotkey();
+                    setDraft({ ...draft, actionType });
+                  }}
+                  options={ACTION_OPTIONS}
+                />
+              </div>
+              <div>
+                <div className="mb-1 text-[12px] text-[var(--text-muted)]">色系</div>
+                <GlassSelect
+                  aria-label="色系"
+                  value={draft.color}
+                  onValueChange={(color) => setDraft({ ...draft, color })}
+                  options={BUTTON_COLOR_OPTIONS}
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1 text-[12px] text-[var(--text-muted)]">
+                {draft.actionType === 'launch_app'
+                  ? '软件路径 / 命令名'
+                  : draft.actionType === 'hotkey'
+                    ? '快捷键组合（支持 F1、Win+Shift+S 等系统/全局快捷键）'
+                    : draft.actionType === 'inject_text'
+                      ? '待输入文本 / Prompt'
+                      : '目标命令或动作 ID'}
+              </div>
+              <div className="flex items-center gap-2">
+                <GlassInput
+                  size="sm"
+                  clearable={false}
+                  readOnly={recordingKey}
+                  value={recordingKey ? '请直接按下组合键（Esc 取消）...' : draft.target}
+                  onValueChange={(v) => {
+                    if (!recordingKey) {
+                      setDraft({ ...draft, target: v });
+                    }
+                  }}
+                  placeholder="输入路径、快捷键或文本"
+                  className={`w-full min-w-0 flex-1 ${
+                    recordingKey ? 'ring-2 ring-[#007AFF]/60' : ''
+                  }`}
+                  inputClassName={recordingKey ? 'text-[var(--accent)] font-medium' : 'font-mono'}
+                />
+                {draft.actionType === 'hotkey' && (
+                  <GlassButton
+                    size="sm"
+                    material={recordingKey ? 'tinted' : 'clear'}
+                    onClick={() => void startRecordingHotkey()}
+                    icon={<Keyboard />}
+                    iconPosition="start"
+                    className={recordingKey ? 'bg-rose-500 text-white' : undefined}
+                  >
+                    {recordingKey ? '取消录制' : '录制快捷键'}
+                  </GlassButton>
+                )}
+                {draft.actionType === 'launch_app' && (
+                  <GlassButton
+                    size="sm"
+                    onClick={() => void pickExecutable()}
+                    icon={<FolderOpen />}
+                    iconPosition="start"
+                  >
+                    选择文件
+                  </GlassButton>
+                )}
+              </div>
+            </div>
+
+            {draft.actionType === 'inject_text' && (
+              <div className="pt-1">
+                <Switch
+                  size="sm"
+                  color="#007AFF"
+                  checked={draft.autoEnter}
+                  onChange={(checked) => setDraft({ ...draft, autoEnter: checked })}
+                  label="注入文本后自动按回车"
+                />
+              </div>
+            )}
+
+            <GlassDialogFooter>
+              <GlassButton size="md" material="clear" onClick={handleClose}>
+                取消
+              </GlassButton>
+              <GlassButton
+                size="md"
+                material="tinted"
+                onClick={() => void handleConfirm()}
+                icon={<Save />}
+                iconPosition="start"
+                className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+              >
+                保存按键
+              </GlassButton>
+            </GlassDialogFooter>
+          </div>
+        )}
+      </GlassDialogContent>
+    </GlassDialog>
+  );
+}
+
+interface MacroGroupsEditorProps {
+  macroGroups: MacroGroup[];
+  initialGroupId?: string;
+  onSaveMacroGroups: (groups: MacroGroup[]) => Promise<void>;
+}
+
+interface ActiveDrag {
+  btn: CustomButton;
+  width: number;
+  height: number;
+  dropping: boolean;
+}
+
+export function MacroGroupsEditor({
+  macroGroups,
+  initialGroupId,
+  onSaveMacroGroups,
+}: MacroGroupsEditorProps) {
+  const [selectedGroupId, setSelectedGroupId] = useState(
+    initialGroupId || macroGroups[0]?.id || '',
+  );
+  const [editingBtn, setEditingBtn] = useState<CustomButton | null>(null);
+  const [isNewBtn, setIsNewBtn] = useState(false);
+
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [groupName, setGroupName] = useState('');
+
+  const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
+  const [dragOrder, setDragOrder] = useState<CustomButton[] | null>(null);
+  const [justDroppedId, setJustDroppedId] = useState<string | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const ghostVeilRef = useRef<HTMLDivElement>(null);
+  const ghostAnimRef = useRef<Animation | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const runningAnimsRef = useRef<Map<string, Animation>>(new Map());
+  const dragOrderRef = useRef<CustomButton[] | null>(null);
+  const draggingIdRef = useRef<string | null>(null);
+  const dragPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const settlingRef = useRef(false);
+
+  useEffect(() => {
+    if (initialGroupId && macroGroups.some((g) => g.id === initialGroupId)) {
+      setSelectedGroupId(initialGroupId);
+    }
+  }, [initialGroupId, macroGroups]);
+
+  const currentGroup = useMemo(
+    () => macroGroups.find((g) => g.id === selectedGroupId) || macroGroups[0],
+    [macroGroups, selectedGroupId],
+  );
+
+  const displayedButtons = dragOrder ?? currentGroup?.buttons ?? [];
+
+  useLayoutEffect(() => {
+    if (prevRectsRef.current.size === 0) return;
+    const prevMap = prevRectsRef.current;
+    prevRectsRef.current = new Map();
+    const draggedId = draggingIdRef.current;
+
+    cardRefs.current.forEach((el, id) => {
+      if (id === draggedId) return;
+      const prev = prevMap.get(id);
+      if (!prev) return;
+      const existing = runningAnimsRef.current.get(id);
+      if (existing) {
+        existing.cancel();
+        runningAnimsRef.current.delete(id);
+      }
+      const next = el.getBoundingClientRect();
+      const dx = prev.left - next.left;
+      const dy = prev.top - next.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+      const anim = el.animate(
+        [
+          { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+          { transform: 'translate3d(0, 0, 0)' },
+        ],
+        { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      );
+      runningAnimsRef.current.set(id, anim);
+      anim.onfinish = () => {
+        if (runningAnimsRef.current.get(id) === anim) {
+          runningAnimsRef.current.delete(id);
+        }
+      };
+    });
+  }, [dragOrder]);
+
+  useLayoutEffect(() => {
+    if (!activeDrag || activeDrag.dropping) return;
+    const el = ghostRef.current;
+    if (!el) return;
+    const { x, y } = dragPosRef.current;
+    el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    ghostAnimRef.current?.cancel();
+    ghostAnimRef.current = el.animate(
+      [
+        { scale: '1', boxShadow: '0 0 0 0px rgba(0,122,255,0), 0 4px 12px rgba(15,23,42,0.08)' },
+        { scale: '1.035', boxShadow: '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)' },
+      ],
+      { duration: 140, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+    );
+  }, [activeDrag?.btn.id]);
+
+  const persist = async (nextGroups: MacroGroup[]): Promise<boolean> => {
+    try {
+      await onSaveMacroGroups(nextGroups);
+      return true;
+    } catch (e) {
+      toast.error(`保存按键组失败: ${String(e)}`);
+      return false;
+    }
+  };
+
+  const handleCreateGroup = async () => {
+    const trimmed = groupName.trim();
+    if (!trimmed) {
+      toast.error('请填写按键组名称');
+      return;
+    }
+    const id = `group-${Date.now()}`;
+    const next: MacroGroup = { id, name: trimmed, icon: 'sparkles', buttons: [] };
+    const updated = [...macroGroups, next];
+    setSelectedGroupId(id);
+    setGroupModalOpen(false);
+    setGroupName('');
+    if (await persist(updated)) {
+      toast.success(`已创建共享按键组「${trimmed}」`);
+    }
+  };
+
+  const handleDeleteGroup = async (id: string) => {
+    if (macroGroups.length <= 1) {
+      toast.info('至少保留一个按键组');
+      return;
+    }
+    const updated = macroGroups.filter((g) => g.id !== id);
+    if (selectedGroupId === id) {
+      setSelectedGroupId(updated[0].id);
+    }
+    if (await persist(updated)) {
+      toast.success('已删除按键组');
+    }
   };
 
   const openNewButton = () => {
-    stopRecordingHotkey();
     setIsNewBtn(true);
     setEditingBtn({
       id: `btn-${Date.now()}`,
@@ -385,49 +472,35 @@ export function MacrosView({
     });
   };
 
-  const openEditButton = (btn: CustomButton) => {
-    stopRecordingHotkey();
-    setIsNewBtn(false);
-    setEditingBtn({ ...btn, steps: [...(btn.steps || [])] });
-  };
-
-  const handleSaveButton = async () => {
-    if (!currentProfile || !editingBtn) return;
-    if (!editingBtn.label.trim() || !editingBtn.target.trim()) {
-      toast.error('请填写按键名称与目标内容');
-      return;
-    }
-    stopRecordingHotkey();
-    const updated = profiles.map((p) => {
-      if (p.id !== currentProfile.id) return p;
+  const handleSaveButton = async (btn: CustomButton) => {
+    if (!currentGroup) return;
+    const updated = macroGroups.map((g) => {
+      if (g.id !== currentGroup.id) return g;
       const buttons = isNewBtn
-        ? [...p.buttons, editingBtn]
-        : p.buttons.map((b) => (b.id === editingBtn.id ? editingBtn : b));
-      return { ...p, buttons };
+        ? [...g.buttons, btn]
+        : g.buttons.map((b) => (b.id === btn.id ? btn : b));
+      return { ...g, buttons };
     });
     setEditingBtn(null);
     if (await persist(updated)) {
-      toast.success('按键已保存并同步到手机');
+      toast.success('按键已保存并同步到在线设备');
     }
   };
 
   const handleDeleteButton = async (btnId: string) => {
-    if (!currentProfile) return;
-    const updated = profiles.map((p) =>
-      p.id === currentProfile.id
-        ? { ...p, buttons: p.buttons.filter((b) => b.id !== btnId) }
-        : p,
+    if (!currentGroup) return;
+    const updated = macroGroups.map((g) =>
+      g.id === currentGroup.id
+        ? { ...g, buttons: g.buttons.filter((b) => b.id !== btnId) }
+        : g,
     );
     if (await persist(updated)) {
       toast.success('已移除按键');
     }
   };
 
-  const startCardPointerDrag = (
-    e: ReactPointerEvent<HTMLDivElement>,
-    btn: CustomButton,
-  ) => {
-    if (e.button !== 0 || !currentProfile || settlingRef.current) return;
+  const startCardPointerDrag = (e: ReactPointerEvent<HTMLDivElement>, btn: CustomButton) => {
+    if (e.button !== 0 || !currentGroup || settlingRef.current) return;
     if ((e.target as HTMLElement).closest('button')) return;
 
     const cardEl = cardRefs.current.get(btn.id);
@@ -437,9 +510,9 @@ export function MacrosView({
     const startY = e.clientY;
     const offsetX = startX - rect.left;
     const offsetY = startY - rect.top;
-    const initialButtons = [...currentProfile.buttons];
+    const initialButtons = [...currentGroup.buttons];
     const initialIds = initialButtons.map((b) => b.id).join(',');
-    const profileId = currentProfile.id;
+    const groupId = currentGroup.id;
 
     let dragging = false;
     let slotRects: DOMRect[] = [];
@@ -457,7 +530,6 @@ export function MacrosView({
         setJustDroppedId(null);
         document.body.style.userSelect = 'none';
         startScrollTop = gridRef.current?.scrollTop ?? 0;
-        // Snapshot static grid cell rects once so FLIP-animated cards never cause hit-test oscillation
         slotRects = initialButtons.map((b) => {
           const el = cardRefs.current.get(b.id);
           return el ? el.getBoundingClientRect() : new DOMRect();
@@ -466,12 +538,7 @@ export function MacrosView({
         dragPosRef.current = { x: gx, y: gy };
         dragOrderRef.current = [...initialButtons];
         setDragOrder(dragOrderRef.current);
-        setActiveDrag({
-          btn,
-          width: rect.width,
-          height: rect.height,
-          dropping: false,
-        });
+        setActiveDrag({ btn, width: rect.width, height: rect.height, dropping: false });
         return;
       }
 
@@ -482,33 +549,23 @@ export function MacrosView({
 
       const list = dragOrderRef.current;
       if (!list || slotRects.length !== list.length) return;
-
       const scrollDelta = (gridRef.current?.scrollTop ?? 0) - startScrollTop;
       const testY = ev.clientY + scrollDelta;
 
       let targetIdx = -1;
       for (let i = 0; i < slotRects.length; i++) {
         const r = slotRects[i];
-        if (
-          ev.clientX >= r.left &&
-          ev.clientX <= r.right &&
-          testY >= r.top &&
-          testY <= r.bottom
-        ) {
+        if (ev.clientX >= r.left && ev.clientX <= r.right && testY >= r.top && testY <= r.bottom) {
           targetIdx = i;
           break;
         }
       }
-
       if (targetIdx < 0) return;
       const fromIdx = list.findIndex((b) => b.id === btn.id);
       if (fromIdx < 0 || fromIdx === targetIdx) return;
 
-      // Capture live visual rects BEFORE React commits the new grid order (FLIP: First)
       const snap = new Map<string, DOMRect>();
-      cardRefs.current.forEach((el, id) => {
-        snap.set(id, el.getBoundingClientRect());
-      });
+      cardRefs.current.forEach((el, id) => snap.set(id, el.getBoundingClientRect()));
       prevRectsRef.current = snap;
 
       const next = [...list];
@@ -523,24 +580,17 @@ export function MacrosView({
       window.removeEventListener('pointerup', finishDrag);
       window.removeEventListener('pointercancel', finishDrag);
       document.body.style.userSelect = '';
-
       if (!dragging) return;
 
       const finalOrder = dragOrderRef.current;
       const orderChanged = Boolean(
         finalOrder && finalOrder.map((b) => b.id).join(',') !== initialIds,
       );
-
       const savePromise =
         orderChanged && finalOrder
-          ? persist(
-              profiles.map((p) =>
-                p.id === profileId ? { ...p, buttons: finalOrder } : p,
-              ),
-            )
+          ? persist(macroGroups.map((g) => (g.id === groupId ? { ...g, buttons: finalOrder } : g)))
           : Promise.resolve(false);
 
-      // Smoothly glide the floating card down into its exact unscaled destination slot
       const ghostEl = ghostRef.current;
       const veilEl = ghostVeilRef.current;
       const destRect = cardRefs.current.get(btn.id)?.getBoundingClientRect();
@@ -551,45 +601,21 @@ export function MacrosView({
         ghostEl && destRect
           ? new Promise<void>((resolve) => {
               const { x, y } = dragPosRef.current;
-              const computed = window.getComputedStyle(ghostEl);
-              const startScale =
-                computed.scale && computed.scale !== 'none'
-                  ? computed.scale
-                  : '1.035';
-              const startShadow =
-                computed.boxShadow && computed.boxShadow !== 'none'
-                  ? computed.boxShadow
-                  : '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)';
               ghostAnimRef.current?.cancel();
               ghostAnimRef.current = null;
-
               if (veilEl) {
                 veilEl.animate([{ opacity: 0.92 }, { opacity: 0 }], {
-                  duration: 210,
+                  duration: 200,
                   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                   fill: 'forwards',
                 });
               }
-
               const anim = ghostEl.animate(
                 [
-                  {
-                    transform: `translate3d(${x}px, ${y}px, 0)`,
-                    scale: startScale,
-                    boxShadow: startShadow,
-                  },
-                  {
-                    transform: `translate3d(${destRect.left}px, ${destRect.top}px, 0)`,
-                    scale: '1',
-                    boxShadow:
-                      '0 0 0 0px rgba(0,122,255,0), 0 0 0 rgba(15,23,42,0)',
-                  },
+                  { transform: `translate3d(${x}px, ${y}px, 0)`, scale: '1.035' },
+                  { transform: `translate3d(${destRect.left}px, ${destRect.top}px, 0)`, scale: '1' },
                 ],
-                {
-                  duration: 210,
-                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-                  fill: 'forwards',
-                },
+                { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
               );
               anim.onfinish = () => resolve();
               anim.oncancel = () => resolve();
@@ -597,7 +623,6 @@ export function MacrosView({
           : Promise.resolve();
 
       void landPromise.then(() => {
-        // Atomic same-frame handoff: ghost unmounts & real card flips visibility: hidden -> visible at opacity 1
         setJustDroppedId(btn.id);
         setActiveDrag(null);
         draggingIdRef.current = null;
@@ -615,25 +640,14 @@ export function MacrosView({
     window.addEventListener('pointercancel', finishDrag);
   };
 
-  const pickExecutable = async () => {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: '可执行文件', extensions: ['exe', 'bat', 'cmd', 'lnk'] }],
-    });
-    if (typeof selected === 'string' && editingBtn) {
-      setEditingBtn({ ...editingBtn, target: selected });
-    }
-  };
-
   return (
-    <div className="flex h-full gap-4">
-      {/* Left Scene Rail */}
-      <div className="flex w-60 shrink-0 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
+    <div className="flex min-h-0 flex-1 gap-4">
+      <div className="flex w-56 shrink-0 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
         <div className="flex items-center justify-between">
-          <span className="text-[13px] font-semibold">多场景列表</span>
+          <span className="text-[13px] font-semibold">共享按键组</span>
           <GlassButton
             size="sm"
-            onClick={() => setProfileModalOpen(true)}
+            onClick={() => setGroupModalOpen(true)}
             icon={<Plus />}
             iconPosition="start"
           >
@@ -642,40 +656,30 @@ export function MacrosView({
         </div>
 
         <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
-          {profiles.map((p) => {
-            const selected = p.id === currentProfile?.id;
-            const liveActive = autoSwitch && p.id === activeProfileId;
+          {macroGroups.map((g) => {
+            const selected = g.id === currentGroup?.id;
             return (
               <div
-                key={p.id}
-                onClick={() => handleSetActiveProfile(p.id)}
+                key={g.id}
+                onClick={() => setSelectedGroupId(g.id)}
                 className={`group flex cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-[13px] transition ${
                   selected
                     ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
                     : 'hover:bg-black/5 dark:hover:bg-white/5'
                 }`}
               >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      liveActive ? 'bg-emerald-500' : 'bg-transparent'
-                    }`}
-                  />
-                  <span className="truncate">{p.name}</span>
-                </div>
+                <span className="truncate">{g.name}</span>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] opacity-65 tabular-nums">
-                    {p.buttons.length}
-                  </span>
-                  {profiles.length > 1 && (
+                  <span className="text-[11px] opacity-65 tabular-nums">{g.buttons.length}</span>
+                  {macroGroups.length > 1 && (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        void handleDeleteProfile(p.id);
+                        void handleDeleteGroup(g.id);
                       }}
                       className="opacity-0 transition group-hover:opacity-80 hover:text-rose-500"
-                      aria-label="删除场景"
+                      aria-label="删除按键组"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -685,61 +689,30 @@ export function MacrosView({
             );
           })}
         </div>
-
-        <div className="border-t border-[var(--hairline)] pt-3">
-          <Switch
-            size="sm"
-            color="#007AFF"
-            checked={autoSwitch}
-            onChange={(checked) => void handleToggleAutoSwitch(checked)}
-            label="跟随前台窗口切换"
-          />
-        </div>
       </div>
 
-      {/* Right Buttons Matrix */}
       <div className="flex min-w-0 flex-1 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
-        {currentProfile && (
+        {currentGroup && (
           <>
-            <div className="space-y-2.5 border-b border-[var(--hairline)] pb-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="truncate text-[15px] font-semibold">
-                    {currentProfile.name}
-                  </span>
-                  {autoSwitch && currentProfile.id === activeProfileId && (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      手机当前生效
-                    </span>
-                  )}
-                </div>
-                <GlassButton
-                  size="sm"
-                  material="tinted"
-                  onClick={openNewButton}
-                  icon={<Plus />}
-                  iconPosition="start"
-                  className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-                >
-                  添加按键
-                </GlassButton>
+            <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">
+              <div className="min-w-0">
+                <div className="truncate text-[15px] font-semibold">{currentGroup.name}</div>
               </div>
-
-              <div className="flex items-center gap-2">
-                <span className="shrink-0 text-[11.5px] text-[var(--text-muted)]">
-                  自动匹配程序
-                </span>
-                <ProcessMatcherBar
-                  processes={currentProfile.matchProcesses}
-                  onChange={handleUpdateMatchProcesses}
-                />
-              </div>
+              <GlassButton
+                size="sm"
+                material="tinted"
+                onClick={openNewButton}
+                icon={<Plus />}
+                iconPosition="start"
+                className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+              >
+                添加按键
+              </GlassButton>
             </div>
 
             <div
               ref={gridRef}
-              className="grid flex-1 grid-cols-3 content-start gap-3 overflow-y-auto px-1.5 pt-2 pb-2.5"
+              className="grid flex-1 grid-cols-3 content-start gap-3 overflow-y-auto px-1 pt-1.5 pb-2"
             >
               {displayedButtons.map((btn) => {
                 const isDragging = activeDrag?.btn.id === btn.id;
@@ -764,7 +737,7 @@ export function MacrosView({
                           ? 'border-dashed opacity-30'
                           : activeDrag || justDroppedId === btn.id
                             ? ''
-                            : 'hover:-translate-y-1 hover:shadow-[0_8px_22px_rgba(15,23,42,0.09)]'
+                            : 'hover:-translate-y-0.5 hover:shadow-[0_8px_22px_rgba(15,23,42,0.09)]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -775,7 +748,10 @@ export function MacrosView({
                       <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
                         <button
                           type="button"
-                          onClick={() => openEditButton(btn)}
+                          onClick={() => {
+                            setIsNewBtn(false);
+                            setEditingBtn(btn);
+                          }}
                           aria-label="编辑按键"
                           className="cursor-pointer rounded-lg p-1 hover:bg-black/10 dark:hover:bg-white/10"
                         >
@@ -807,7 +783,6 @@ export function MacrosView({
         )}
       </div>
 
-      {/* Floating Lifted Drag Ghost */}
       {activeDrag && (
         <div
           ref={ghostRef}
@@ -820,13 +795,11 @@ export function MacrosView({
             zIndex: 60,
             transform: `translate3d(${dragPosRef.current.x}px, ${dragPosRef.current.y}px, 0)`,
             scale: '1.035',
-            boxShadow:
-              '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)',
+            boxShadow: '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)',
             willChange: 'transform',
           }}
           className="pointer-events-none rounded-2xl"
         >
-          {/* Solid backing veil keeps ghost legible while flying over sibling cards, then fades to 0 on landing */}
           <div
             ref={ghostVeilRef}
             style={{ opacity: 0.92 }}
@@ -837,13 +810,9 @@ export function MacrosView({
               COLOR_STYLES[activeDrag.btn.color] || COLOR_STYLES.neutral
             }`}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-55" />
-                <span className="truncate text-[13px] font-semibold">
-                  {activeDrag.btn.label}
-                </span>
-              </div>
+            <div className="flex items-center gap-1.5">
+              <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-55" />
+              <span className="truncate text-[13px] font-semibold">{activeDrag.btn.label}</span>
             </div>
             <div className="mt-2 space-y-0.5">
               <div className="truncate text-[11px] text-[var(--text-muted)]">
@@ -857,200 +826,41 @@ export function MacrosView({
         </div>
       )}
 
-      {/* Edit / Add Button Dialog */}
+      <ButtonEditorDialog
+        button={editingBtn}
+        title={isNewBtn ? '添加自定义按键' : '编辑按键'}
+        onClose={() => setEditingBtn(null)}
+        onSave={handleSaveButton}
+      />
+
       <GlassDialog
-        open={Boolean(editingBtn)}
+        open={groupModalOpen}
         onOpenChange={(o) => {
-          if (!o) closeEditDialog();
+          setGroupModalOpen(o);
+          if (!o) setGroupName('');
         }}
       >
-        <GlassDialogContent className="w-[min(34rem,calc(100%-2rem))]!">
-          <GlassDialogTitle>{isNewBtn ? '添加自定义按键' : '编辑按键'}</GlassDialogTitle>
-          {editingBtn && (
-            <div className="space-y-3 py-1">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <div className="mb-1 text-[12px] text-[var(--text-muted)]">名称</div>
-                  <GlassInput
-                    size="sm"
-                    clearable={false}
-                    value={editingBtn.label}
-                    onValueChange={(v) => setEditingBtn({ ...editingBtn, label: v })}
-                    placeholder="如：打开 VS Code"
-                    className="w-full"
-                  />
-                </div>
-                <div>
-                  <div className="mb-1 text-[12px] text-[var(--text-muted)]">副标题</div>
-                  <GlassInput
-                    size="sm"
-                    clearable={false}
-                    value={editingBtn.subtitle}
-                    onValueChange={(v) => setEditingBtn({ ...editingBtn, subtitle: v })}
-                    placeholder="如：Ctrl+Shift+P"
-                    className="w-full"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <div className="mb-1 text-[12px] text-[var(--text-muted)]">动作类型</div>
-                  <GlassSelect<MacroActionType>
-                    aria-label="动作类型"
-                    value={editingBtn.actionType}
-                    onValueChange={(actionType) => {
-                      stopRecordingHotkey();
-                      setEditingBtn({ ...editingBtn, actionType });
-                    }}
-                    options={ACTION_OPTIONS}
-                  />
-                </div>
-                <div>
-                  <div className="mb-1 text-[12px] text-[var(--text-muted)]">色系</div>
-                  <GlassSelect
-                    aria-label="色系"
-                    value={editingBtn.color}
-                    onValueChange={(color) => setEditingBtn({ ...editingBtn, color })}
-                    options={COLOR_OPTIONS}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="mb-1 text-[12px] text-[var(--text-muted)]">
-                  {editingBtn.actionType === 'launch_app'
-                    ? '软件路径 / 命令名'
-                    : editingBtn.actionType === 'hotkey'
-                      ? '快捷键组合（支持 F1、Win+Shift+S 等系统/全局快捷键）'
-                      : editingBtn.actionType === 'inject_text'
-                        ? '待输入文本 / Prompt'
-                        : '目标命令或动作 ID'}
-                </div>
-                <div className="flex items-center gap-2">
-                  <GlassInput
-                    size="sm"
-                    clearable={false}
-                    readOnly={recordingKey}
-                    value={recordingKey ? '请直接按下组合键（Esc 取消）...' : editingBtn.target}
-                    onValueChange={(v) => {
-                      if (!recordingKey) {
-                        setEditingBtn({ ...editingBtn, target: v });
-                      }
-                    }}
-                    placeholder="输入路径、快捷键或文本"
-                    className={`w-full min-w-0 flex-1 ${
-                      recordingKey ? 'ring-2 ring-[#007AFF]/60' : ''
-                    }`}
-                    inputClassName={recordingKey ? 'text-[var(--accent)] font-medium' : 'font-mono'}
-                  />
-                  {editingBtn.actionType === 'hotkey' && (
-                    <GlassButton
-                      size="sm"
-                      material={recordingKey ? 'tinted' : 'clear'}
-                      onClick={() => void startRecordingHotkey()}
-                      icon={<Keyboard />}
-                      iconPosition="start"
-                      className={
-                        recordingKey ? 'bg-rose-500 text-white' : undefined
-                      }
-                    >
-                      {recordingKey ? '取消录制' : '录制快捷键'}
-                    </GlassButton>
-                  )}
-                  {editingBtn.actionType === 'launch_app' && (
-                    <GlassButton
-                      size="sm"
-                      onClick={() => void pickExecutable()}
-                      icon={<FolderOpen />}
-                      iconPosition="start"
-                    >
-                      选择文件
-                    </GlassButton>
-                  )}
-                </div>
-              </div>
-
-              {editingBtn.actionType === 'inject_text' && (
-                <div className="pt-1">
-                  <Switch
-                    size="sm"
-                    color="#007AFF"
-                    checked={editingBtn.autoEnter}
-                    onChange={(checked) => setEditingBtn({ ...editingBtn, autoEnter: checked })}
-                    label="注入文本后自动按回车"
-                  />
-                </div>
-              )}
-
-              <GlassDialogFooter>
-                <GlassButton size="md" material="clear" onClick={closeEditDialog}>
-                  取消
-                </GlassButton>
-                <GlassButton
-                  size="md"
-                  material="tinted"
-                  onClick={() => void handleSaveButton()}
-                  icon={<Save />}
-                  iconPosition="start"
-                  className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-                >
-                  保存按键
-                </GlassButton>
-              </GlassDialogFooter>
-            </div>
-          )}
-        </GlassDialogContent>
-      </GlassDialog>
-
-      {/* New Profile Dialog */}
-      <GlassDialog
-        open={profileModalOpen}
-        onOpenChange={(o) => {
-          setProfileModalOpen(o);
-          if (!o) {
-            setProfileName('');
-            setProfileProcs([]);
-          }
-        }}
-      >
-        <GlassDialogContent className="w-[min(32rem,calc(100%-2rem))]!">
-          <GlassDialogTitle>新建场景</GlassDialogTitle>
-          <div className="space-y-3 py-1">
-            <div>
-              <div className="mb-1 text-[12px] text-[var(--text-muted)]">场景名称</div>
-              <GlassInput
-                size="sm"
-                clearable={false}
-                value={profileName}
-                onValueChange={setProfileName}
-                placeholder="场景名称（如：会议记录）"
-                className="w-full"
-              />
-            </div>
-            <div>
-              <div className="mb-1 text-[12px] text-[var(--text-muted)]">
-                自动匹配程序（可选）
-              </div>
-              <ProcessMatcherBar
-                compact
-                processes={profileProcs}
-                onChange={setProfileProcs}
-              />
-            </div>
+        <GlassDialogContent className="w-[min(28rem,calc(100%-2rem))]!">
+          <GlassDialogTitle>新建共享按键组</GlassDialogTitle>
+          <div className="py-1">
+            <div className="mb-1 text-[12px] text-[var(--text-muted)]">按键组名称</div>
+            <GlassInput
+              size="sm"
+              clearable={false}
+              value={groupName}
+              onValueChange={setGroupName}
+              placeholder="如：会议速记 / 剪辑快捷键"
+              className="w-full"
+            />
           </div>
           <GlassDialogFooter>
-            <GlassButton
-              size="md"
-              material="clear"
-              onClick={() => setProfileModalOpen(false)}
-            >
+            <GlassButton size="md" material="clear" onClick={() => setGroupModalOpen(false)}>
               取消
             </GlassButton>
             <GlassButton
               size="md"
               material="tinted"
-              onClick={() => void handleCreateProfile()}
+              onClick={() => void handleCreateGroup()}
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
             >
               创建

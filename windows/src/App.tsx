@@ -5,16 +5,11 @@ import { setGlassTempo } from '@/components/liquid-glass/engine';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { TitleBar, type NavTab } from '@/components/TitleBar';
 import { ConnectView } from '@/components/ConnectView';
-import { MacrosView } from '@/components/MacrosView';
+import { LayoutStudioView } from '@/components/layout/LayoutStudioView';
 import { VoiceView } from '@/components/VoiceView';
 import { MediaView } from '@/components/MediaView';
 import { SettingsView } from '@/components/SettingsView';
-import type {
-  AdbTunnelResult,
-  AsrConfig,
-  DashboardPayload,
-  SceneProfile,
-} from '@/types';
+import type { AdbTunnelResult, AsrConfig, DashboardPayload } from '@/types';
 
 setGlassTempo('quick');
 
@@ -55,7 +50,9 @@ export function App() {
           ? JSON.stringify({ ...payload, media: null, volume: null })
           : activeTabRef.current === 'media'
             ? JSON.stringify({ ...payload, hud: null })
-            : JSON.stringify({ ...payload, hud: null, media: null, volume: null });
+            : activeTabRef.current === 'layout'
+              ? JSON.stringify(payload)
+              : JSON.stringify({ ...payload, hud: null, media: null, volume: null });
       if (renderKey !== lastRenderKeyRef.current) {
         lastRenderKeyRef.current = renderKey;
         setData(payload);
@@ -78,15 +75,24 @@ export function App() {
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    let unlistenProfiles: (() => void) | null = null;
+    let unlistenLayout: (() => void) | null = null;
+    let unlistenDevices: (() => void) | null = null;
     let unlistenMedia: (() => void) | null = null;
-    void listen('profiles-updated', () => {
+    void listen('layout-updated', () => {
       void fetchState();
     }).then((fn) => {
-      unlistenProfiles = fn;
+      unlistenLayout = fn;
+    });
+    void listen('devices-updated', () => {
+      void fetchState();
+    }).then((fn) => {
+      unlistenDevices = fn;
     });
     void listen('media-updated', () => {
-      if (activeTabRef.current === 'media' && !document.hidden) {
+      if (
+        (activeTabRef.current === 'media' || activeTabRef.current === 'layout') &&
+        !document.hidden
+      ) {
         void fetchState();
       }
     }).then((fn) => {
@@ -95,19 +101,19 @@ export function App() {
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      unlistenProfiles?.();
+      unlistenLayout?.();
+      unlistenDevices?.();
       unlistenMedia?.();
     };
   }, [fetchState]);
 
   useEffect(() => {
-    if (activeTab === 'connect' || activeTab === 'media') {
+    if (activeTab === 'connect' || activeTab === 'media' || activeTab === 'layout') {
       lastRenderKeyRef.current = '';
       void fetchState();
     }
   }, [activeTab, fetchState]);
 
-  // Global disable default WebView2 right-click menu outside editable fields
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -150,7 +156,7 @@ export function App() {
             正在初始化 Muse Helm 中枢...
           </div>
         ) : (
-          <div className="mx-auto h-full max-w-6xl">
+          <div className={`mx-auto h-full ${activeTab === 'layout' ? 'max-w-[1440px]' : 'max-w-6xl'}`}>
             {activeTab === 'connect' && (
               <ConnectView
                 data={data}
@@ -180,32 +186,8 @@ export function App() {
               />
             )}
 
-            {activeTab === 'macros' && (
-              <MacrosView
-                profiles={data.config.profiles}
-                activeProfileId={data.config.activeProfileId}
-                autoSwitchProfiles={data.config.autoSwitchProfiles}
-                onSaveProfiles={async (
-                  profiles: SceneProfile[],
-                  activeProfileId: string,
-                ) => {
-                  await invoke('save_profiles', {
-                    profiles,
-                    activeProfileId,
-                  });
-                  await fetchState();
-                }}
-                onToggleAutoSwitch={async (
-                  enabled: boolean,
-                  activeProfileId?: string,
-                ) => {
-                  await invoke<boolean>('set_auto_switch_profiles', {
-                    enabled,
-                    activeProfileId: enabled ? activeProfileId ?? null : null,
-                  });
-                  await fetchState();
-                }}
-              />
+            {activeTab === 'layout' && (
+              <LayoutStudioView data={data} onRefreshState={fetchState} />
             )}
 
             {activeTab === 'voice' && (
