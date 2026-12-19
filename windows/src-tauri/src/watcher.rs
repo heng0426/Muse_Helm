@@ -40,6 +40,67 @@ pub fn resolve_auto_switch_profile<'a>(
     }
 }
 
+pub fn sync_foreground_hud(state: &Arc<AppState>, fg: input::ForegroundInfo) {
+    let mut profile_changed = false;
+    {
+        let manual_locked = state
+            .profile_manual_lock_until
+            .read()
+            .unwrap()
+            .map(|t| t > Utc::now())
+            .unwrap_or(false);
+
+        let mut cfg = state.config.write().unwrap();
+        if let Some(next_id) = resolve_auto_switch_profile(
+            cfg.auto_switch_profiles,
+            manual_locked,
+            &fg.process_name,
+            &cfg.active_profile_id,
+            &cfg.profiles,
+        )
+        .map(|s| s.to_string())
+        {
+            cfg.active_profile_id = next_id;
+            profile_changed = true;
+        }
+    }
+
+    if profile_changed {
+        let cfg = state.config.read().unwrap();
+        state.broadcast_event(
+            "profiles.updated",
+            serde_json::json!({
+                "profiles": cfg.profiles,
+                "activeProfileId": cfg.active_profile_id,
+                "autoSwitchProfiles": cfg.auto_switch_profiles,
+                "reason": "auto_switch",
+            }),
+        );
+    }
+
+    let (active_profile_id, auto_switch) = {
+        let cfg = state.config.read().unwrap();
+        (cfg.active_profile_id.clone(), cfg.auto_switch_profiles)
+    };
+
+    let (cpu_percent, memory_percent) = {
+        let cur = state.hud.read().unwrap();
+        (cur.cpu_percent, cur.memory_percent)
+    };
+
+    let hud = HudStats {
+        foreground_app: fg.process_name,
+        foreground_title: fg.window_title,
+        cpu_percent,
+        memory_percent,
+        elevated_warning: fg.blocked_by_uipi,
+        active_profile_id,
+        auto_switch_profiles: auto_switch,
+    };
+    *state.hud.write().unwrap() = hud.clone();
+    state.broadcast_event("hud.stats", serde_json::json!({ "hud": hud }));
+}
+
 pub fn start_background_watchers(state: Arc<AppState>) {
     // 1. Foreground window + HUD CPU/RAM + optional auto profile switching
     let st_hud = Arc::clone(&state);

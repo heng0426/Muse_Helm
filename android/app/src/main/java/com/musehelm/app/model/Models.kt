@@ -163,6 +163,16 @@ data class HudStats(
 )
 
 @Immutable
+data class SwitchableWindow(
+    val hwnd: Long,
+    val pid: Int,
+    val processName: String,
+    val windowTitle: String,
+    val isForeground: Boolean = false,
+    val isMinimized: Boolean = false,
+)
+
+@Immutable
 data class VoiceSummary(
     val engine: String = "sensevoice_local",
     val localModelReady: Boolean = false,
@@ -324,6 +334,27 @@ object ProtocolParsers {
             cloudConfigured = obj.optBoolean("cloudConfigured", false),
             glossaryCount = obj.optInt("glossaryCount", 0),
         )
+    }
+
+    fun parseSwitchableWindows(arr: JSONArray?): List<SwitchableWindow> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<SwitchableWindow>()
+        for (i in 0 until arr.length()) {
+            val w = arr.optJSONObject(i) ?: continue
+            val hwnd = w.optLong("hwnd", 0L)
+            if (hwnd == 0L) continue
+            list.add(
+                SwitchableWindow(
+                    hwnd = hwnd,
+                    pid = w.optInt("pid", 0),
+                    processName = w.optString("processName"),
+                    windowTitle = w.optString("windowTitle"),
+                    isForeground = w.optBoolean("isForeground", false),
+                    isMinimized = w.optBoolean("isMinimized", false),
+                ),
+            )
+        }
+        return list
     }
 
     fun parseSnapshot(obj: JSONObject): ConsoleSnapshot {

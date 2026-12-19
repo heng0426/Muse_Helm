@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalFoundationApi::class)
+
 package com.musehelm.app.ui.screens
 
 import android.content.res.Configuration
@@ -17,8 +19,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -118,8 +122,11 @@ fun DeckScreen(
     val pairError by vm.pairError.collectAsState()
     val updateState by vm.updater.uiState.collectAsState()
     val availableUpdate by vm.updater.availableUpdate.collectAsState()
+    val switchableWindows by vm.client.switchableWindows.collectAsState()
+    val loadingWindows by vm.client.loadingWindows.collectAsState()
 
     var showConnect by remember { mutableStateOf(!vm.prefs.hasCredentials()) }
+    var showWindowSwitcher by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var portraitTab by remember { mutableStateOf(ConsoleTab.DECK) }
     var landscapeRight by remember { mutableStateOf(LandscapeRightMode.TRACKPAD) }
@@ -127,6 +134,9 @@ fun DeckScreen(
     var shiftLocked by remember { mutableStateOf(false) }
 
     LaunchedEffect(connState) {
+        if (connState != ConnectionState.CONNECTED) {
+            showWindowSwitcher = false
+        }
         if (connState == ConnectionState.AUTH_EXPIRED) {
             vm.prefs.clearToken()
             showConnect = true
@@ -165,17 +175,31 @@ fun DeckScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    // Connection & Active Host Capsule
+                    // Connection & Active Foreground Window Capsule
+                    // Connected: Tap -> switch foreground window, Long-press -> host connect sheet
+                    // Disconnected: Tap or Long-press -> host connect sheet
                     Surface(
                         modifier = Modifier
                             .weight(if (isLandscape) 1.15f else 1f)
                             .fillMaxHeight()
                             .clip(CircleShape)
-                            .clickable {
-                                vm.noteUserInteraction()
-                                vm.haptics.buttonClick()
-                                showConnect = true
-                            },
+                            .combinedClickable(
+                                onClick = {
+                                    vm.noteUserInteraction()
+                                    vm.haptics.buttonClick()
+                                    if (connState == ConnectionState.CONNECTED) {
+                                        vm.client.requestSwitchableWindows()
+                                        showWindowSwitcher = true
+                                    } else {
+                                        showConnect = true
+                                    }
+                                },
+                                onLongClick = {
+                                    vm.noteUserInteraction()
+                                    vm.haptics.modeToggle()
+                                    showConnect = true
+                                },
+                            ),
                         shape = CircleShape,
                         color = p.deckSurface,
                         border = BorderStroke(1.dp, p.deckBorder),
@@ -212,6 +236,14 @@ fun DeckScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (connState == ConnectionState.CONNECTED) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换前台窗口",
+                                    tint = p.inkMuted.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                             if (connState == ConnectionState.CONNECTED && rttMs != null) {
                                 Text(
                                     text = "${rttMs}ms",
@@ -790,6 +822,25 @@ fun DeckScreen(
                 initialText = draftText.orEmpty(),
                 onSend = { text, withEnter -> vm.sendDraftText(text, withEnter) },
                 onDismiss = { vm.closeDraft() },
+            )
+        }
+
+        if (showWindowSwitcher) {
+            WindowSwitcherSheet(
+                windows = switchableWindows,
+                loading = loadingWindows,
+                onRefresh = {
+                    vm.noteUserInteraction()
+                    vm.haptics.buttonClick()
+                    vm.client.requestSwitchableWindows()
+                },
+                onSelect = { win ->
+                    vm.noteUserInteraction()
+                    vm.haptics.buttonClick()
+                    vm.client.focusWindow(win.hwnd, win.processName)
+                    showWindowSwitcher = false
+                },
+                onDismiss = { showWindowSwitcher = false },
             )
         }
 

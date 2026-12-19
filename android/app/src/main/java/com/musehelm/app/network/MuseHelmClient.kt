@@ -72,6 +72,12 @@ class MuseHelmClient(private val scope: CoroutineScope) {
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val errors = _errors.asSharedFlow()
 
+    private val _switchableWindows = MutableStateFlow<List<SwitchableWindow>>(emptyList())
+    val switchableWindows = _switchableWindows.asStateFlow()
+
+    private val _loadingWindows = MutableStateFlow(false)
+    val loadingWindows = _loadingWindows.asStateFlow()
+
     private val socketLock = Any()
     @Volatile
     private var ws: WebSocket? = null
@@ -214,6 +220,7 @@ class MuseHelmClient(private val scope: CoroutineScope) {
                             ws = null
                             pingJob?.cancel()
                         }
+                        _loadingWindows.value = false
                         if (code == 4401) {
                             shouldReconnect = false
                             _connectionState.value = ConnectionState.AUTH_EXPIRED
@@ -229,6 +236,7 @@ class MuseHelmClient(private val scope: CoroutineScope) {
                             ws = null
                             pingJob?.cancel()
                         }
+                        _loadingWindows.value = false
                         if (response?.code == 401) {
                             shouldReconnect = false
                             _connectionState.value = ConnectionState.AUTH_EXPIRED
@@ -324,6 +332,11 @@ class MuseHelmClient(private val scope: CoroutineScope) {
             "hud.stats" -> {
                 val hud = ProtocolParsers.parseHud(payload.optJSONObject("hud"))
                 _snapshot.value = _snapshot.value.copy(hud = hud)
+            }
+            "windows.list" -> {
+                _switchableWindows.value =
+                    ProtocolParsers.parseSwitchableWindows(payload.optJSONArray("windows"))
+                _loadingWindows.value = false
             }
             "voice.status" -> {
                 when (payload.optString("state")) {
@@ -565,5 +578,23 @@ class MuseHelmClient(private val scope: CoroutineScope) {
         if (_voiceUiState.value == VoiceUiState.ERROR) {
             _voiceUiState.value = VoiceUiState.IDLE
         }
+    }
+
+    fun requestSwitchableWindows() {
+        if (ws == null) {
+            _loadingWindows.value = false
+            return
+        }
+        _loadingWindows.value = true
+        sendJson("windows.list")
+    }
+
+    fun focusWindow(hwnd: Long, processName: String) {
+        sendJson(
+            "window.focus",
+            JSONObject()
+                .put("hwnd", hwnd)
+                .put("processName", processName),
+        )
     }
 }
