@@ -615,6 +615,31 @@ async fn handle_console_json(
         "hello" | "state.request" => {
             send_direct(tx, "state.snapshot", state.snapshot_payload());
         }
+        "windows.list" => {
+            let windows = tokio::task::spawn_blocking(input::list_switchable_windows)
+                .await
+                .unwrap_or_default();
+            send_direct(tx, "windows.list", serde_json::json!({ "windows": windows }));
+        }
+        "window.focus" => {
+            let hwnd = payload.get("hwnd").and_then(|v| v.as_i64()).unwrap_or(0);
+            let process_name = payload
+                .get("processName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let res = tokio::task::spawn_blocking(move || {
+                input::focus_window_by_hwnd(hwnd, &process_name)
+            })
+            .await
+            .unwrap_or_else(|_| Err("切换窗口任务异常".to_string()));
+            match res {
+                Ok(fg) => {
+                    crate::watcher::sync_foreground_hud(state, fg);
+                }
+                Err(e) => handle_input_error(tx, e),
+            }
+        }
         "cursor.step" => {
             let dir = payload
                 .get("direction")

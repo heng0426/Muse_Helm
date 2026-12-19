@@ -14,6 +14,7 @@ use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -40,12 +41,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CallNextHookEx, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, KillTimer, PostMessageW, PostThreadMessageW, SetForegroundWindow,
-    SetTimer, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HHOOK,
-    KBDLLHOOKSTRUCT, MSG, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WH_KEYBOARD_LL, WM_APPCOMMAND,
-    WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    AllowSetForegroundWindow, BringWindowToTop, CallNextHookEx, EnumChildWindows, EnumWindows,
+    GetAncestor, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    KillTimer, PostMessageW, PostThreadMessageW, SetForegroundWindow, SetTimer,
+    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WindowFromPoint, ASFW_ANY, GA_ROOT,
+    GWL_EXSTYLE, GW_OWNER, HHOOK, KBDLLHOOKSTRUCT, MSG, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    WH_KEYBOARD_LL, WM_APPCOMMAND, WM_KEYDOWN, WM_KEYUP, WM_MOUSEWHEEL, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -66,6 +69,17 @@ pub struct RunningAppInfo {
     pub process_name: String,
     pub window_title: String,
     pub exe_path: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchableWindowInfo {
+    pub hwnd: i64,
+    pub pid: u32,
+    pub process_name: String,
+    pub window_title: String,
+    pub is_foreground: bool,
+    pub is_minimized: bool,
 }
 
 fn process_image_path_by_pid(pid: u32) -> Option<String> {
@@ -167,6 +181,131 @@ pub fn list_running_apps() -> Vec<RunningAppInfo> {
         );
     }
     ctx.apps
+}
+
+fn is_shell_noise_window(process_name: &str, window_title: &str) -> bool {
+    let low = process_name.to_lowercase();
+    if matches!(
+        low.as_str(),
+        "textinputhost.exe"
+            | "shellexperiencehost.exe"
+            | "searchhost.exe"
+            | "startmenuexperiencehost.exe"
+            | "lockapp.exe"
+            | "nvidia overlay.exe"
+    ) {
+        return true;
+    }
+    if low == "explorer.exe"
+        && (window_title == "Program Manager"
+            || window_title.eq_ignore_ascii_case("Windows Input Experience"))
+    {
+        return true;
+    }
+    if window_title.eq_ignore_ascii_case("Microsoft Text Input Application") {
+        return true;
+    }
+    false
+}
+
+struct SwitchableWindowsCollector {
+    fg_root: HWND,
+    windows: Vec<SwitchableWindowInfo>,
+}
+
+unsafe extern "system" fn enum_switchable_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut SwitchableWindowsCollector);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+        return BOOL(1);
+    }
+    let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
+    if !owner.0.is_null() && (ex_style & WS_EX_APPWINDOW.0) == 0 {
+        return BOOL(1);
+    }
+
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut _,
+        std::mem::size_of::<u32>() as u32,
+    )
+    .is_ok()
+        && cloaked != 0
+    {
+        return BOOL(1);
+    }
+
+    let mut title_buf = [0u16; 512];
+    let title_len = GetWindowTextW(hwnd, &mut title_buf);
+    if title_len <= 0 {
+        return BOOL(1);
+    }
+    let title = String::from_utf16_lossy(&title_buf[..title_len as usize])
+        .trim()
+        .to_string();
+    if title.is_empty() {
+        return BOOL(1);
+    }
+
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let Some(process_name) = process_name_by_pid(pid) else {
+        return BOOL(1);
+    };
+
+    if is_shell_noise_window(&process_name, &title) {
+        return BOOL(1);
+    }
+
+    let is_foreground = !ctx.fg_root.0.is_null() && hwnd == ctx.fg_root;
+    let is_minimized = IsIconic(hwnd).as_bool();
+    ctx.windows.push(SwitchableWindowInfo {
+        hwnd: hwnd.0 as isize as i64,
+        pid,
+        process_name,
+        window_title: title,
+        is_foreground,
+        is_minimized,
+    });
+    BOOL(1)
+}
+
+/// Lists all Alt+Tab-style switchable desktop windows in Z-order (per window, not deduplicated
+/// by process, and keeping Muse_Helm itself when its window is visible).
+pub fn list_switchable_windows() -> Vec<SwitchableWindowInfo> {
+    let fg_root = unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            HWND::default()
+        } else {
+            let root = GetAncestor(fg, GA_ROOT);
+            if root.0.is_null() { fg } else { root }
+        }
+    };
+    let mut ctx = SwitchableWindowsCollector {
+        fg_root,
+        windows: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_switchable_windows_proc),
+            LPARAM(&mut ctx as *mut SwitchableWindowsCollector as isize),
+        );
+    }
+    // Keep the active foreground window pinned at index 0 while preserving Z-order for the rest
+    if let Some(pos) = ctx.windows.iter().position(|w| w.is_foreground) {
+        if pos > 0 {
+            let item = ctx.windows.remove(pos);
+            ctx.windows.insert(0, item);
+        }
+    }
+    ctx.windows
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -1048,7 +1187,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     BOOL(1)
 }
 
-fn force_foreground(hwnd: HWND) {
+fn force_foreground(hwnd: HWND) -> bool {
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -1062,13 +1201,137 @@ fn force_foreground(hwnd: HWND) {
             GetWindowThreadProcessId(fg, None)
         };
         let cur_tid = GetCurrentThreadId();
-        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let target_tid = GetWindowThreadProcessId(hwnd, None);
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
-        if attached {
+
+        // Fallback when host runs in tray/background and Windows enforces foreground lock:
+        // AllowSetForegroundWindow + non-activating extended ALT keyup unlocks foreground handoff.
+        if GetForegroundWindow() != hwnd {
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            send_inputs(&[INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VK_MENU,
+                        wScan: 0,
+                        dwFlags: KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }]);
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if attached_fg {
             let _ = AttachThreadInput(cur_tid, fg_tid, false);
         }
+
+        let new_fg = GetForegroundWindow();
+        let new_root = if new_fg.0.is_null() {
+            HWND::default()
+        } else {
+            GetAncestor(new_fg, GA_ROOT)
+        };
+        new_fg == hwnd || new_root == hwnd
     }
+}
+
+fn is_pid_blocked_by_uipi(pid: u32) -> bool {
+    if pid == 0 || is_self_elevated() {
+        return false;
+    }
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                let blocked = process_integrity_rid(handle)
+                    .map(|rid| rid >= SECURITY_MANDATORY_HIGH_RID as u32)
+                    .unwrap_or(false);
+                let _ = CloseHandle(handle);
+                blocked
+            }
+            Err(_) => true,
+        }
+    }
+}
+
+/// Brings a specific top-level window handle to the foreground (falling back to process name
+/// if the exact handle just closed), returning the refreshed ForegroundInfo on success.
+pub fn focus_window_by_hwnd(
+    hwnd_val: i64,
+    fallback_process_name: &str,
+) -> Result<ForegroundInfo, String> {
+    let mut target_hwnd: Option<HWND> = if hwnd_val != 0 {
+        let candidate = HWND(hwnd_val as isize as *mut core::ffi::c_void);
+        if unsafe { IsWindow(candidate).as_bool() } {
+            Some(candidate)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if target_hwnd.is_none() && !fallback_process_name.trim().is_empty() {
+        let want = fallback_process_name.trim().to_lowercase();
+        let mut ctx = EnumSearch {
+            target_lower: want,
+            found: None,
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(enum_windows_proc),
+                LPARAM(&mut ctx as *mut EnumSearch as isize),
+            );
+        }
+        target_hwnd = ctx.found;
+    }
+
+    let Some(hwnd) = target_hwnd else {
+        return Err("目标窗口已关闭或不可用".to_string());
+    };
+
+    let mut target_pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
+    }
+    let target_proc = process_name_by_pid(target_pid)
+        .unwrap_or_else(|| fallback_process_name.trim().to_string());
+
+    let fg_before = query_foreground_info();
+    let focused = force_foreground(hwnd);
+    if !focused {
+        if is_pid_blocked_by_uipi(target_pid) {
+            let label = if target_proc.is_empty() {
+                "管理员窗口".to_string()
+            } else {
+                target_proc
+            };
+            return Err(format!("UIPI_BLOCKED:{label}"));
+        }
+        if fg_before.blocked_by_uipi {
+            let label = if fg_before.process_name.is_empty() {
+                "管理员窗口".to_string()
+            } else {
+                fg_before.process_name
+            };
+            return Err(format!("UIPI_BLOCKED:{label}"));
+        }
+    }
+
+    Ok(query_foreground_info())
 }
 
 /// Walks up the process parent chain from an `msedgewebview2.exe` child PID to its host app `(pid, exe_name)`.
@@ -1482,7 +1745,7 @@ fn focus_window_by_process_name(target_lower: &str) -> bool {
             LPARAM(&mut ctx as *mut EnumSearch as isize),
         );
         if let Some(hwnd) = ctx.found {
-            force_foreground(hwnd);
+            let _ = force_foreground(hwnd);
             return true;
         }
     }
@@ -1576,5 +1839,16 @@ mod tests {
         assert_eq!(key_down & (1 << 31), 0);
         assert_ne!(key_up & (1 << 30), 0);
         assert_ne!(key_up & (1 << 31), 0);
+    }
+
+    #[test]
+    fn filters_shell_noise_while_keeping_user_and_muse_helm_windows() {
+        assert!(is_shell_noise_window("TextInputHost.exe", "Microsoft Text Input Application"));
+        assert!(is_shell_noise_window("explorer.exe", "Program Manager"));
+        assert!(is_shell_noise_window("SearchHost.exe", "Search"));
+        assert!(!is_shell_noise_window("Muse_Helm.exe", "Muse Helm"));
+        assert!(!is_shell_noise_window("Code.exe", "Muse_Helm - Visual Studio Code"));
+        assert!(!is_shell_noise_window("explorer.exe", "下载"));
+        assert!(focus_window_by_hwnd(0, "").is_err());
     }
 }

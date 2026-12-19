@@ -1,6 +1,6 @@
 [package]
 name = "muse_helm"
-version = "1.2.3"
+version = "1.3.0"
 description = "Muse_Helm - Wireless Vibe Coding Console Hub for Windows & Android"
 authors = ["Heng"]
 edition = "2021"
@@ -45,6 +45,7 @@ windows = { version = "0.58", features = [
     "Foundation_Collections",
     "Media_Control",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Security",
