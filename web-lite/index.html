@@ -62,6 +62,14 @@
       background-size: 14px 14px;
       display: flex; align-items: center; justify-content: center;
       color: var(--muted); font-size: 13px; touch-action: none; user-select: none;
+      transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+    }
+    .pad.dragging {
+      border-style: solid;
+      border-color: #10b981;
+      background-color: rgba(16, 185, 129, 0.10);
+      color: #047857;
+      font-weight: 600;
     }
     .slider { width: 100%; accent-color: var(--accent); }
     .muted { color: var(--muted); font-size: 12px; }
@@ -335,6 +343,7 @@
         }
       };
       ws.onclose = async (ev) => {
+        resetTouchpadState(false);
         document.getElementById('dot').classList.remove('ok');
         document.getElementById('status-text').textContent = '重连中...';
         clearInterval(pingTimer);
@@ -524,22 +533,127 @@
     });
     document.getElementById('btn-mouse').onclick = (e) => {
       mouseMode = !mouseMode;
+      if (!mouseMode) resetTouchpadState(false);
       e.target.classList.toggle('active', mouseMode);
       e.target.textContent = mouseMode ? '切回文字光标' : '切换临时鼠标';
-      document.getElementById('touchpad').textContent = mouseMode ? '单指移动鼠标 · 轻点左键' : '单指左右/上下滑动移动电脑光标';
+      updateTouchpadHint();
     };
 
-    // Touchpad
+    // Touchpad (with delayed-tap double-tap-and-drag state machine matching Android)
     const pad = document.getElementById('touchpad');
-    let lx = 0, ly = 0, ax = 0, ay = 0, moved = false;
-    pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture(e.pointerId); lx = e.clientX; ly = e.clientY; ax = 0; ay = 0; moved = false; });
+    const TAP_MAX_MS = 240;
+    const TAP_MAX_TRAVEL = 14;
+    const DOUBLE_TAP_WINDOW_MS = 185;
+    const DOUBLE_TAP_SLOP = 52;
+    const DRAG_START_MOVE = 6;
+    const DRAG_HOLD_MS = 150;
+    const DOUBLE_CLICK_GAP_MS = 28;
+
+    let activePointerId = null;
+    let startX = 0, startY = 0, lx = 0, ly = 0, ax = 0, ay = 0, totalTravel = 0, downTimeMs = 0;
+    let tapPhase = 'idle'; // 'idle' | 'pending_tap' | 'candidate' | 'dragging'
+    let pendingTapX = 0, pendingTapY = 0;
+    let pendingTapTimer = null;
+    let holdDragTimer = null;
+    let doubleClickTimer = null;
+
+    function updateTouchpadHint() {
+      const dragging = tapPhase === 'dragging';
+      pad.classList.toggle('dragging', dragging);
+      if (dragging) {
+        pad.textContent = '左键拖拽中 · 滑动拖动，松手释放';
+      } else {
+        pad.textContent = mouseMode
+          ? '单指移动 · 轻点左键 · 双击拖拽'
+          : '单指左右/上下滑动移动电脑光标';
+      }
+    }
+
+    function clearPadTimers() {
+      if (pendingTapTimer) { clearTimeout(pendingTapTimer); pendingTapTimer = null; }
+      if (holdDragTimer) { clearTimeout(holdDragTimer); holdDragTimer = null; }
+      if (doubleClickTimer) { clearTimeout(doubleClickTimer); doubleClickTimer = null; }
+    }
+
+    function engageTouchpadDrag() {
+      if (tapPhase === 'dragging' || !mouseMode) return;
+      if (holdDragTimer) { clearTimeout(holdDragTimer); holdDragTimer = null; }
+      tapPhase = 'dragging';
+      send('mouse.click', { button: 'left', action: 'down' });
+      updateTouchpadHint();
+    }
+
+    function resetTouchpadState(flushPendingTap = false) {
+      const prev = tapPhase;
+      clearPadTimers();
+      tapPhase = 'idle';
+      activePointerId = null;
+      if (prev === 'dragging') {
+        send('mouse.click', { button: 'left', action: 'up' });
+      } else if (prev === 'pending_tap' && flushPendingTap && mouseMode) {
+        send('mouse.click', { button: 'left', action: 'click' });
+      }
+      updateTouchpadHint();
+    }
+
+    pad.addEventListener('pointerdown', (e) => {
+      if (activePointerId !== null && activePointerId !== e.pointerId) {
+        // Multi-touch arrived: release any active drag cleanly
+        resetTouchpadState(true);
+        return;
+      }
+      pad.setPointerCapture(e.pointerId);
+      activePointerId = e.pointerId;
+      startX = lx = e.clientX;
+      startY = ly = e.clientY;
+      ax = 0; ay = 0;
+      totalTravel = 0;
+      downTimeMs = Date.now();
+
+      if (mouseMode && tapPhase === 'pending_tap') {
+        const dist = Math.hypot(startX - pendingTapX, startY - pendingTapY);
+        if (pendingTapTimer) { clearTimeout(pendingTapTimer); pendingTapTimer = null; }
+        if (dist <= DOUBLE_TAP_SLOP) {
+          tapPhase = 'candidate';
+          holdDragTimer = setTimeout(() => {
+            holdDragTimer = null;
+            if (tapPhase === 'candidate' && mouseMode && activePointerId !== null) {
+              engageTouchpadDrag();
+            }
+          }, DRAG_HOLD_MS);
+        } else {
+          tapPhase = 'idle';
+          send('mouse.click', { button: 'left', action: 'click' });
+        }
+      }
+    });
+
     pad.addEventListener('pointermove', (e) => {
-      if (!(e.buttons & 1)) return;
+      if (activePointerId !== e.pointerId) return;
       const dx = e.clientX - lx, dy = e.clientY - ly;
       lx = e.clientX; ly = e.clientY;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) moved = true;
+      totalTravel += Math.hypot(dx, dy);
+
       if (mouseMode) {
-        send('mouse.move', { dx: Math.round(dx * 1.6), dy: Math.round(dy * 1.6) });
+        if (tapPhase === 'candidate') {
+          const disp = Math.hypot(e.clientX - startX, e.clientY - startY);
+          if (disp >= DRAG_START_MOVE) {
+            engageTouchpadDrag();
+            const initDx = Math.round((e.clientX - startX) * 1.6);
+            const initDy = Math.round((e.clientY - startY) * 1.6);
+            if (initDx !== 0 || initDy !== 0) {
+              send('mouse.move', { dx: initDx, dy: initDy });
+            }
+          }
+          return;
+        }
+        if (tapPhase === 'dragging' || totalTravel >= 3) {
+          const mdx = Math.round(dx * 1.6);
+          const mdy = Math.round(dy * 1.6);
+          if (mdx !== 0 || mdy !== 0) {
+            send('mouse.move', { dx: mdx, dy: mdy });
+          }
+        }
       } else {
         ax += dx; ay += dy;
         while (Math.abs(ax) >= 16) {
@@ -552,9 +666,47 @@
         }
       }
     });
-    pad.addEventListener('pointerup', () => {
-      if (mouseMode && !moved) send('mouse.click', { button: 'left', action: 'click' });
+
+    pad.addEventListener('pointerup', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      activePointerId = null;
+      if (holdDragTimer) { clearTimeout(holdDragTimer); holdDragTimer = null; }
+
+      if (tapPhase === 'dragging') {
+        tapPhase = 'idle';
+        send('mouse.click', { button: 'left', action: 'up' });
+        updateTouchpadHint();
+        return;
+      }
+      if (tapPhase === 'candidate') {
+        tapPhase = 'idle';
+        if (mouseMode) {
+          send('mouse.click', { button: 'left', action: 'click' });
+          if (doubleClickTimer) clearTimeout(doubleClickTimer);
+          doubleClickTimer = setTimeout(() => {
+            doubleClickTimer = null;
+            if (mouseMode) send('mouse.click', { button: 'left', action: 'click' });
+          }, DOUBLE_CLICK_GAP_MS);
+        }
+        return;
+      }
+      const elapsed = Date.now() - downTimeMs;
+      if (mouseMode && elapsed < TAP_MAX_MS && totalTravel < TAP_MAX_TRAVEL) {
+        tapPhase = 'pending_tap';
+        pendingTapX = startX;
+        pendingTapY = startY;
+        pendingTapTimer = setTimeout(() => {
+          pendingTapTimer = null;
+          if (tapPhase === 'pending_tap') {
+            tapPhase = 'idle';
+            if (mouseMode) send('mouse.click', { button: 'left', action: 'click' });
+          }
+        }, DOUBLE_TAP_WINDOW_MS);
+      }
     });
+
+    pad.addEventListener('pointercancel', () => resetTouchpadState(false));
+    window.addEventListener('blur', () => resetTouchpadState(false));
 
     document.getElementById('master-vol').oninput = (e) => {
       const v = Number(e.target.value) / 100;

@@ -43,9 +43,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.LocalExpressivePalette
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+private class TrackpadTimers {
+    var pendingTapJob: Job? = null
+    var holdDragJob: Job? = null
+    var doubleClickJob: Job? = null
+}
 
 /**
  * Draw-phase only mutable visual state so 120Hz/240Hz finger tracking triggers ZERO recompositions.
@@ -170,8 +179,12 @@ fun MagneticTrackpad(
     val view = LocalView.current
     val density = LocalDensity.current.density
     val visual = remember { TrackpadVisualState() }
+    val coroutineScope = rememberCoroutineScope()
+    val tapDragMachine = remember { TrackpadTapDragMachine() }
+    val timers = remember { TrackpadTimers() }
 
     var isDragLocked by remember { mutableStateOf(false) }
+    var isLeftButtonHeld by remember { mutableStateOf(false) }
     var isTwoFingerScrolling by remember { mutableStateOf(false) }
 
     // Always read freshest callbacks/settings inside long-lived pointerInput(Unit)
@@ -184,6 +197,90 @@ fun MagneticTrackpad(
     val latestMouseClick by rememberUpdatedState(onMouseClick)
     val latestScrollSmooth by rememberUpdatedState(onMouseScrollSmooth)
     val latestInteraction by rememberUpdatedState(onInteraction)
+    val latestLeftButtonHeld by rememberUpdatedState(isLeftButtonHeld)
+
+    fun executeTapDragActions(actions: List<TapDragAction>) {
+        for (action in actions) {
+            when (action) {
+                TapDragAction.SendLeftClick -> {
+                    latestMouseClick("left", "click")
+                }
+                TapDragAction.SendLeftDoubleClick -> {
+                    timers.doubleClickJob?.cancel()
+                    latestMouseClick("left", "click")
+                    timers.doubleClickJob = coroutineScope.launch {
+                        delay(TrackpadTapDragConfig.DOUBLE_CLICK_GAP_MS)
+                        if (latestMouseMode && !latestLeftButtonHeld) {
+                            latestMouseClick("left", "click")
+                        }
+                    }
+                }
+                TapDragAction.SendLeftDown -> {
+                    isDragLocked = true
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    latestMouseClick("left", "down")
+                }
+                TapDragAction.SendLeftUp -> {
+                    isDragLocked = false
+                    latestMouseClick("left", "up")
+                }
+                is TapDragAction.SchedulePendingTapTimeout -> {
+                    timers.pendingTapJob?.cancel()
+                    timers.pendingTapJob = coroutineScope.launch {
+                        delay(action.delayMs)
+                        executeTapDragActions(
+                            tapDragMachine.onPendingTapTimeout(
+                                mouseMode = latestMouseMode,
+                                externalLeftHeld = latestLeftButtonHeld,
+                            ),
+                        )
+                    }
+                }
+                TapDragAction.CancelPendingTapTimeout -> {
+                    timers.pendingTapJob?.cancel()
+                    timers.pendingTapJob = null
+                }
+                is TapDragAction.ScheduleHoldDragTimeout -> {
+                    timers.holdDragJob?.cancel()
+                    timers.holdDragJob = coroutineScope.launch {
+                        delay(action.delayMs)
+                        executeTapDragActions(
+                            tapDragMachine.onHoldDragTimeout(
+                                mouseMode = latestMouseMode,
+                                externalLeftHeld = latestLeftButtonHeld,
+                            ),
+                        )
+                    }
+                }
+                TapDragAction.CancelHoldDragTimeout -> {
+                    timers.holdDragJob?.cancel()
+                    timers.holdDragJob = null
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(mouseMode) {
+        if (!mouseMode) {
+            timers.doubleClickJob?.cancel()
+            executeTapDragActions(tapDragMachine.onModeDisabled(flushPendingTap = false))
+            if (isLeftButtonHeld) {
+                isLeftButtonHeld = false
+                latestMouseClick("left", "up")
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            timers.doubleClickJob?.cancel()
+            executeTapDragActions(tapDragMachine.onModeDisabled(flushPendingTap = false))
+            if (isLeftButtonHeld) {
+                isLeftButtonHeld = false
+                latestMouseClick("left", "up")
+            }
+        }
+    }
 
     StudioDeckPanel(
         modifier = modifier,
@@ -232,9 +329,10 @@ fun MagneticTrackpad(
 
         // Giant Magnetic Dot-Grid Touch Surface
         val padShape = RoundedCornerShape(22.dp)
+        val isActiveLeftDrag = isDragLocked || isLeftButtonHeld
         val borderCol by animateColorAsState(
             targetValue = when {
-                isDragLocked -> p.accentMint
+                isActiveLeftDrag -> p.accentMint
                 mouseMode -> p.padGlowMouse.copy(alpha = 0.55f)
                 else -> p.padGlowCursor.copy(alpha = 0.42f)
             },
@@ -250,9 +348,6 @@ fun MagneticTrackpad(
                 .background(p.padSurface)
                 .border(1.5.dp, borderCol, padShape)
                 .pointerInput(Unit) {
-                    var lastTapUpMs = 0L
-                    var lastTapUpPos = Offset.Zero
-
                     awaitPointerEventScope {
                         while (true) {
                             val firstDown = awaitFirstDown(requireUnconsumed = false)
@@ -263,20 +358,18 @@ fun MagneticTrackpad(
                             val startPos = firstDown.position
                             var maxPointers = 1
                             var totalTravel = 0f
-                            var draggingLeftButton = false
 
-                            // Double-tap-and-hold drag engagement in Mouse mode
-                            if (
-                                latestMouseMode &&
-                                maxPointers == 1 &&
-                                downTimeMs - lastTapUpMs <= 240L &&
-                                (startPos - lastTapUpPos).getDistance() <= 52f * density
-                            ) {
-                                draggingLeftButton = true
-                                isDragLocked = true
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                latestMouseClick("left", "down")
-                            }
+                            // Engage delayed double-tap / drag state machine cleanly
+                            executeTapDragActions(
+                                tapDragMachine.onPrimaryDown(
+                                    x = startPos.x,
+                                    y = startPos.y,
+                                    density = density,
+                                    mouseMode = latestMouseMode,
+                                    externalLeftHeld = latestLeftButtonHeld,
+                                ),
+                            )
+                            var gestureHadDragOrCandidate = tapDragMachine.isCandidate || tapDragMachine.isDragging
 
                             var remX = 0f
                             var remY = 0f
@@ -292,143 +385,195 @@ fun MagneticTrackpad(
 
                             visual.updateFingers(firstDown.id.value, startPos)
 
-                            while (true) {
-                                val ev = awaitPointerEvent(PointerEventPass.Main)
-                                val pressedChanges = ev.changes.filter { it.pressed }
-                                val now = SystemClock.uptimeMillis()
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Main)
+                                    val pressedChanges = ev.changes.filter { it.pressed }
+                                    val now = SystemClock.uptimeMillis()
 
-                                if (pressedChanges.isEmpty()) {
-                                    // Flush any remaining mouse delta immediately on finger lift
-                                    if (pendingSendX != 0 || pendingSendY != 0) {
-                                        latestMouseMove(pendingSendX, pendingSendY)
-                                        pendingSendX = 0
-                                        pendingSendY = 0
-                                    }
-                                    if (draggingLeftButton) {
-                                        latestMouseClick("left", "up")
-                                        isDragLocked = false
-                                    } else {
+                                    if (pressedChanges.isEmpty()) {
+                                        // Flush any remaining mouse delta immediately on finger lift
+                                        if (pendingSendX != 0 || pendingSendY != 0) {
+                                            latestMouseMove(pendingSendX, pendingSendY)
+                                            pendingSendX = 0
+                                            pendingSendY = 0
+                                        }
                                         val elapsed = now - downTimeMs
-                                        if (latestMouseMode && elapsed < 260L && totalTravel < 14f * density) {
+                                        if (
+                                            latestMouseMode &&
+                                            !latestLeftButtonHeld &&
+                                            !gestureHadDragOrCandidate &&
+                                            maxPointers >= 2 &&
+                                            elapsed < TrackpadTapDragConfig.TAP_MAX_DURATION_MS &&
+                                            totalTravel < TrackpadTapDragConfig.TAP_MAX_TRAVEL_DP * density
+                                        ) {
                                             visual.flashTap(startPos)
-                                            if (maxPointers >= 2) {
-                                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                                latestMouseClick("right", "click")
-                                            } else {
-                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                                latestMouseClick("left", "click")
-                                                lastTapUpMs = now
-                                                lastTapUpPos = startPos
-                                            }
-                                        }
-                                    }
-                                    if (twoFingerActive) {
-                                        isTwoFingerScrolling = false
-                                    }
-                                    visual.clearFinger()
-                                    break
-                                }
-
-                                maxPointers = maxOf(maxPointers, pressedChanges.size)
-                                latestInteraction()
-
-                                if (pressedChanges.size >= 2) {
-                                    // Two-finger smooth scroll (works in BOTH Mouse & Cursor modes!)
-                                    val p0 = pressedChanges[0].position
-                                    val p1 = pressedChanges[1].position
-                                    pressedChanges.forEach { it.consume() }
-                                    val centerY = (p0.y + p1.y) * 0.5f
-                                    if (!twoFingerActive) {
-                                        twoFingerActive = true
-                                        isTwoFingerScrolling = true
-                                        prevTwoFingerCenterY = centerY
-                                        scrollAccY = 0f
-                                    } else {
-                                        val dy = centerY - prevTwoFingerCenterY
-                                        prevTwoFingerCenterY = centerY
-                                        totalTravel += abs(dy)
-                                        // Natural scroll direction: swipe fingers up -> scroll page down (negative wheel)
-                                        scrollAccY += (-dy / density) * 4.4f
-                                        val wheel = scrollAccY.roundToInt()
-                                        if (abs(wheel) >= 12) {
-                                            scrollAccY -= wheel
-                                            latestScrollSmooth(wheel)
-                                            if (now - lastScrollTickMs >= 65L) {
-                                                lastScrollTickMs = now
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            }
-                                        }
-                                    }
-                                    visual.updateFingers(
-                                        pressedChanges[0].id.value,
-                                        p0,
-                                        pressedChanges[1].id.value,
-                                        p1,
-                                    )
-                                } else {
-                                    if (twoFingerActive) {
-                                        twoFingerActive = false
-                                        isTwoFingerScrolling = false
-                                        remX = 0f
-                                        remY = 0f
-                                    }
-                                    val primary = pressedChanges[0]
-                                    // Read exact raw displacement BEFORE consuming the pointer change!
-                                    val delta = primary.position - primary.previousPosition
-                                    primary.consume()
-                                    val dist = hypot(delta.x, delta.y)
-                                    totalTravel += dist
-                                    visual.updateFingers(primary.id.value, primary.position)
-
-                                    if (dist > 0.01f) {
-                                        if (latestMouseMode) {
-                                            // Ignore only microscopic finger jitter on initial tap (< 2.5dp)
-                                            if (totalTravel >= 2.5f * density || draggingLeftButton) {
-                                                val speedDp = dist / density
-                                                val accel = when {
-                                                    speedDp < 1.1f -> 0.82f
-                                                    speedDp < 5.5f -> 0.82f + (speedDp - 1.1f) * 0.25f
-                                                    else -> (1.92f + (speedDp - 5.5f) * 0.14f).coerceAtMost(3.2f)
-                                                }
-                                                val gain = (latestMouseSpeed * accel * 1.45f) / density
-                                                remX += delta.x * gain
-                                                remY += delta.y * gain
-                                                val ix = remX.toInt()
-                                                val iy = remY.toInt()
-                                                if (ix != 0 || iy != 0) {
-                                                    remX -= ix
-                                                    remY -= iy
-                                                    pendingSendX += ix
-                                                    pendingSendY += iy
-                                                }
-                                                // Coalesce to 120Hz (~7ms) to prevent Wi-Fi/TCP micro-stutter
-                                                if ((pendingSendX != 0 || pendingSendY != 0) && (now - lastFlushMs >= 7L)) {
-                                                    latestMouseMove(pendingSendX, pendingSendY)
-                                                    pendingSendX = 0
-                                                    pendingSendY = 0
-                                                    lastFlushMs = now
-                                                }
-                                            }
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            latestMouseClick("right", "click")
                                         } else {
-                                            // Precision Caret Stepping Mode
-                                            val curStep = latestStepPx
-                                            cursorAccX += delta.x
-                                            cursorAccY += delta.y
-                                            val fastWord = abs(delta.x) > curStep * 1.65f
-                                            while (abs(cursorAccX) >= curStep) {
-                                                val dir = if (cursorAccX > 0f) "right" else "left"
-                                                latestCursorStep(dir, fastWord, latestShiftLocked)
-                                                cursorAccX -= if (cursorAccX > 0f) curStep else -curStep
+                                            val upActions = tapDragMachine.onAllPointersUp(
+                                                x = startPos.x,
+                                                y = startPos.y,
+                                                elapsedMs = elapsed,
+                                                totalTravelPx = totalTravel,
+                                                maxPointers = maxPointers,
+                                                density = density,
+                                                mouseMode = latestMouseMode,
+                                                externalLeftHeld = latestLeftButtonHeld,
+                                            )
+                                            if (upActions.any { it is TapDragAction.SchedulePendingTapTimeout || it is TapDragAction.SendLeftDoubleClick }) {
+                                                visual.flashTap(startPos)
+                                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                                             }
-                                            val rowStep = curStep * 1.32f
-                                            while (abs(cursorAccY) >= rowStep) {
-                                                val dir = if (cursorAccY > 0f) "down" else "up"
-                                                latestCursorStep(dir, false, latestShiftLocked)
-                                                cursorAccY -= if (cursorAccY > 0f) rowStep else -rowStep
+                                            executeTapDragActions(upActions)
+                                        }
+                                        if (twoFingerActive) {
+                                            isTwoFingerScrolling = false
+                                        }
+                                        visual.clearFinger()
+                                        break
+                                    }
+
+                                    maxPointers = maxOf(maxPointers, pressedChanges.size)
+                                    latestInteraction()
+
+                                    if (pressedChanges.size >= 2) {
+                                        // Release any active drag/candidate before entering two-finger scroll
+                                        executeTapDragActions(
+                                            tapDragMachine.onMultiTouchStarted(
+                                                mouseMode = latestMouseMode,
+                                                externalLeftHeld = latestLeftButtonHeld,
+                                            ),
+                                        )
+                                        // Two-finger smooth scroll (works in BOTH Mouse & Cursor modes!)
+                                        val p0 = pressedChanges[0].position
+                                        val p1 = pressedChanges[1].position
+                                        pressedChanges.forEach { it.consume() }
+                                        val centerY = (p0.y + p1.y) * 0.5f
+                                        if (!twoFingerActive) {
+                                            twoFingerActive = true
+                                            isTwoFingerScrolling = true
+                                            prevTwoFingerCenterY = centerY
+                                            scrollAccY = 0f
+                                        } else {
+                                            val dy = centerY - prevTwoFingerCenterY
+                                            prevTwoFingerCenterY = centerY
+                                            totalTravel += abs(dy)
+                                            // Natural scroll direction: swipe fingers up -> scroll page down (negative wheel)
+                                            scrollAccY += (-dy / density) * 4.4f
+                                            val wheel = scrollAccY.roundToInt()
+                                            if (abs(wheel) >= 12) {
+                                                scrollAccY -= wheel
+                                                latestScrollSmooth(wheel)
+                                                if (now - lastScrollTickMs >= 65L) {
+                                                    lastScrollTickMs = now
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                }
+                                            }
+                                        }
+                                        visual.updateFingers(
+                                            pressedChanges[0].id.value,
+                                            p0,
+                                            pressedChanges[1].id.value,
+                                            p1,
+                                        )
+                                    } else {
+                                        if (twoFingerActive) {
+                                            twoFingerActive = false
+                                            isTwoFingerScrolling = false
+                                            remX = 0f
+                                            remY = 0f
+                                        }
+                                        val primary = pressedChanges[0]
+                                        // Read exact raw displacement BEFORE consuming the pointer change!
+                                        val delta = primary.position - primary.previousPosition
+                                        primary.consume()
+                                        val dist = hypot(delta.x, delta.y)
+                                        totalTravel += dist
+                                        visual.updateFingers(primary.id.value, primary.position)
+
+                                        if (dist > 0.01f) {
+                                            if (latestMouseMode) {
+                                                val wasCandidate = tapDragMachine.isCandidate
+                                                executeTapDragActions(
+                                                    tapDragMachine.onPrimaryMove(
+                                                        x = primary.position.x,
+                                                        y = primary.position.y,
+                                                        density = density,
+                                                        mouseMode = true,
+                                                        externalLeftHeld = latestLeftButtonHeld,
+                                                    ),
+                                                )
+                                                val nowDragging = tapDragMachine.isDragging
+                                                val stillCandidate = tapDragMachine.isCandidate
+                                                if (nowDragging || stillCandidate) {
+                                                    gestureHadDragOrCandidate = true
+                                                }
+
+                                                // Hold cursor still while deciding double-click vs drag so left-down lands accurately
+                                                if (!stillCandidate) {
+                                                    val moveDelta = if (wasCandidate && nowDragging) {
+                                                        primary.position - startPos
+                                                    } else {
+                                                        delta
+                                                    }
+                                                    val moveDist = hypot(moveDelta.x, moveDelta.y)
+                                                    if (moveDist > 0.01f && (totalTravel >= 3f * density || nowDragging || latestLeftButtonHeld)) {
+                                                        val speedDp = moveDist / density
+                                                        val accel = when {
+                                                            speedDp < 1.1f -> 0.82f
+                                                            speedDp < 5.5f -> 0.82f + (speedDp - 1.1f) * 0.25f
+                                                            else -> (1.92f + (speedDp - 5.5f) * 0.14f).coerceAtMost(3.2f)
+                                                        }
+                                                        val gain = (latestMouseSpeed * accel * 1.45f) / density
+                                                        remX += moveDelta.x * gain
+                                                        remY += moveDelta.y * gain
+                                                        val ix = remX.toInt()
+                                                        val iy = remY.toInt()
+                                                        if (ix != 0 || iy != 0) {
+                                                            remX -= ix
+                                                            remY -= iy
+                                                            pendingSendX += ix
+                                                            pendingSendY += iy
+                                                        }
+                                                        // Coalesce to 120Hz (~7ms) to prevent Wi-Fi/TCP micro-stutter
+                                                        if ((pendingSendX != 0 || pendingSendY != 0) && (now - lastFlushMs >= 7L)) {
+                                                            latestMouseMove(pendingSendX, pendingSendY)
+                                                            pendingSendX = 0
+                                                            pendingSendY = 0
+                                                            lastFlushMs = now
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                // Precision Caret Stepping Mode
+                                                val curStep = latestStepPx
+                                                cursorAccX += delta.x
+                                                cursorAccY += delta.y
+                                                val fastWord = abs(delta.x) > curStep * 1.65f
+                                                while (abs(cursorAccX) >= curStep) {
+                                                    val dir = if (cursorAccX > 0f) "right" else "left"
+                                                    latestCursorStep(dir, fastWord, latestShiftLocked)
+                                                    cursorAccX -= if (cursorAccX > 0f) curStep else -curStep
+                                                }
+                                                val rowStep = curStep * 1.32f
+                                                while (abs(cursorAccY) >= rowStep) {
+                                                    val dir = if (cursorAccY > 0f) "down" else "up"
+                                                    latestCursorStep(dir, false, latestShiftLocked)
+                                                    cursorAccY -= if (cursorAccY > 0f) rowStep else -rowStep
+                                                }
                                             }
                                         }
                                     }
                                 }
+                            } finally {
+                                if (tapDragMachine.isDragging || tapDragMachine.isCandidate) {
+                                    executeTapDragActions(tapDragMachine.onModeDisabled(flushPendingTap = false))
+                                }
+                                if (twoFingerActive) {
+                                    isTwoFingerScrolling = false
+                                }
+                                visual.clearFinger()
                             }
                         }
                     }
@@ -549,7 +694,7 @@ fun MagneticTrackpad(
 
             // Corner Active Mode Badge (Drag Lock / Two-Finger Scroll)
             androidx.compose.animation.AnimatedVisibility(
-                visible = isDragLocked || isTwoFingerScrolling,
+                visible = isActiveLeftDrag || isTwoFingerScrolling,
                 enter = fadeIn(tween(100)),
                 exit = fadeOut(tween(150)),
                 modifier = Modifier
@@ -557,13 +702,13 @@ fun MagneticTrackpad(
                     .padding(10.dp),
             ) {
                 Text(
-                    text = if (isDragLocked) "左键拖拽中" else "双指平滑滚动",
+                    text = if (isActiveLeftDrag) "左键拖拽中" else "双指平滑滚动",
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (isDragLocked) p.accentMint else p.accentSecondary)
+                        .background(if (isActiveLeftDrag) p.accentMint else p.accentSecondary)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
@@ -571,7 +716,7 @@ fun MagneticTrackpad(
             // Clean unobtrusive gesture cue anchored softly at bottom-center of pad
             Text(
                 text = if (mouseMode) {
-                    "单指移动 · 轻点左键 · 双指轻点右键 · 双指滚动 · 双击拖拽"
+                    "单指移动 · 轻点左键 · 双指右键/滚动 · 双击或按住左键拖拽"
                 } else {
                     "单指滑移光标 · 快滑按词跳 · 双指上下滚动"
                 },
@@ -601,10 +746,27 @@ fun MagneticTrackpad(
                         MiniTactileKey(
                             label = "左 键",
                             icon = Icons.Rounded.TouchApp,
-                            accent = p.accentCoral,
+                            active = isLeftButtonHeld,
+                            accent = if (isLeftButtonHeld) p.accentMint else p.accentCoral,
                             minHeight = 52.dp,
                             modifier = Modifier.weight(1.2f),
-                            onClick = { onMouseClick("left", "click") },
+                            onClick = {},
+                            onHoldChange = { held ->
+                                latestInteraction()
+                                if (held) {
+                                    timers.doubleClickJob?.cancel()
+                                    executeTapDragActions(tapDragMachine.onModeDisabled(flushPendingTap = false))
+                                    if (!isLeftButtonHeld) {
+                                        isLeftButtonHeld = true
+                                        latestMouseClick("left", "down")
+                                    }
+                                } else {
+                                    if (isLeftButtonHeld) {
+                                        isLeftButtonHeld = false
+                                        latestMouseClick("left", "up")
+                                    }
+                                }
+                            },
                         )
                         MiniTactileKey(
                             label = "右 键",

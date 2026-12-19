@@ -23,7 +23,7 @@ use chrono::{Duration, Utc};
 use futures_util::stream;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -500,11 +500,19 @@ async fn handle_console_ws(socket: WebSocket, state: Arc<AppState>, device_id: S
     });
 
     let mut voice_sessions: HashMap<u32, ActiveVoiceSession> = HashMap::new();
+    let mut held_mouse_buttons: HashSet<String> = HashSet::new();
 
     while let Some(Ok(frame)) = ws_rx.next().await {
         match frame {
             Message::Text(txt) => {
-                handle_console_json(&state, &direct_tx, &mut voice_sessions, txt.as_str()).await;
+                handle_console_json(
+                    &state,
+                    &direct_tx,
+                    &mut voice_sessions,
+                    &mut held_mouse_buttons,
+                    txt.as_str(),
+                )
+                .await;
             }
             Message::Binary(bin) => {
                 if bin.is_empty() {
@@ -540,6 +548,9 @@ async fn handle_console_ws(socket: WebSocket, state: Arc<AppState>, device_id: S
         }
     }
 
+    for btn in held_mouse_buttons.drain() {
+        input::mouse_click(&btn, "up");
+    }
     send_task.abort();
     state.online_devices.write().unwrap().remove(&device_id);
 }
@@ -577,6 +588,7 @@ async fn handle_console_json(
     state: &Arc<AppState>,
     tx: &mpsc::UnboundedSender<String>,
     voice_sessions: &mut HashMap<u32, ActiveVoiceSession>,
+    held_mouse_buttons: &mut HashSet<String>,
     raw: &str,
 ) {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
@@ -630,7 +642,19 @@ async fn handle_console_json(
         "mouse.click" => {
             let btn = payload.get("button").and_then(|v| v.as_str()).unwrap_or("left");
             let act = payload.get("action").and_then(|v| v.as_str()).unwrap_or("click");
-            input::mouse_click(btn, act);
+            let norm_btn = match btn {
+                "right" | "middle" => btn,
+                _ => "left",
+            };
+            match act {
+                "down" => {
+                    held_mouse_buttons.insert(norm_btn.to_string());
+                }
+                _ => {
+                    held_mouse_buttons.remove(norm_btn);
+                }
+            }
+            input::mouse_click(norm_btn, act);
         }
         "mouse.scroll" => {
             let dy = payload.get("dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
