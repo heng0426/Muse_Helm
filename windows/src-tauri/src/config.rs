@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.1.1";
+pub const APP_VERSION: &str = "2.2.0";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -36,6 +36,15 @@ pub struct PairedDevice {
     pub last_seen_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionTransport {
+    Usb,
+    Lan,
+    Tailscale,
+    Remote,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairedDevicePublic {
@@ -46,6 +55,10 @@ pub struct PairedDevicePublic {
     pub paired_at: String,
     pub last_seen_at: String,
     pub online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ConnectionTransport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_ip: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
