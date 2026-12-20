@@ -187,6 +187,10 @@ fun semanticIcon(name: String): ImageVector = when (name.lowercase()) {
     "layout" -> Icons.Rounded.GridView
     "mic" -> Icons.Rounded.Mic
     "touch" -> Icons.Rounded.TouchApp
+    "folder" -> Icons.Rounded.FolderOpen
+    "search" -> Icons.Rounded.Search
+    "refresh" -> Icons.Rounded.Refresh
+    "copy" -> Icons.Rounded.ContentCopy
     else -> Icons.Rounded.Bolt
 }
 

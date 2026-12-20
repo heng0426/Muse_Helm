@@ -17,8 +17,8 @@ import {
   Sliders,
   Volume2,
   VolumeX,
-  Zap,
 } from 'lucide-react';
+import { SemanticButtonIcon } from '@/components/ButtonIcons';
 import { CURSOR_KEY_OPTIONS } from '@/layout/grid';
 import type {
   CanvasOrientation,
@@ -137,7 +137,7 @@ export function WidgetPreviewCard({
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-md bg-indigo-500/85 text-white">
-                    <Zap className="h-2.5 w-2.5" />
+                    <SemanticButtonIcon name={b.icon} className="h-2.5 w-2.5" />
                   </span>
                   {b.subtitle && (
                     <span className="truncate rounded bg-black/8 px-1 text-[7px] opacity-75 dark:bg-white/10">
@@ -165,7 +165,7 @@ export function WidgetPreviewCard({
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex h-5 w-5 items-center justify-center rounded-lg bg-indigo-500 text-white">
-              <Zap className="h-3 w-3" />
+              <SemanticButtonIcon name={btn?.icon} className="h-3 w-3" />
             </span>
             {!compact && btn?.subtitle && (
               <span className="truncate rounded bg-black/8 px-1.5 py-0.5 text-[8px] opacity-80 dark:bg-white/10">

@@ -188,11 +188,13 @@ fun SettingsBottomSheet(
     trackpadStepPx: Float,
     mouseSpeed: Float,
     keepScreenOn: Boolean,
+    landscapeCutoutAvoidance: Boolean,
     onChangeTheme: (ThemeMode) -> Unit,
     onChangeStandby: (Int) -> Unit,
     onChangeTrackpadStep: (Float) -> Unit,
     onChangeMouseSpeed: (Float) -> Unit,
     onChangeKeepScreenOn: (Boolean) -> Unit,
+    onChangeLandscapeCutoutAvoidance: (Boolean) -> Unit,
     availableUpdate: AndroidUpdateManifest?,
     updateChecking: Boolean,
     onCheckUpdate: () -> Unit,
@@ -299,11 +301,23 @@ fun SettingsBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("插电常亮防熄屏", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.inkPrimary)
                     Text("配合超时纯黑极暗时钟实现安全长亮", fontSize = 11.5.sp, color = p.inkMuted)
                 }
                 Switch(checked = keepScreenOn, onCheckedChange = onChangeKeepScreenOn)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("横屏避让挖孔区域", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.inkPrimary)
+                    Text("关闭后横屏画布将铺满屏幕左右边缘", fontSize = 11.5.sp, color = p.inkMuted)
+                }
+                Switch(checked = landscapeCutoutAvoidance, onCheckedChange = onChangeLandscapeCutoutAvoidance)
             }
 
             Surface(

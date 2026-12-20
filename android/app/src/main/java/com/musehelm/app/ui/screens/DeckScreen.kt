@@ -81,6 +81,7 @@ fun DeckScreen(
     val stepPx by vm.trackpadStepPx.collectAsState()
     val mouseSpeed by vm.mouseSpeed.collectAsState()
     val keepOn by vm.keepScreenOn.collectAsState()
+    val avoidCutout by vm.landscapeCutoutAvoidance.collectAsState()
     val inStandby by vm.inStandby.collectAsState()
     val editMode by vm.editMode.collectAsState()
     val voiceHistory by vm.voiceHistory.collectAsState()
@@ -192,7 +193,7 @@ fun DeckScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .then(
-                        if (isLandscape) {
+                        if (isLandscape && avoidCutout) {
                             Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         } else {
                             Modifier
@@ -606,11 +607,13 @@ fun DeckScreen(
                 trackpadStepPx = stepPx,
                 mouseSpeed = mouseSpeed,
                 keepScreenOn = keepOn,
+                landscapeCutoutAvoidance = avoidCutout,
                 onChangeTheme = { vm.setThemeMode(it) },
                 onChangeStandby = { vm.setStandbyMinutes(it) },
                 onChangeTrackpadStep = { vm.setTrackpadStepPx(it) },
                 onChangeMouseSpeed = { vm.setMouseSpeed(it) },
                 onChangeKeepScreenOn = { vm.setKeepScreenOn(it) },
+                onChangeLandscapeCutoutAvoidance = { vm.setLandscapeCutoutAvoidance(it) },
                 availableUpdate = availableUpdate,
                 updateChecking = updateState is UpdateUiState.Checking,
                 onCheckUpdate = {

@@ -30,6 +30,7 @@ export function GlassSelect<T extends string = string>({
 }: GlassSelectProps<T>) {
   const [open, setOpen] = useState(false);
   const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
+  const [portalHost, setPortalHost] = useState<Element | null>(null);
   const [activeIdx, setActiveIdx] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -51,6 +52,8 @@ export function GlassSelect<T extends string = string>({
       shouldOpenUp
         ? {
             position: 'fixed',
+            inset: 'auto',
+            margin: 0,
             left,
             bottom: window.innerHeight - rect.top + 6,
             width,
@@ -58,6 +61,8 @@ export function GlassSelect<T extends string = string>({
           }
         : {
             position: 'fixed',
+            inset: 'auto',
+            margin: 0,
             left,
             top: rect.bottom + 6,
             width,
@@ -68,6 +73,7 @@ export function GlassSelect<T extends string = string>({
 
   const toggleOpen = () => {
     if (!open) {
+      setPortalHost(rootRef.current?.closest('[popover], dialog') ?? document.body);
       updateMenuPosition();
       const idx = options.findIndex((o) => o.value === value);
       setActiveIdx(idx >= 0 ? idx : 0);
@@ -78,7 +84,27 @@ export function GlassSelect<T extends string = string>({
   useLayoutEffect(() => {
     if (!open) return;
     updateMenuPosition();
-  }, [open, updateMenuPosition]);
+    const el = listRef.current as
+      | (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void })
+      | null;
+    if (!el) return;
+    try {
+      if (!el.matches(':popover-open')) {
+        el.showPopover?.();
+      }
+    } catch {
+      // Fallback safely if Popover API is unavailable
+    }
+    return () => {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover?.();
+        }
+      } catch {
+        // ignore
+      }
+    };
+  }, [open, portalHost, updateMenuPosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -168,8 +194,9 @@ export function GlassSelect<T extends string = string>({
             ref={listRef}
             id={listId}
             role="listbox"
+            popover="manual"
             style={menuStyle}
-            className="max-h-60 overflow-x-hidden overflow-y-auto rounded-2xl border border-black/10 bg-white/94 p-1.5 shadow-[0_18px_46px_rgba(15,23,42,0.16),0_3px_10px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/95 dark:shadow-[0_20px_54px_rgba(0,0,0,0.5)]"
+            className="m-0 max-h-60 overflow-x-hidden overflow-y-auto rounded-2xl border border-black/10 bg-white/95 p-1.5 text-[var(--text-primary)] shadow-[0_18px_46px_rgba(15,23,42,0.16),0_3px_10px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/96 dark:shadow-[0_20px_54px_rgba(0,0,0,0.5)]"
           >
             {options.map((opt, idx) => {
               const isSelected = opt.value === value;
@@ -209,7 +236,7 @@ export function GlassSelect<T extends string = string>({
               );
             })}
           </div>,
-          document.body,
+          portalHost || document.body,
         )}
     </div>
   );

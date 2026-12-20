@@ -28,6 +28,7 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { GlassSelect, type GlassSelectOption } from '@/components/GlassSelect';
+import { BUTTON_ICON_OPTIONS, SemanticButtonIcon } from '@/components/ButtonIcons';
 import type { CustomButton, MacroActionType, MacroGroup } from '@/types';
 
 export const ACTION_LABELS: Record<MacroActionType, string> = {
@@ -220,6 +221,37 @@ export function ButtonEditorDialog({
                   onValueChange={(color) => setDraft({ ...draft, color })}
                   options={BUTTON_COLOR_OPTIONS}
                 />
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--text-muted)]">
+                <span>按键图标</span>
+                <span className="font-mono text-[11px] opacity-75">
+                  {BUTTON_ICON_OPTIONS.find((o) => o.id === (draft.icon || 'zap'))?.label || draft.icon || '快捷闪电'}
+                </span>
+              </div>
+              <div className="grid grid-cols-10 gap-1.5 rounded-2xl border border-[var(--hairline)] bg-black/[0.025] p-2 dark:bg-white/[0.04]">
+                {BUTTON_ICON_OPTIONS.map(({ id, label, Icon }) => {
+                  const active = (draft.icon || 'zap').toLowerCase() === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      title={label}
+                      aria-label={label}
+                      aria-pressed={active}
+                      onClick={() => setDraft({ ...draft, icon: id })}
+                      className={`flex h-8 w-full cursor-pointer items-center justify-center rounded-xl transition ${
+                        active
+                          ? 'bg-[#007AFF] text-white shadow-sm ring-2 ring-[#007AFF]/35 dark:bg-[#0A84FF]'
+                          : 'text-[var(--text-secondary)] hover:bg-black/8 hover:text-[var(--text-primary)] dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -743,6 +775,9 @@ export function MacroGroupsEditor({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-55 transition group-hover:opacity-90" />
+                        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-black/6 text-[var(--text-primary)] dark:bg-white/10">
+                          <SemanticButtonIcon name={btn.icon} className="h-3 w-3" />
+                        </span>
                         <span className="truncate text-[13px] font-semibold">{btn.label}</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
@@ -812,6 +847,9 @@ export function MacroGroupsEditor({
           >
             <div className="flex items-center gap-1.5">
               <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-55" />
+              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-black/6 text-[var(--text-primary)] dark:bg-white/10">
+                <SemanticButtonIcon name={activeDrag.btn.icon} className="h-3 w-3" />
+              </span>
               <span className="truncate text-[13px] font-semibold">{activeDrag.btn.label}</span>
             </div>
             <div className="mt-2 space-y-0.5">
