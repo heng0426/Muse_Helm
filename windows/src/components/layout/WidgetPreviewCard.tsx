@@ -470,23 +470,36 @@ export function WidgetPreviewCard({
         orientCfg === 'vertical' || (orientCfg === 'auto' && widget.h > widget.w);
 
       if (vertical) {
+        const slim = widget.w <= 1;
         return (
           <div
-            className={`flex h-full w-full flex-col items-center justify-between rounded-[16px] border p-2 ${surface}`}
+            className={`flex h-full w-full flex-col items-center justify-between overflow-hidden rounded-[16px] border ${
+              slim ? 'px-1 py-1.5' : 'p-2'
+            } ${surface}`}
           >
-            <span className="font-mono text-[9px] font-bold">{pct}%</span>
-            <div className={`relative my-1 w-6 flex-1 overflow-hidden rounded-full ${recessed}`}>
+            <span className={`font-mono font-bold tabular-nums ${slim ? 'text-[8px]' : 'text-[9px]'}`}>
+              {pct}%
+            </span>
+            <div
+              className={`relative my-1 flex-1 overflow-hidden rounded-full ${
+                slim ? 'w-4' : 'w-6'
+              } ${recessed}`}
+            >
               <div
                 className="absolute inset-x-0 bottom-0 rounded-full bg-gradient-to-t from-indigo-500 to-cyan-400"
                 style={{ height: `${pct}%` }}
               />
             </div>
             <span
-              className={`inline-flex h-6 w-6 items-center justify-center rounded-full ${
-                volume.muted ? 'bg-rose-500 text-white' : recessed
-              }`}
+              className={`inline-flex shrink-0 items-center justify-center rounded-full ${
+                slim ? 'h-5 w-5' : 'h-6 w-6'
+              } ${volume.muted ? 'bg-rose-500 text-white' : recessed}`}
             >
-              {volume.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+              {volume.muted ? (
+                <VolumeX className={slim ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
+              ) : (
+                <Volume2 className={slim ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
+              )}
             </span>
           </div>
         );

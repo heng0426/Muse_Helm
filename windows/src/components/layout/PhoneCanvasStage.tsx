@@ -1,13 +1,14 @@
 import {
+  useEffect,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { Trash2, Wifi } from 'lucide-react';
 import {
-  canPlaceRect,
-  findNearestValidPos,
   getMinSize,
+  resolveWidgetPlacement,
   WIDGET_META_MAP,
   type GridRect,
 } from '@/layout/grid';
@@ -46,6 +47,7 @@ interface DragInteraction {
   mode: 'move' | 'resize';
   widgetId: string;
   previewRect: GridRect;
+  previewWidgets: WidgetInstance[] | null;
   valid: boolean;
 }
 
@@ -67,24 +69,58 @@ export function PhoneCanvasStage({
   onDeleteWidget,
 }: PhoneCanvasStageProps) {
   const canvas: PageCanvas = orientation === 'landscape' ? page.landscape : page.portrait;
+  const stageRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [drag, setDrag] = useState<DragInteraction | null>(null);
   const dragRef = useRef<DragInteraction | null>(null);
 
-  // Fit phone frame nicely inside center stage
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      setStageSize((prev) => {
+        const w = Math.max(0, Math.floor(rect.width - 16));
+        const h = Math.max(0, Math.floor(rect.height - 16));
+        return prev.w === w && prev.h === h ? prev : { w, h };
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Compute exact aspect-preserving phone frame size that NEVER overflows the stage
   const clampedRatio = Math.max(1.45, Math.min(2.35, aspectRatio || 2.15));
-  const frameStyle =
-    orientation === 'portrait'
-      ? {
-          height: 'min(100%, 560px)',
-          aspectRatio: `${1 / clampedRatio}`,
-          maxWidth: '100%',
-        }
-      : {
-          width: 'min(100%, 660px)',
-          aspectRatio: `${clampedRatio}`,
-          maxHeight: '100%',
-        };
+  const frameStyle = (() => {
+    const availW = stageSize.w;
+    const availH = stageSize.h;
+    if (availW <= 0 || availH <= 0) {
+      return orientation === 'portrait'
+        ? { height: '100%', aspectRatio: `${1 / clampedRatio}`, maxWidth: '100%' }
+        : { width: '100%', aspectRatio: `${clampedRatio}`, maxHeight: '100%' };
+    }
+    if (orientation === 'portrait') {
+      const maxH = Math.min(availH, 580);
+      const maxW = availW;
+      const h = Math.max(200, Math.floor(Math.min(maxH, maxW * clampedRatio)));
+      const w = Math.max(110, Math.floor(h / clampedRatio));
+      return { width: `${w}px`, height: `${h}px` };
+    }
+    const maxW = Math.min(availW, 680);
+    const maxH = availH;
+    const w = Math.max(260, Math.floor(Math.min(maxW, maxH * clampedRatio)));
+    const h = Math.max(150, Math.floor(w / clampedRatio));
+    return { width: `${w}px`, height: `${h}px` };
+  })();
+
+  const handleHorizontalWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.currentTarget.scrollLeft += e.deltaY;
+    }
+  };
 
   const beginInteraction = (
     e: ReactPointerEvent<HTMLElement>,
@@ -114,29 +150,18 @@ export function PhoneCanvasStage({
       document.body.style.userSelect = 'none';
 
       let candidate: GridRect;
-      let valid = false;
+      let resolved: WidgetInstance[] | null = null;
 
       if (mode === 'move') {
         const rawX = widget.x + dx / cellW;
         const rawY = widget.y + dy / cellH;
-        const direct: GridRect = {
+        candidate = {
           x: Math.max(0, Math.min(canvas.cols - widget.w, Math.round(rawX))),
           y: Math.max(0, Math.min(canvas.rows - widget.h, Math.round(rawY))),
           w: widget.w,
           h: widget.h,
         };
-        if (canPlaceRect(canvas, direct, widget.id)) {
-          candidate = direct;
-          valid = true;
-        } else {
-          const snapped = findNearestValidPos(
-            canvas,
-            { x: rawX, y: rawY, w: widget.w, h: widget.h },
-            widget.id,
-          );
-          candidate = snapped || direct;
-          valid = Boolean(snapped);
-        }
+        resolved = resolveWidgetPlacement(canvas, widget.id, candidate);
       } else {
         const nextW = Math.max(
           minW,
@@ -147,14 +172,15 @@ export function PhoneCanvasStage({
           Math.min(canvas.rows - widget.y, Math.round(widget.h + dy / cellH)),
         );
         candidate = { x: widget.x, y: widget.y, w: nextW, h: nextH };
-        valid = canPlaceRect(canvas, candidate, widget.id);
+        resolved = resolveWidgetPlacement(canvas, widget.id, candidate);
       }
 
       const nextDrag: DragInteraction = {
         mode,
         widgetId: widget.id,
         previewRect: candidate,
-        valid,
+        previewWidgets: resolved,
+        valid: Boolean(resolved),
       };
       dragRef.current = nextDrag;
       setDrag(nextDrag);
@@ -170,14 +196,20 @@ export function PhoneCanvasStage({
       dragRef.current = null;
       setDrag(null);
 
-      if (moved && finalDrag && finalDrag.valid) {
-        const { x, y, w, h } = finalDrag.previewRect;
-        if (x !== widget.x || y !== widget.y || w !== widget.w || h !== widget.h) {
-          onUpdateCanvas(
-            canvas.widgets.map((item) =>
-              item.id === widget.id ? { ...item, x, y, w, h } : item,
-            ),
+      if (moved && finalDrag && finalDrag.valid && finalDrag.previewWidgets) {
+        const changed = finalDrag.previewWidgets.some((nextItem, idx) => {
+          const prevItem = canvas.widgets[idx];
+          return (
+            !prevItem ||
+            prevItem.id !== nextItem.id ||
+            prevItem.x !== nextItem.x ||
+            prevItem.y !== nextItem.y ||
+            prevItem.w !== nextItem.w ||
+            prevItem.h !== nextItem.h
           );
+        });
+        if (changed) {
+          onUpdateCanvas(finalDrag.previewWidgets);
         }
       }
     };
@@ -187,8 +219,12 @@ export function PhoneCanvasStage({
     window.addEventListener('pointercancel', onPointerUp);
   };
 
+  const displayedWidgets = drag?.valid && drag.previewWidgets ? drag.previewWidgets : canvas.widgets;
+  const displayedById = new Map(displayedWidgets.map((item) => [item.id, item]));
+
   return (
     <div
+      ref={stageRef}
       className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2"
       onClick={() => onSelectWidget(null)}
     >
@@ -226,7 +262,8 @@ export function PhoneCanvasStage({
             </div>
             {orientation === 'landscape' && (
               <div
-                className={`flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-full border px-1 ${
+                onWheel={handleHorizontalWheel}
+                className={`no-scrollbar flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden rounded-full border px-1 ${
                   dark
                     ? 'border-white/10 bg-[#1A2033]/90'
                     : 'border-indigo-200/70 bg-white/80'
@@ -301,11 +338,12 @@ export function PhoneCanvasStage({
             />
           )}
 
-          {/* Placed Widgets */}
+          {/* Placed Widgets (with live auto-reflow displacement preview) */}
           {canvas.widgets.map((w) => {
             const isSelected = w.id === selectedWidgetId;
             const isInteracting = drag?.widgetId === w.id;
-            const rect = isInteracting && drag.valid ? drag.previewRect : w;
+            const live = displayedById.get(w.id) || w;
+            const rect = { x: live.x, y: live.y, w: live.w, h: live.h };
             const meta = WIDGET_META_MAP[w.type];
             return (
               <div
@@ -321,8 +359,8 @@ export function PhoneCanvasStage({
                   width: `calc(${(rect.w / canvas.cols) * 100}% - 4px)`,
                   height: `calc(${(rect.h / canvas.rows) * 100}% - 4px)`,
                 }}
-                className={`group absolute cursor-grab transition-[left,top,width,height] duration-100 ease-out active:cursor-grabbing ${
-                  isSelected ? 'z-30' : 'z-10'
+                className={`group absolute cursor-grab transition-[left,top,width,height] duration-150 ease-out active:cursor-grabbing ${
+                  isInteracting ? 'z-40' : isSelected ? 'z-30' : 'z-10'
                 }`}
               >
                 <div
@@ -347,8 +385,8 @@ export function PhoneCanvasStage({
                   {/* Hover / Selected Floating Controls */}
                   {isSelected && (
                     <>
-                      <div className="pointer-events-none absolute -top-2.5 left-2 rounded-full bg-[#007AFF] px-1.5 py-0.5 text-[8px] font-bold text-white shadow">
-                        {meta.label} · {rect.w}×{rect.h}
+                      <div className="pointer-events-none absolute -top-2.5 left-1.5 rounded-full bg-[#007AFF] px-1.5 py-0.5 text-[8px] font-bold whitespace-nowrap text-white shadow">
+                        {rect.w <= 1 ? `${rect.w}×${rect.h}` : `${meta.label} · ${rect.w}×${rect.h}`}
                       </div>
                       <button
                         type="button"
@@ -390,7 +428,8 @@ export function PhoneCanvasStage({
         {/* Simulated Portrait Bottom Page Bar */}
         {!page.immersive && orientation === 'portrait' && (
           <div
-            className={`mt-1.5 flex h-8 shrink-0 items-center gap-1 overflow-x-auto rounded-full border px-1 ${
+            onWheel={handleHorizontalWheel}
+            className={`no-scrollbar mt-1.5 flex h-8 shrink-0 items-center gap-1 overflow-x-auto overflow-y-hidden rounded-full border px-1 ${
               dark
                 ? 'border-white/10 bg-[#1A2033]/90'
                 : 'border-indigo-200/70 bg-white/85'

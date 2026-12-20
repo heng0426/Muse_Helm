@@ -119,8 +119,8 @@ export const WIDGET_CATALOG: WidgetMeta[] = [
     category: '影音',
     minPortrait: [2, 1],
     defaultPortrait: [4, 1],
-    minLandscape: [2, 2],
-    defaultLandscape: [2, 6],
+    minLandscape: [1, 2],
+    defaultLandscape: [1, 6],
     createDefaultConfig: () => ({
       orientation: 'auto',
     }),
@@ -286,6 +286,233 @@ export function findNearestValidPos(
     }
   }
   return best;
+}
+
+interface RankedCandidate {
+  x: number;
+  y: number;
+  score: number;
+}
+
+function gridFits(
+  grid: Uint8Array,
+  cols: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): boolean {
+  for (let row = y; row < y + h; row++) {
+    const base = row * cols;
+    for (let col = x; col < x + w; col++) {
+      if (grid[base + col] !== 0) return false;
+    }
+  }
+  return true;
+}
+
+function gridMark(
+  grid: Uint8Array,
+  cols: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  val: number,
+): void {
+  for (let row = y; row < y + h; row++) {
+    const base = row * cols;
+    for (let col = x; col < x + w; col++) {
+      grid[base + col] = val;
+    }
+  }
+}
+
+function gridHasAnySpot(
+  grid: Uint8Array,
+  cols: number,
+  rows: number,
+  w: number,
+  h: number,
+): boolean {
+  for (let y = 0; y <= rows - h; y++) {
+    for (let x = 0; x <= cols - w; x++) {
+      if (gridFits(grid, cols, x, y, w, h)) return true;
+    }
+  }
+  return false;
+}
+
+function rankCandidatesForWidget(
+  u: WidgetInstance,
+  grid: Uint8Array,
+  cols: number,
+  rows: number,
+  dragDx: number,
+  dragDy: number,
+): RankedCandidate[] {
+  const list: RankedCandidate[] = [];
+  for (let y = 0; y <= rows - u.h; y++) {
+    for (let x = 0; x <= cols - u.w; x++) {
+      if (!gridFits(grid, cols, x, y, u.w, u.h)) continue;
+      const dx = x - u.x;
+      const dy = y - u.y;
+      const manhattan = Math.abs(dx) + Math.abs(dy);
+      let score = 0;
+      if (manhattan > 0) {
+        score = manhattan + 0.35;
+        if (dragDx !== 0 && dragDy === 0 && dy === 0) score -= 0.08;
+        else if (dragDy !== 0 && dragDx === 0 && dx === 0) score -= 0.08;
+        if (dx * -dragDx + dy * -dragDy > 0) score -= 0.04;
+      }
+      list.push({ x, y, score });
+    }
+  }
+  list.sort((a, b) => a.score - b.score || a.y - b.y || a.x - b.x);
+  return list;
+}
+
+function solveReflowSubset(
+  cols: number,
+  rows: number,
+  fixedRects: GridRect[],
+  movable: WidgetInstance[],
+  maxNodes: number,
+  dragDx: number,
+  dragDy: number,
+): Map<string, { x: number; y: number }> | null {
+  const grid = new Uint8Array(cols * rows);
+  for (const r of fixedRects) {
+    if (!gridFits(grid, cols, r.x, r.y, r.w, r.h)) return null;
+    gridMark(grid, cols, r.x, r.y, r.w, r.h, 1);
+  }
+
+  const ordered = [...movable].sort(
+    (a, b) =>
+      b.w * b.h - a.w * a.h ||
+      Math.max(b.w, b.h) - Math.max(a.w, a.h),
+  );
+
+  let bestCost = Infinity;
+  let bestMap: Map<string, { x: number; y: number }> | null = null;
+  let nodes = 0;
+  let nodesAfterFirst = 0;
+  const current = new Map<string, { x: number; y: number }>();
+
+  const dfs = (idx: number, accCost: number): void => {
+    if (accCost >= bestCost) return;
+    if (idx === ordered.length) {
+      bestCost = accCost;
+      bestMap = new Map(current);
+      return;
+    }
+    if (nodes >= maxNodes || (bestMap !== null && nodesAfterFirst >= 350)) return;
+    nodes++;
+    if (bestMap !== null) nodesAfterFirst++;
+
+    const u = ordered[idx];
+    const candidates = rankCandidatesForWidget(u, grid, cols, rows, dragDx, dragDy);
+    for (const cand of candidates) {
+      const nextCost = accCost + cand.score;
+      if (nextCost >= bestCost) break;
+
+      gridMark(grid, cols, cand.x, cand.y, u.w, u.h, 1);
+      let feasible = true;
+      for (let k = idx + 1; k < ordered.length; k++) {
+        const rem = ordered[k];
+        if (!gridHasAnySpot(grid, cols, rows, rem.w, rem.h)) {
+          feasible = false;
+          break;
+        }
+      }
+      if (feasible) {
+        current.set(u.id, { x: cand.x, y: cand.y });
+        dfs(idx + 1, nextCost);
+        current.delete(u.id);
+      }
+      gridMark(grid, cols, cand.x, cand.y, u.w, u.h, 0);
+      if (nodes >= maxNodes || (bestMap !== null && nodesAfterFirst >= 350)) break;
+    }
+  };
+
+  dfs(0, 0);
+  return bestMap;
+}
+
+/**
+ * Resolve placing `widgetId` at `target` with automatic zero-overlap avoidance for other widgets:
+ * - Tier 0: direct placement when target has zero collisions.
+ * - Tier 1: move ONLY directly colliding widgets into remaining free space (zero unrelated disruption).
+ * - Tier 2: bounded branch-and-bound cascading reflow minimizing total displacement across the canvas.
+ */
+export function resolveWidgetPlacement(
+  canvas: PageCanvas,
+  widgetId: string,
+  target: GridRect,
+): WidgetInstance[] | null {
+  if (
+    target.x < 0 ||
+    target.y < 0 ||
+    target.w <= 0 ||
+    target.h <= 0 ||
+    target.x + target.w > canvas.cols ||
+    target.y + target.h > canvas.rows
+  ) {
+    return null;
+  }
+
+  const moving = canvas.widgets.find((w) => w.id === widgetId);
+  if (!moving) return null;
+
+  const others = canvas.widgets.filter((w) => w.id !== widgetId);
+  const totalArea =
+    target.w * target.h + others.reduce((sum, item) => sum + item.w * item.h, 0);
+  if (totalArea > canvas.cols * canvas.rows) {
+    return null;
+  }
+
+  const colliding = others.filter((w) => rectsOverlap(target, w));
+  if (colliding.length === 0) {
+    return canvas.widgets.map((w) => (w.id === widgetId ? { ...w, ...target } : w));
+  }
+
+  const dragDx = target.x - moving.x;
+  const dragDy = target.y - moving.y;
+  const nonColliding = others.filter((w) => !rectsOverlap(target, w));
+
+  // Tier 1: keep all non-colliding widgets untouched; relocate colliding ones
+  let solved = solveReflowSubset(
+    canvas.cols,
+    canvas.rows,
+    [target, ...nonColliding],
+    colliding,
+    500,
+    dragDx,
+    dragDy,
+  );
+
+  // Tier 2: cascading push across all other widgets (staying put costs 0)
+  if (!solved) {
+    solved = solveReflowSubset(
+      canvas.cols,
+      canvas.rows,
+      [target],
+      others,
+      1600,
+      dragDx,
+      dragDy,
+    );
+  }
+
+  if (!solved) return null;
+
+  return canvas.widgets.map((w) => {
+    if (w.id === widgetId) {
+      return { ...w, ...target };
+    }
+    const movedPos = solved!.get(w.id);
+    return movedPos ? { ...w, x: movedPos.x, y: movedPos.y } : w;
+  });
 }
 
 export function findFirstOpenSlot(

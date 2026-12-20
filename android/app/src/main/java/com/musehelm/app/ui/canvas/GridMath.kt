@@ -21,7 +21,7 @@ object GridMath {
         WidgetType.TRACKPAD -> if (isLandscape) 3 to 3 else 2 to 3
         WidgetType.CURSOR_BAR -> if (isLandscape) 3 to 1 else 2 to 1
         WidgetType.MEDIA_PLAYER -> if (isLandscape) 4 to 1 else 2 to 1
-        WidgetType.MASTER_VOLUME -> if (isLandscape) 2 to 2 else 2 to 1
+        WidgetType.MASTER_VOLUME -> if (isLandscape) 1 to 2 else 2 to 1
         WidgetType.APP_MIXER -> if (isLandscape) 3 to 2 else 2 to 2
         WidgetType.WINDOW_SWITCHER -> if (isLandscape) 3 to 2 else 2 to 2
         WidgetType.SYSTEM_HUD -> if (isLandscape) 3 to 1 else 2 to 1
@@ -35,7 +35,7 @@ object GridMath {
         WidgetType.TRACKPAD -> if (isLandscape) 4 to 6 else 4 to 5
         WidgetType.CURSOR_BAR -> if (isLandscape) 4 to 1 else 4 to 1
         WidgetType.MEDIA_PLAYER -> if (isLandscape) 6 to 4 else 4 to 4
-        WidgetType.MASTER_VOLUME -> if (isLandscape) 2 to 6 else 4 to 1
+        WidgetType.MASTER_VOLUME -> if (isLandscape) 1 to 6 else 4 to 1
         WidgetType.APP_MIXER -> if (isLandscape) 4 to 6 else 4 to 3
         WidgetType.WINDOW_SWITCHER -> if (isLandscape) 3 to 4 else 4 to 2
         WidgetType.SYSTEM_HUD -> if (isLandscape) 4 to 2 else 4 to 1
@@ -164,6 +164,202 @@ object GridMath {
         return best
     }
 
+    private data class RankedCandidate(val x: Int, val y: Int, val score: Double)
+
+    private fun gridFits(grid: BooleanArray, cols: Int, x: Int, y: Int, w: Int, h: Int): Boolean {
+        for (row in y until y + h) {
+            val base = row * cols
+            for (col in x until x + w) {
+                if (grid[base + col]) return false
+            }
+        }
+        return true
+    }
+
+    private fun gridMark(
+        grid: BooleanArray,
+        cols: Int,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        occupied: Boolean,
+    ) {
+        for (row in y until y + h) {
+            val base = row * cols
+            for (col in x until x + w) {
+                grid[base + col] = occupied
+            }
+        }
+    }
+
+    private fun gridHasAnySpot(grid: BooleanArray, cols: Int, rows: Int, w: Int, h: Int): Boolean {
+        for (y in 0..(rows - h)) {
+            for (x in 0..(cols - w)) {
+                if (gridFits(grid, cols, x, y, w, h)) return true
+            }
+        }
+        return false
+    }
+
+    private fun rankCandidatesForWidget(
+        u: WidgetInstance,
+        grid: BooleanArray,
+        cols: Int,
+        rows: Int,
+        dragDx: Int,
+        dragDy: Int,
+    ): List<RankedCandidate> {
+        val list = ArrayList<RankedCandidate>()
+        for (y in 0..(rows - u.h)) {
+            for (x in 0..(cols - u.w)) {
+                if (!gridFits(grid, cols, x, y, u.w, u.h)) continue
+                val dx = x - u.x
+                val dy = y - u.y
+                val manhattan = kotlin.math.abs(dx) + kotlin.math.abs(dy)
+                var score = 0.0
+                if (manhattan > 0) {
+                    score = manhattan + 0.35
+                    if (dragDx != 0 && dragDy == 0 && dy == 0) score -= 0.08
+                    else if (dragDy != 0 && dragDx == 0 && dx == 0) score -= 0.08
+                    if (dx * -dragDx + dy * -dragDy > 0) score -= 0.04
+                }
+                list.add(RankedCandidate(x, y, score))
+            }
+        }
+        list.sortWith(compareBy<RankedCandidate> { it.score }.thenBy { it.y }.thenBy { it.x })
+        return list
+    }
+
+    private fun solveReflowSubset(
+        cols: Int,
+        rows: Int,
+        fixedRects: List<GridRect>,
+        movable: List<WidgetInstance>,
+        maxNodes: Int,
+        dragDx: Int,
+        dragDy: Int,
+    ): Map<String, Pair<Int, Int>>? {
+        val grid = BooleanArray(cols * rows)
+        for (r in fixedRects) {
+            if (!gridFits(grid, cols, r.x, r.y, r.w, r.h)) return null
+            gridMark(grid, cols, r.x, r.y, r.w, r.h, true)
+        }
+
+        val ordered = movable.sortedWith(
+            compareByDescending<WidgetInstance> { it.w * it.h }
+                .thenByDescending { maxOf(it.w, it.h) },
+        )
+
+        var bestCost = Double.POSITIVE_INFINITY
+        var bestMap: Map<String, Pair<Int, Int>>? = null
+        var nodes = 0
+        var nodesAfterFirst = 0
+        val current = HashMap<String, Pair<Int, Int>>(ordered.size)
+
+        fun dfs(idx: Int, accCost: Double) {
+            if (accCost >= bestCost) return
+            if (idx == ordered.size) {
+                bestCost = accCost
+                bestMap = HashMap(current)
+                return
+            }
+            if (nodes >= maxNodes || (bestMap != null && nodesAfterFirst >= 350)) return
+            nodes++
+            if (bestMap != null) nodesAfterFirst++
+
+            val u = ordered[idx]
+            val candidates = rankCandidatesForWidget(u, grid, cols, rows, dragDx, dragDy)
+            for (cand in candidates) {
+                val nextCost = accCost + cand.score
+                if (nextCost >= bestCost) break
+
+                gridMark(grid, cols, cand.x, cand.y, u.w, u.h, true)
+                var feasible = true
+                for (k in (idx + 1) until ordered.size) {
+                    val rem = ordered[k]
+                    if (!gridHasAnySpot(grid, cols, rows, rem.w, rem.h)) {
+                        feasible = false
+                        break
+                    }
+                }
+                if (feasible) {
+                    current[u.id] = cand.x to cand.y
+                    dfs(idx + 1, nextCost)
+                    current.remove(u.id)
+                }
+                gridMark(grid, cols, cand.x, cand.y, u.w, u.h, false)
+                if (nodes >= maxNodes || (bestMap != null && nodesAfterFirst >= 350)) break
+            }
+        }
+
+        dfs(0, 0.0)
+        return bestMap
+    }
+
+    /**
+     * Resolve placing [widgetId] at [target] with automatic zero-overlap avoidance for other widgets:
+     * - Tier 0: zero collisions -> direct placement.
+     * - Tier 1: relocate only colliding widgets into free space (zero unrelated disruption).
+     * - Tier 2: bounded branch-and-bound cascading reflow minimizing total displacement.
+     */
+    fun resolveWidgetPlacement(
+        canvas: PageCanvas,
+        widgetId: String,
+        target: GridRect,
+    ): List<WidgetInstance>? {
+        if (target.x < 0 || target.y < 0 || target.w <= 0 || target.h <= 0) return null
+        if (target.x + target.w > canvas.cols || target.y + target.h > canvas.rows) return null
+
+        val moving = canvas.widgets.firstOrNull { it.id == widgetId } ?: return null
+        val others = canvas.widgets.filterNot { it.id == widgetId }
+        val totalArea = target.w * target.h + others.sumOf { it.w * it.h }
+        if (totalArea > canvas.cols * canvas.rows) return null
+
+        val colliding = others.filter { rectsOverlap(target, GridRect(it.x, it.y, it.w, it.h)) }
+        if (colliding.isEmpty()) {
+            return canvas.widgets.map {
+                if (it.id == widgetId) it.copy(x = target.x, y = target.y, w = target.w, h = target.h) else it
+            }
+        }
+
+        val dragDx = target.x - moving.x
+        val dragDy = target.y - moving.y
+        val nonCollidingRects = others
+            .filterNot { rectsOverlap(target, GridRect(it.x, it.y, it.w, it.h)) }
+            .map { GridRect(it.x, it.y, it.w, it.h) }
+
+        var solved = solveReflowSubset(
+            cols = canvas.cols,
+            rows = canvas.rows,
+            fixedRects = listOf(target) + nonCollidingRects,
+            movable = colliding,
+            maxNodes = 500,
+            dragDx = dragDx,
+            dragDy = dragDy,
+        )
+        if (solved == null) {
+            solved = solveReflowSubset(
+                cols = canvas.cols,
+                rows = canvas.rows,
+                fixedRects = listOf(target),
+                movable = others,
+                maxNodes = 1600,
+                dragDx = dragDx,
+                dragDy = dragDy,
+            )
+        }
+        val finalPos = solved ?: return null
+        return canvas.widgets.map { w ->
+            if (w.id == widgetId) {
+                w.copy(x = target.x, y = target.y, w = target.w, h = target.h)
+            } else {
+                val moved = finalPos[w.id]
+                if (moved != null) w.copy(x = moved.first, y = moved.second) else w
+            }
+        }
+    }
+
     fun findFirstOpenSlot(
         canvas: PageCanvas,
         type: WidgetType,
@@ -240,8 +436,8 @@ object GridMath {
                     listOf(
                         w("md-l-player", WidgetType.MEDIA_PLAYER, 0, 0, 6, 4, """{"showSourcePills":true}"""),
                         w("md-l-macros", WidgetType.MACRO_GRID, 0, 4, 6, 2, """{"groupId":"media-chill","columns":3}"""),
-                        w("md-l-vol", WidgetType.MASTER_VOLUME, 6, 0, 2, 6),
-                        w("md-l-mixer", WidgetType.APP_MIXER, 8, 0, 4, 6),
+                        w("md-l-vol", WidgetType.MASTER_VOLUME, 6, 0, 1, 6),
+                        w("md-l-mixer", WidgetType.APP_MIXER, 7, 0, 5, 6),
                     ),
                 ),
             ),

@@ -641,9 +641,9 @@ export function MacroGroupsEditor({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 gap-4">
-      <div className="flex w-56 shrink-0 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
-        <div className="flex items-center justify-between">
+    <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
+      <div className="flex min-h-0 w-56 shrink-0 flex-col gap-3 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
+        <div className="flex shrink-0 items-center justify-between">
           <span className="text-[13px] font-semibold">共享按键组</span>
           <GlassButton
             size="sm"
@@ -655,7 +655,7 @@ export function MacroGroupsEditor({
           </GlassButton>
         </div>
 
-        <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+        <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
           {macroGroups.map((g) => {
             const selected = g.id === currentGroup?.id;
             return (
@@ -691,10 +691,10 @@ export function MacroGroupsEditor({
         </div>
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
         {currentGroup && (
           <>
-            <div className="flex items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">
               <div className="min-w-0">
                 <div className="truncate text-[15px] font-semibold">{currentGroup.name}</div>
               </div>
@@ -712,7 +712,7 @@ export function MacroGroupsEditor({
 
             <div
               ref={gridRef}
-              className="grid flex-1 grid-cols-3 content-start gap-3 overflow-y-auto px-1 pt-1.5 pb-2"
+              className="scroll-stable grid min-h-0 flex-1 grid-cols-3 content-start gap-3 overflow-x-hidden overflow-y-auto px-1 pt-1.5 pb-2"
             >
               {displayedButtons.map((btn) => {
                 const isDragging = activeDrag?.btn.id === btn.id;

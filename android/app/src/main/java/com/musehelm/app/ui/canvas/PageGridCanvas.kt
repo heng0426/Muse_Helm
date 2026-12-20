@@ -51,6 +51,7 @@ private data class ActiveEditDrag(
     val widgetId: String,
     val isResize: Boolean,
     val previewRect: GridRect,
+    val previewWidgets: List<WidgetInstance>?,
     val valid: Boolean,
 )
 
@@ -157,6 +158,9 @@ fun PageGridCanvas(
         }
 
         // Exact Grid Layout Placement
+        val displayWidgets = activeDrag?.takeIf { it.valid }?.previewWidgets ?: canvas.widgets
+        val displayById = remember(displayWidgets) { displayWidgets.associateBy { it.id } }
+
         Layout(
             modifier = Modifier.fillMaxSize(),
             content = {
@@ -164,11 +168,8 @@ fun PageGridCanvas(
                     key(widget.id) {
                         val isSelected = editMode && widget.id == selectedWidgetId
                         val draggingThis = activeDrag?.widgetId == widget.id
-                        val liveRect = if (draggingThis && activeDrag?.valid == true) {
-                            activeDrag!!.previewRect
-                        } else {
-                            GridRect(widget.x, widget.y, widget.w, widget.h)
-                        }
+                        val liveWidget = displayById[widget.id] ?: widget
+                        val liveRect = GridRect(liveWidget.x, liveWidget.y, liveWidget.w, liveWidget.h)
 
                         Box(
                             modifier = Modifier
@@ -182,7 +183,7 @@ fun PageGridCanvas(
                                 },
                         ) {
                             AdaptiveWidgetView(
-                                widget = widget.copy(w = liveRect.w, h = liveRect.h),
+                                widget = liveWidget,
                                 ctx = hostContext,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -207,17 +208,10 @@ fun PageGridCanvas(
                                         }
                                         activeDrag = dragState
                                     },
-                                    onCommitRect = { rect ->
+                                    onCommitWidgets = { nextWidgets ->
                                         activeDrag = null
-                                        if (rect.x != widget.x || rect.y != widget.y || rect.w != widget.w || rect.h != widget.h) {
-                                            val next = canvas.widgets.map { item ->
-                                                if (item.id == widget.id) {
-                                                    item.copy(x = rect.x, y = rect.y, w = rect.w, h = rect.h)
-                                                } else {
-                                                    item
-                                                }
-                                            }
-                                            onCommitWidgets(next)
+                                        if (nextWidgets != null && nextWidgets != canvas.widgets) {
+                                            onCommitWidgets(nextWidgets)
                                         }
                                     },
                                     onOpenConfig = { onRequestConfigWidget(widget) },
@@ -240,11 +234,8 @@ fun PageGridCanvas(
 
             val placeables = measurables.mapIndexed { idx, measurable ->
                 val widget = canvas.widgets[idx]
-                val rect = if (activeDrag?.widgetId == widget.id && activeDrag?.valid == true) {
-                    activeDrag!!.previewRect
-                } else {
-                    GridRect(widget.x, widget.y, widget.w, widget.h)
-                }
+                val liveWidget = displayById[widget.id] ?: widget
+                val rect = GridRect(liveWidget.x, liveWidget.y, liveWidget.w, liveWidget.h)
                 val itemW = (rect.w * cW + (rect.w - 1) * gapPx).roundToInt().coerceAtLeast(1)
                 val itemH = (rect.h * cH + (rect.h - 1) * gapPx).roundToInt().coerceAtLeast(1)
                 val placeable = measurable.measure(Constraints.fixed(itemW, itemH))
@@ -274,7 +265,7 @@ private fun WidgetEditChromeOverlay(
     gapPx: Int,
     onSelect: () -> Unit,
     onDragUpdate: (ActiveEditDrag?) -> Unit,
-    onCommitRect: (GridRect) -> Unit,
+    onCommitWidgets: (List<WidgetInstance>?) -> Unit,
     onOpenConfig: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -282,7 +273,7 @@ private fun WidgetEditChromeOverlay(
     val latestCanvas by rememberUpdatedState(canvas)
     val latestWidget by rememberUpdatedState(widget)
     val latestOnDragUpdate by rememberUpdatedState(onDragUpdate)
-    val latestOnCommitRect by rememberUpdatedState(onCommitRect)
+    val latestOnCommitWidgets by rememberUpdatedState(onCommitWidgets)
 
     val borderCol = if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.45f)
     val shape = RoundedCornerShape(22.dp)
@@ -301,21 +292,17 @@ private fun WidgetEditChromeOverlay(
             .pointerInput(widget.id, cellW, cellH) {
                 var accX = 0f
                 var accY = 0f
-                var lastValid: GridRect? = null
+                var lastDrag: ActiveEditDrag? = null
                 detectDragGestures(
                     onDragStart = {
                         onSelect()
                         accX = 0f
                         accY = 0f
-                        lastValid = GridRect(latestWidget.x, latestWidget.y, latestWidget.w, latestWidget.h)
+                        lastDrag = null
                     },
                     onDragEnd = {
-                        val commit = lastValid
-                        if (commit != null) {
-                            latestOnCommitRect(commit)
-                        } else {
-                            latestOnDragUpdate(null)
-                        }
+                        val commit = lastDrag?.takeIf { it.valid }?.previewWidgets
+                        latestOnCommitWidgets(commit)
                     },
                     onDragCancel = { latestOnDragUpdate(null) },
                     onDrag = { change, dragAmount ->
@@ -327,39 +314,34 @@ private fun WidgetEditChromeOverlay(
                         val stepH = (cellH + gapPx).coerceAtLeast(1f)
                         val desiredX = w.x + accX / stepW
                         val desiredY = w.y + accY / stepH
-                        val snapped = GridMath.findNearestValidPos(
-                            canvas = latestCanvas,
-                            desiredX = desiredX,
-                            desiredY = desiredY,
+                        val target = GridRect(
+                            x = desiredX.roundToInt().coerceIn(0, (latestCanvas.cols - w.w).coerceAtLeast(0)),
+                            y = desiredY.roundToInt().coerceIn(0, (latestCanvas.rows - w.h).coerceAtLeast(0)),
                             w = w.w,
                             h = w.h,
-                            ignoreWidgetId = w.id,
                         )
-                        if (snapped != null) {
-                            lastValid = snapped
-                            latestOnDragUpdate(ActiveEditDrag(w.id, false, snapped, true))
+                        val resolved = GridMath.resolveWidgetPlacement(latestCanvas, w.id, target)
+                        val nextState = if (resolved != null) {
+                            ActiveEditDrag(w.id, false, target, resolved, true)
                         } else {
-                            val clamped = GridRect(
-                                x = desiredX.roundToInt().coerceIn(0, (latestCanvas.cols - w.w).coerceAtLeast(0)),
-                                y = desiredY.roundToInt().coerceIn(0, (latestCanvas.rows - w.h).coerceAtLeast(0)),
-                                w = w.w,
-                                h = w.h,
-                            )
-                            latestOnDragUpdate(ActiveEditDrag(w.id, false, clamped, false))
+                            ActiveEditDrag(w.id, false, target, null, false)
                         }
+                        lastDrag = nextState
+                        latestOnDragUpdate(nextState)
                     },
                 )
             },
     ) {
         val compactRow = maxHeight < 74.dp
         val narrowCompact = compactRow && maxWidth < 220.dp
+        val slimColumn = !compactRow && maxWidth < 92.dp
         val scrimAlpha = when {
             compactRow && selected -> 0.92f
             compactRow -> 0.88f
             selected -> 0.86f
             else -> 0.80f
         }
-        val labelText = if (narrowCompact && selected) {
+        val labelText = if ((narrowCompact && selected) || slimColumn) {
             "${liveRect.w}×${liveRect.h}"
         } else {
             "${GridMath.widgetLabel(widget.type)} · ${liveRect.w}×${liveRect.h}"
@@ -442,23 +424,25 @@ private fun WidgetEditChromeOverlay(
             Row(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(horizontal = 10.dp)
+                    .padding(horizontal = if (slimColumn) 4.dp else 10.dp)
                     .clip(CircleShape)
                     .background(if (selected) p.accentPrimary else p.deckSurface.copy(alpha = 0.96f))
                     .border(1.dp, if (selected) p.accentPrimary else p.deckBorder, CircleShape)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = if (slimColumn) 6.dp else 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (slimColumn) 2.dp else 4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.DragIndicator,
-                    contentDescription = null,
-                    tint = if (selected) Color.White else p.inkMuted,
-                    modifier = Modifier.size(14.dp),
-                )
+                if (!slimColumn) {
+                    Icon(
+                        imageVector = Icons.Rounded.DragIndicator,
+                        contentDescription = null,
+                        tint = if (selected) Color.White else p.inkMuted,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
                 Text(
                     text = labelText,
-                    fontSize = 11.sp,
+                    fontSize = if (slimColumn) 10.sp else 11.sp,
                     fontWeight = FontWeight.Bold,
                     style = tightStyle,
                     color = if (selected) Color.White else p.inkPrimary,
@@ -468,32 +452,64 @@ private fun WidgetEditChromeOverlay(
             }
 
             if (selected) {
-                // Top-Right Config & Delete Action Pills
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
+                if (slimColumn) {
+                    // Slim 1-column vertical widget (e.g. 1x6 Master Volume): stack buttons vertically so they never clip
+                    Column(
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(p.accentSecondary)
-                            .clickable { onOpenConfig() },
-                        contentAlignment = Alignment.Center,
+                            .align(Alignment.TopCenter)
+                            .padding(top = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(15.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(p.accentSecondary)
+                                .clickable { onOpenConfig() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(p.accentDanger)
+                                .clickable { onDelete() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(15.dp))
+                        }
                     }
-                    Box(
+                } else {
+                    // Top-Right Config & Delete Action Pills
+                    Row(
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(p.accentDanger)
-                            .clickable { onDelete() },
-                        contentAlignment = Alignment.Center,
+                            .align(Alignment.TopEnd)
+                            .padding(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(p.accentSecondary)
+                                .clickable { onOpenConfig() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(15.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(p.accentDanger)
+                                .clickable { onDelete() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -504,27 +520,23 @@ private fun WidgetEditChromeOverlay(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(4.dp)
-                .size(if (compactRow) 26.dp else 30.dp)
+                .size(if (compactRow || slimColumn) 26.dp else 30.dp)
                 .clip(RoundedCornerShape(topStart = 11.dp, bottomEnd = 16.dp))
                 .background(if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.52f))
                 .pointerInput(widget.id, cellW, cellH, isLandscape) {
                     var accX = 0f
                     var accY = 0f
-                    var lastValid: GridRect? = null
+                    var lastDrag: ActiveEditDrag? = null
                     detectDragGestures(
                         onDragStart = {
                             onSelect()
                             accX = 0f
                             accY = 0f
-                            lastValid = GridRect(latestWidget.x, latestWidget.y, latestWidget.w, latestWidget.h)
+                            lastDrag = null
                         },
                         onDragEnd = {
-                            val commit = lastValid
-                            if (commit != null) {
-                                latestOnCommitRect(commit)
-                            } else {
-                                latestOnDragUpdate(null)
-                            }
+                            val commit = lastDrag?.takeIf { it.valid }?.previewWidgets
+                            latestOnCommitWidgets(commit)
                         },
                         onDragCancel = { latestOnDragUpdate(null) },
                         onDrag = { change, dragAmount ->
@@ -539,9 +551,10 @@ private fun WidgetEditChromeOverlay(
                             val nextH = (w.h + accY / stepH).roundToInt()
                                 .coerceIn(minH, (latestCanvas.rows - w.y).coerceAtLeast(minH))
                             val cand = GridRect(w.x, w.y, nextW, nextH)
-                            val ok = GridMath.canPlace(latestCanvas, cand, w.id)
-                            if (ok) lastValid = cand
-                            latestOnDragUpdate(ActiveEditDrag(w.id, true, cand, ok))
+                            val resolved = GridMath.resolveWidgetPlacement(latestCanvas, w.id, cand)
+                            val nextState = ActiveEditDrag(w.id, true, cand, resolved, resolved != null)
+                            lastDrag = nextState
+                            latestOnDragUpdate(nextState)
                         },
                     )
                 },

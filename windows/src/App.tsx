@@ -150,13 +150,23 @@ export function App() {
         onlineCount={onlineCount}
       />
 
-      <main className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <main
+        className={`min-h-0 flex-1 overflow-x-hidden px-5 ${
+          activeTab === 'layout'
+            ? 'overflow-hidden py-3'
+            : 'overflow-y-scroll py-4'
+        }`}
+      >
         {!data ? (
           <div className="flex h-full items-center justify-center text-[13px] text-[var(--text-muted)]">
             正在初始化 Muse Helm 中枢...
           </div>
         ) : (
-          <div className={`mx-auto h-full ${activeTab === 'layout' ? 'max-w-[1440px]' : 'max-w-6xl'}`}>
+          <div
+            className={`mx-auto ${
+              activeTab === 'layout' ? 'h-full max-w-[1440px]' : 'max-w-6xl'
+            }`}
+          >
             {activeTab === 'connect' && (
               <ConnectView
                 data={data}
