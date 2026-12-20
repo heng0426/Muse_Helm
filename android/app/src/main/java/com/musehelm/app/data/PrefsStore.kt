@@ -68,6 +68,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("landscape_cutout_avoidance", true)
         set(v) = prefs.edit().putBoolean("landscape_cutout_avoidance", v).apply()
 
+    var landscapeHideStatusBar: Boolean
+        get() = prefs.getBoolean("landscape_hide_status_bar", false)
+        set(v) = prefs.edit().putBoolean("landscape_hide_status_bar", v).apply()
+
     fun hasCredentials(): Boolean = host.isNotBlank() && token.isNotBlank()
 
     fun clearToken() {

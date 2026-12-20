@@ -2,6 +2,7 @@ package com.musehelm.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -14,7 +15,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.musehelm.app.model.ThemeMode
 import com.musehelm.app.service.KeepAliveService
 import com.musehelm.app.ui.screens.DeckScreen
@@ -62,8 +67,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by vm.themeMode.collectAsState()
             val keepOn by vm.keepScreenOn.collectAsState()
+            val hideLandscapeStatusBar by vm.landscapeHideStatusBar.collectAsState()
             val inStandby by vm.inStandby.collectAsState()
             val wakePulse by vm.wakePulse.collectAsState()
+            val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
             val sysDark = isSystemInDarkTheme()
             val isDarkUi = inStandby || when (themeMode) {
                 ThemeMode.DARK -> true
@@ -71,14 +78,15 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.SYSTEM -> sysDark
             }
 
-            // Keep status/nav bar icons high-contrast for both Light Pastel and Dark Indigo Studio themes
-            SideEffect {
+            // Keep status/nav bar icons high-contrast and honor landscape status-bar hiding toggle
+            LaunchedEffect(isDarkUi, isLandscape, hideLandscapeStatusBar) {
                 val style = if (isDarkUi) {
                     SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                 }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                applyLandscapeStatusBarVisibility(isLandscape && hideLandscapeStatusBar)
             }
 
             // Dynamic Keep-Screen-On & AMOLED Standby ultra-low brightness management
@@ -118,6 +126,27 @@ class MainActivity : ComponentActivity() {
         vm.noteUserInteraction()
         vm.client.reconnectNow()
         vm.onHostResumed(this)
+        val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        applyLandscapeStatusBarVisibility(isLand && vm.landscapeHideStatusBar.value)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            applyLandscapeStatusBarVisibility(isLand && vm.landscapeHideStatusBar.value)
+        }
+    }
+
+    private fun applyLandscapeStatusBarVisibility(hideStatusBar: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (hideStatusBar) {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        }
     }
 
     override fun onDestroy() {

@@ -88,6 +88,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _landscapeCutoutAvoidance = MutableStateFlow(prefs.landscapeCutoutAvoidance)
     val landscapeCutoutAvoidance = _landscapeCutoutAvoidance.asStateFlow()
 
+    private val _landscapeHideStatusBar = MutableStateFlow(prefs.landscapeHideStatusBar)
+    val landscapeHideStatusBar = _landscapeHideStatusBar.asStateFlow()
+
     private val _inStandby = MutableStateFlow(false)
     val inStandby = _inStandby.asStateFlow()
 
@@ -670,6 +673,11 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun setLandscapeCutoutAvoidance(avoid: Boolean) {
         prefs.landscapeCutoutAvoidance = avoid
         _landscapeCutoutAvoidance.value = avoid
+    }
+
+    fun setLandscapeHideStatusBar(hide: Boolean) {
+        prefs.landscapeHideStatusBar = hide
+        _landscapeHideStatusBar.value = hide
     }
 
     fun openImeDraft(initial: String = "") {
