@@ -167,7 +167,8 @@ class KeepAliveService : Service() {
             clipboardEnabled: Boolean,
         ): String {
             val link = when {
-                connState == ConnectionState.CONNECTED && transport == TransportMode.REMOTE_WSS -> "公网加密 WSS 已连"
+                connState == ConnectionState.CONNECTED && transport == TransportMode.TAILSCALE -> "Tailscale 直连"
+                connState == ConnectionState.CONNECTED && transport == TransportMode.REMOTE_WSS -> "远程加密已连"
                 connState == ConnectionState.CONNECTED && transport == TransportMode.USB -> "USB 极速已连"
                 connState == ConnectionState.CONNECTED -> "局域网已连"
                 connState == ConnectionState.RECONNECTING || connState == ConnectionState.CONNECTING -> "正在重连电脑..."

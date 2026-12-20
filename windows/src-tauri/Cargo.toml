@@ -1,6 +1,6 @@
 [package]
 name = "muse_helm"
-version = "2.1.0"
+version = "2.1.1"
 description = "Muse_Helm - Wireless Vibe Coding Console Hub for Windows & Android"
 authors = ["Heng"]
 edition = "2021"

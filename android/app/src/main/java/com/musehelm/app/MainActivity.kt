@@ -124,7 +124,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.noteUserInteraction()
-        vm.client.reconnectNow(preferLan = true)
+        vm.client.reconnectNow(preferLan = false)
         vm.onHostResumed(this)
         val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         applyLandscapeStatusBarVisibility(isLand && vm.landscapeHideStatusBar.value)

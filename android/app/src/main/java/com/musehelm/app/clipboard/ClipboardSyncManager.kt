@@ -13,7 +13,6 @@ import androidx.core.content.FileProvider
 import com.musehelm.app.data.PrefsStore
 import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.*
-import com.musehelm.app.network.EndpointResolver
 import com.musehelm.app.network.MuseHelmClient
 import com.musehelm.app.network.ServerEndpoint
 import kotlinx.coroutines.CoroutineScope
@@ -51,10 +50,17 @@ class ClipboardSyncManager(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .build()
+
+    private val lanHttpClient = httpClient.newBuilder()
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .build()
+
+    private fun clientFor(ep: ServerEndpoint): OkHttpClient =
+        if (ep.transport == TransportMode.LAN) lanHttpClient else httpClient
 
     private val _localEnabled = MutableStateFlow(prefs.clipboardSyncEnabled)
     val localEnabled = _localEnabled.asStateFlow()
@@ -389,19 +395,8 @@ class ClipboardSyncManager(
         files.sortedBy { it.lastModified() }.take(files.size - 30).forEach { it.delete() }
     }
 
-    private fun orderedHttpEndpoints(): List<ServerEndpoint> {
-        val active = client.activeEndpoint.value
-        val plan = EndpointResolver.buildPlan(prefs.host, prefs.port, prefs.remoteUrl)
-        if (active == null) return plan
-        return buildList {
-            add(active)
-            plan.forEach { ep ->
-                if (none { it.httpBaseUrl.equals(ep.httpBaseUrl, ignoreCase = true) }) {
-                    add(ep)
-                }
-            }
-        }
-    }
+    private fun orderedHttpEndpoints(): List<ServerEndpoint> =
+        client.orderedEndpointsForHttp(prefs.host, prefs.port, prefs.remoteUrl)
 
     private suspend fun postTextOverHttp(text: String): ClipboardEntry = withContext(Dispatchers.IO) {
         val endpoints = orderedHttpEndpoints()
@@ -421,7 +416,7 @@ class ClipboardSyncManager(
                     .header("Authorization", "Bearer $token")
                     .post(body)
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                clientFor(ep).newCall(req).execute().use { resp ->
                     val respText = resp.body?.string().orEmpty()
                     if (resp.code == 401) throw IllegalStateException("设备授权已失效，请重新配对")
                     if (resp.code == 403) throw IllegalStateException(respText.ifBlank { "电脑端已关闭剪贴板同步" })
@@ -456,7 +451,7 @@ class ClipboardSyncManager(
                         .header("X-Muse-Apply", "true")
                         .post(reqBody)
                         .build()
-                    httpClient.newCall(req).execute().use { resp ->
+                    clientFor(ep).newCall(req).execute().use { resp ->
                         val respText = resp.body?.string().orEmpty()
                         if (resp.code == 401) throw IllegalStateException("设备授权已失效，请重新配对")
                         if (resp.code == 403) throw IllegalStateException(respText.ifBlank { "电脑端已关闭剪贴板或图片同步" })
@@ -492,7 +487,7 @@ class ClipboardSyncManager(
                 .get()
                 .build()
             val bytes = runCatching {
-                httpClient.newCall(req).execute().use { resp ->
+                clientFor(ep).newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) null else resp.body?.bytes()
                 }
             }.getOrNull()

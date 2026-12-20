@@ -1,6 +1,11 @@
 package com.musehelm.app
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import com.musehelm.app.clipboard.ClipboardSyncManager
 import com.musehelm.app.data.PhoneLayoutStore
 import com.musehelm.app.data.PrefsStore
@@ -38,6 +43,11 @@ class MuseHelmApp : Application() {
     @Volatile
     var latestScreenInfo: DeviceScreenInfo? = null
 
+    private val wifiNetworksLock = Any()
+    private val activeWifiNetworks = mutableSetOf<Network>()
+    @Volatile
+    private var hasWifi: Boolean = true
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -45,10 +55,12 @@ class MuseHelmApp : Application() {
         layoutStore = PhoneLayoutStore(this)
         haptics = HapticEngine(this)
         discovery = DiscoveryClient(this)
+        initWifiObserver()
         client = MuseHelmClient(
             scope = appScope,
             clientKeyProvider = { prefs.clientKey },
             screenInfoProvider = { latestScreenInfo },
+            preferRemoteProvider = { !hasWifi },
         )
         clipboardSync = ClipboardSyncManager(
             appContext = this,
@@ -72,6 +84,52 @@ class MuseHelmApp : Application() {
             client.transportMode.collect {
                 updateKeepAliveNotificationIfRunning()
             }
+        }
+    }
+
+    private fun initWifiObserver() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            @Suppress("DEPRECATION")
+            val currentWifi = cm.allNetworks.filter { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+            synchronized(wifiNetworksLock) {
+                activeWifiNetworks.clear()
+                activeWifiNetworks.addAll(currentWifi)
+                hasWifi = activeWifiNetworks.isNotEmpty()
+            }
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(
+                req,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        val changed = synchronized(wifiNetworksLock) {
+                            val was = hasWifi
+                            activeWifiNetworks.add(network)
+                            hasWifi = true
+                            !was
+                        }
+                        if (changed && ::client.isInitialized) {
+                            client.onNetworkChanged(hasWifi = true)
+                        }
+                    }
+
+                    override fun onLost(network: Network) {
+                        val changed = synchronized(wifiNetworksLock) {
+                            val was = hasWifi
+                            activeWifiNetworks.remove(network)
+                            hasWifi = activeWifiNetworks.isNotEmpty()
+                            was && !hasWifi
+                        }
+                        if (changed && ::client.isInitialized) {
+                            client.onNetworkChanged(hasWifi = false)
+                        }
+                    }
+                },
+            )
         }
     }
 

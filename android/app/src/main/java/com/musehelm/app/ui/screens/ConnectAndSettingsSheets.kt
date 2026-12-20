@@ -163,8 +163,8 @@ fun ConnectBottomSheet(
             OutlinedTextField(
                 value = remoteUrl,
                 onValueChange = { remoteUrl = it },
-                label = { Text("公网远程地址（CF Tunnel，选填）") },
-                placeholder = { Text("https://helm.yourdomain.com") },
+                label = { Text("跨网直连地址（Tailscale IP，选填）") },
+                placeholder = { Text("100.116.7.63") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -178,7 +178,7 @@ fun ConnectBottomSheet(
                 ) {
                     Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("保存远程地址并重连（免重新配对）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("保存跨网地址并重连（免重新配对）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 

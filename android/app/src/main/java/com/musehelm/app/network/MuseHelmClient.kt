@@ -14,7 +14,9 @@ import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
@@ -42,6 +44,7 @@ class MuseHelmClient(
     private val scope: CoroutineScope,
     private val clientKeyProvider: () -> String,
     private val screenInfoProvider: () -> DeviceScreenInfo?,
+    private val preferRemoteProvider: () -> Boolean = { false },
 ) {
     private val client = OkHttpClient.Builder()
         .socketFactory(NoDelaySocketFactory())
@@ -51,7 +54,11 @@ class MuseHelmClient(
         .build()
 
     private val lanWsClient = client.newBuilder()
-        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .connectTimeout(1000, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val tailscaleWsClient = client.newBuilder()
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
         .build()
 
     private val remoteWsClient = client.newBuilder()
@@ -112,11 +119,14 @@ class MuseHelmClient(
     private var currentToken: String = ""
     private var endpointPlan: List<ServerEndpoint> = emptyList()
     private var endpointIndex: Int = 0
+    private var stickyEndpoint: ServerEndpoint? = null
+    private var stickyRetriesLeft: Int = 0
     @Volatile
     private var shouldReconnect = false
     private var reconnectJob: Job? = null
     private var pingJob: Job? = null
-    private var backoffMs = 400L
+    private var lanProbeJob: Job? = null
+    private var backoffMs = 350L
     private val seqCounter = AtomicInteger(1)
 
     fun seedOfflineLayout(
@@ -181,9 +191,9 @@ class MuseHelmClient(
 
     fun connect(host: String, port: Int, remoteUrl: String, token: String) {
         val h = host.trim()
-        val r = EndpointResolver.normalizeRemoteUrl(remoteUrl)
+        val r = EndpointResolver.normalizeRemoteUrl(remoteUrl, defaultPort = port)
         val t = token.trim()
-        val plan = EndpointResolver.buildPlan(h, port, r)
+        val plan = EndpointResolver.buildPlan(h, port, r, preferRemote = preferRemoteProvider())
         if (plan.isEmpty() || t.isBlank()) return
         synchronized(socketLock) {
             val sameTarget = currentHost == h && currentPort == port && currentRemoteUrl == r && currentToken == t
@@ -197,8 +207,10 @@ class MuseHelmClient(
             currentToken = t
             endpointPlan = plan
             endpointIndex = 0
+            stickyEndpoint = null
+            stickyRetriesLeft = 0
             shouldReconnect = true
-            backoffMs = 400L
+            backoffMs = 350L
         }
         openSocket()
     }
@@ -209,6 +221,9 @@ class MuseHelmClient(
             shouldReconnect = false
             reconnectJob?.cancel()
             pingJob?.cancel()
+            lanProbeJob?.cancel()
+            stickyEndpoint = null
+            stickyRetriesLeft = 0
             old = ws
             ws = null
         }
@@ -219,15 +234,144 @@ class MuseHelmClient(
         _rttMs.value = null
     }
 
-    fun reconnectNow(preferLan: Boolean = true) {
+    fun reconnectNow(preferLan: Boolean = false) {
         synchronized(socketLock) {
-            if (!shouldReconnect || endpointPlan.isEmpty() || currentToken.isBlank()) return
+            if (!shouldReconnect || currentToken.isBlank()) return
             val cur = _connectionState.value
             if (ws != null && (cur == ConnectionState.CONNECTED || cur == ConnectionState.CONNECTING)) return
-            if (preferLan) endpointIndex = 0
-            backoffMs = 400L
+            endpointPlan = EndpointResolver.buildPlan(
+                currentHost,
+                currentPort,
+                currentRemoteUrl,
+                preferRemote = !preferLan && preferRemoteProvider(),
+            )
+            if (endpointPlan.isEmpty()) return
+            if (preferLan) {
+                endpointIndex = 0
+                stickyEndpoint = null
+                stickyRetriesLeft = 0
+            } else {
+                val sticky = stickyEndpoint
+                val stickyIdx = if (sticky != null) {
+                    endpointPlan.indexOfFirst { it.httpBaseUrl.equals(sticky.httpBaseUrl, ignoreCase = true) }
+                } else {
+                    -1
+                }
+                endpointIndex = if (stickyIdx >= 0) stickyIdx else 0
+            }
+            backoffMs = 350L
         }
         openSocket()
+    }
+
+    /**
+     * Reacts to Wi-Fi <-> Cellular transitions without disrupting stable Tailscale sessions on foreign Wi-Fi.
+     */
+    fun onNetworkChanged(hasWifi: Boolean) {
+        var shouldOpenImmediately = false
+        var lanToProbe: ServerEndpoint? = null
+        synchronized(socketLock) {
+            if (!shouldReconnect || currentToken.isBlank()) return
+            lanProbeJob?.cancel()
+            endpointPlan = EndpointResolver.buildPlan(
+                currentHost,
+                currentPort,
+                currentRemoteUrl,
+                preferRemote = !hasWifi,
+            )
+            if (endpointPlan.isEmpty()) return
+
+            val curState = _connectionState.value
+            val curTransport = _transportMode.value
+            if (!hasWifi) {
+                // Left Wi-Fi for cellular: switch off unreachable LAN immediately to Tailscale / Remote
+                if (curTransport == TransportMode.LAN || curState != ConnectionState.CONNECTED) {
+                    stickyEndpoint = null
+                    stickyRetriesLeft = 0
+                    endpointIndex = 0
+                    backoffMs = 350L
+                    shouldOpenImmediately = true
+                }
+            } else {
+                // Joined Wi-Fi: if currently on Tailscale/Remote, probe LAN quietly before switching back
+                if (curState == ConnectionState.CONNECTED &&
+                    (curTransport == TransportMode.TAILSCALE || curTransport == TransportMode.REMOTE_WSS)
+                ) {
+                    lanToProbe = endpointPlan.firstOrNull { it.transport == TransportMode.LAN }
+                } else if (curState != ConnectionState.CONNECTED) {
+                    endpointIndex = 0
+                    backoffMs = 350L
+                    shouldOpenImmediately = true
+                }
+            }
+        }
+
+        if (shouldOpenImmediately) {
+            openSocket()
+            return
+        }
+
+        val probeTarget = lanToProbe ?: return
+        lanProbeJob = scope.launch(Dispatchers.IO) {
+            delay(450L)
+            if (!isActive || !shouldReconnect) return@launch
+            if (probeTcpReachable(probeTarget, timeoutMs = 650)) {
+                var switched = false
+                synchronized(socketLock) {
+                    if (shouldReconnect &&
+                        _connectionState.value == ConnectionState.CONNECTED &&
+                        (_transportMode.value == TransportMode.TAILSCALE || _transportMode.value == TransportMode.REMOTE_WSS)
+                    ) {
+                        val idx = endpointPlan.indexOfFirst {
+                            it.httpBaseUrl.equals(probeTarget.httpBaseUrl, ignoreCase = true)
+                        }
+                        if (idx >= 0) {
+                            stickyEndpoint = null
+                            stickyRetriesLeft = 0
+                            endpointIndex = idx
+                            backoffMs = 350L
+                            switched = true
+                        }
+                    }
+                }
+                if (switched) openSocket()
+            }
+        }
+    }
+
+    private fun probeTcpReachable(endpoint: ServerEndpoint, timeoutMs: Int): Boolean {
+        val uri = runCatching { URI(endpoint.httpBaseUrl) }.getOrNull() ?: return false
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
+        val port = if (uri.port > 0) uri.port else if (uri.scheme.equals("https", true)) 443 else 80
+        return runCatching {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(host, port), timeoutMs)
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Ordered HTTP endpoint list shared by ClipboardSyncManager and AppUpdateController:
+     * prioritizes the live connected endpoint, otherwise respects current Wi-Fi vs cellular preference.
+     */
+    fun orderedEndpointsForHttp(host: String, port: Int, remoteUrl: String): List<ServerEndpoint> {
+        val plan = EndpointResolver.buildPlan(
+            host = host,
+            port = port,
+            remoteUrl = remoteUrl,
+            preferRemote = preferRemoteProvider(),
+        )
+        val active = if (_connectionState.value == ConnectionState.CONNECTED) _activeEndpoint.value else null
+        if (active == null) return plan
+        return buildList {
+            add(active)
+            plan.forEach { ep ->
+                if (none { it.httpBaseUrl.equals(ep.httpBaseUrl, ignoreCase = true) }) {
+                    add(ep)
+                }
+            }
+        }
     }
 
     fun sendHello() {
@@ -271,7 +415,11 @@ class MuseHelmClient(
 
             val idx = endpointIndex.coerceIn(0, endpointPlan.lastIndex)
             targetEndpoint = endpointPlan[idx]
-            chosenClient = if (targetEndpoint.transport == TransportMode.REMOTE_WSS) remoteWsClient else lanWsClient
+            chosenClient = when (targetEndpoint.transport) {
+                TransportMode.REMOTE_WSS -> remoteWsClient
+                TransportMode.TAILSCALE -> tailscaleWsClient
+                else -> lanWsClient
+            }
 
             _connectionState.value = if (_connectionState.value == ConnectionState.RECONNECTING) {
                 ConnectionState.RECONNECTING
@@ -293,7 +441,18 @@ class MuseHelmClient(
                             webSocket.close(1000, "stale")
                             return
                         }
-                        backoffMs = 400L
+                        synchronized(socketLock) {
+                            backoffMs = 350L
+                            stickyEndpoint = targetEndpoint
+                            stickyRetriesLeft = if (
+                                targetEndpoint.transport == TransportMode.TAILSCALE ||
+                                targetEndpoint.transport == TransportMode.REMOTE_WSS
+                            ) {
+                                2
+                            } else {
+                                0
+                            }
+                        }
                         _activeEndpoint.value = targetEndpoint
                         _transportMode.value = targetEndpoint.transport
                         _connectionState.value = ConnectionState.CONNECTED
@@ -351,7 +510,11 @@ class MuseHelmClient(
 
     private fun startPingLoop(transport: TransportMode) {
         pingJob?.cancel()
-        val intervalMs = if (transport == TransportMode.REMOTE_WSS) 20_000L else 3_000L
+        val intervalMs = when (transport) {
+            TransportMode.REMOTE_WSS -> 20_000L
+            TransportMode.TAILSCALE -> 5_000L
+            else -> 3_000L
+        }
         pingJob = scope.launch(Dispatchers.IO) {
             while (isActive && _connectionState.value == ConnectionState.CONNECTED) {
                 sendJson("ping", JSONObject().put("clientTs", System.currentTimeMillis()))
@@ -366,19 +529,57 @@ class MuseHelmClient(
             return
         }
         _connectionState.value = ConnectionState.RECONNECTING
-        val immediateFallback = synchronized(socketLock) {
-            if (advanceEndpoint && endpointPlan.size > 1) {
-                val prev = endpointIndex
-                endpointIndex = (endpointIndex + 1) % endpointPlan.size
-                // Immediately fail over from LAN -> Remote WSS without waiting full backoff
-                prev == 0 && endpointIndex > 0
-            } else {
-                false
+        val wait: Long = synchronized(socketLock) {
+            val freshPlan = EndpointResolver.buildPlan(
+                currentHost,
+                currentPort,
+                currentRemoteUrl,
+                preferRemote = preferRemoteProvider(),
+            )
+            if (freshPlan.isNotEmpty()) {
+                val prevEndpoint = endpointPlan.getOrNull(endpointIndex)
+                endpointPlan = freshPlan
+                val remapped = if (prevEndpoint != null) {
+                    endpointPlan.indexOfFirst { it.httpBaseUrl.equals(prevEndpoint.httpBaseUrl, ignoreCase = true) }
+                } else {
+                    -1
+                }
+                if (remapped >= 0) endpointIndex = remapped else endpointIndex = 0
             }
-        }
-        val wait = if (immediateFallback) 120L else backoffMs
-        if (!immediateFallback) {
-            backoffMs = (backoffMs * 2).coerceAtMost(3500L)
+
+            // Sticky remote retry: retry the previously connected Tailscale/Remote endpoint
+            // before ever rolling back to an unreachable LAN IP.
+            val sticky = stickyEndpoint
+            val stickyIdx = if (sticky != null && stickyRetriesLeft > 0) {
+                endpointPlan.indexOfFirst { it.httpBaseUrl.equals(sticky.httpBaseUrl, ignoreCase = true) }
+            } else {
+                -1
+            }
+            if (stickyIdx >= 0) {
+                val attempt = 3 - stickyRetriesLeft // 1st retry -> 350ms, 2nd retry -> 900ms
+                stickyRetriesLeft -= 1
+                endpointIndex = stickyIdx
+                if (attempt <= 1) 350L else 900L
+            } else {
+                stickyEndpoint = null
+                stickyRetriesLeft = 0
+                val prevEp = endpointPlan.getOrNull(endpointIndex)
+                val immediateFallback = if (advanceEndpoint && endpointPlan.size > 1) {
+                    endpointIndex = (endpointIndex + 1) % endpointPlan.size
+                    val nextEp = endpointPlan.getOrNull(endpointIndex)
+                    prevEp?.transport == TransportMode.LAN &&
+                        (nextEp?.transport == TransportMode.TAILSCALE || nextEp?.transport == TransportMode.REMOTE_WSS)
+                } else {
+                    false
+                }
+                if (immediateFallback) {
+                    120L
+                } else {
+                    val cur = backoffMs
+                    backoffMs = (backoffMs * 2).coerceAtMost(3500L)
+                    cur
+                }
+            }
         }
         reconnectJob?.cancel()
         reconnectJob = scope.launch(Dispatchers.IO) {

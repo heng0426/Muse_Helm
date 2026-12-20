@@ -110,7 +110,11 @@ export function ConnectView({
           )}
           {data.endpoints.remoteUrl && (
             <div className="mt-1 truncate font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
-              远程 WSS: {data.endpoints.remoteUrl}
+              {/^https?:\/\/(100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.|[^/]+\.ts\.net)/i.test(
+                data.endpoints.remoteUrl,
+              )
+                ? `Tailscale: ${data.endpoints.remoteUrl.replace(/^https?:\/\//i, '')}`
+                : `远程: ${data.endpoints.remoteUrl}`}
             </div>
           )}
         </div>

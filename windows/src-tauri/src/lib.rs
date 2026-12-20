@@ -438,7 +438,8 @@ fn save_general_settings(
     block_remote_pairing: bool,
     proxy: ProxyConfig,
 ) -> Result<(), String> {
-    let normalized_remote_url = normalize_remote_url(&remote_url)?;
+    let safe_port = port.max(1024);
+    let normalized_remote_url = normalize_remote_url(&remote_url, safe_port)?;
     let normalized_proxy = match proxy.mode {
         ProxyMode::Custom => ProxyConfig {
             mode: ProxyMode::Custom,
@@ -460,7 +461,7 @@ fn save_general_settings(
         } else {
             server_name.trim().to_string()
         };
-        cfg.port = port.max(1024);
+        cfg.port = safe_port;
         cfg.theme = theme;
         cfg.autostart = autostart;
         cfg.minimize_to_tray = minimize_to_tray;
