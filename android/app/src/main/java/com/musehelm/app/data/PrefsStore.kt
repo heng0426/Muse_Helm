@@ -24,6 +24,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getInt("port", 28910)
         set(v) = prefs.edit().putInt("port", v).apply()
 
+    var remoteUrl: String
+        get() = prefs.getString("remote_url", "") ?: ""
+        set(v) = prefs.edit().putString("remote_url", v.trim()).apply()
+
     var token: String
         get() = prefs.getString("token", "") ?: ""
         set(v) = prefs.edit().putString("token", v).apply()
@@ -72,7 +76,23 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("landscape_hide_status_bar", false)
         set(v) = prefs.edit().putBoolean("landscape_hide_status_bar", v).apply()
 
-    fun hasCredentials(): Boolean = host.isNotBlank() && token.isNotBlank()
+    var clipboardSyncEnabled: Boolean
+        get() = prefs.getBoolean("clipboard_sync_enabled", true)
+        set(v) = prefs.edit().putBoolean("clipboard_sync_enabled", v).apply()
+
+    var clipboardAutoReceive: Boolean
+        get() = prefs.getBoolean("clipboard_auto_receive", true)
+        set(v) = prefs.edit().putBoolean("clipboard_auto_receive", v).apply()
+
+    var clipboardAutoPushForeground: Boolean
+        get() = prefs.getBoolean("clipboard_auto_push_fg", true)
+        set(v) = prefs.edit().putBoolean("clipboard_auto_push_fg", v).apply()
+
+    var clipboardSyncImages: Boolean
+        get() = prefs.getBoolean("clipboard_sync_images", true)
+        set(v) = prefs.edit().putBoolean("clipboard_sync_images", v).apply()
+
+    fun hasCredentials(): Boolean = (host.isNotBlank() || remoteUrl.isNotBlank()) && token.isNotBlank()
 
     fun clearToken() {
         prefs.edit().remove("token").apply()

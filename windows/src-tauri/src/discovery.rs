@@ -20,6 +20,7 @@ pub struct NetworkEndpoints {
     pub tailscale_ip: Option<String>,
     pub primary_ip: String,
     pub port: u16,
+    pub remote_url: String,
     pub pair_code: String,
     pub pair_uri: String,
     pub pair_qr_svg: String,
@@ -98,11 +99,25 @@ pub fn render_qr_svg(content: &str) -> String {
     }
 }
 
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 pub fn build_network_endpoints(state: &AppState) -> NetworkEndpoints {
     let (lan_ips, tailscale_ip) = list_local_ips();
     let cfg = state.config.read().unwrap();
     let port = cfg.port;
     let host_name = cfg.server_name.clone();
+    let remote_url = cfg.remote_url.trim().to_string();
     drop(cfg);
 
     let pairing = state.get_or_refresh_pairing();
@@ -117,9 +132,14 @@ pub fn build_network_endpoints(state: &AppState) -> NetworkEndpoints {
         all_ips.push(ts.clone());
     }
     let ips_param = all_ips.join(",");
-    let encoded_name = host_name.replace(' ', "%20");
+    let encoded_name = percent_encode_query(&host_name);
+    let remote_suffix = if remote_url.is_empty() {
+        String::new()
+    } else {
+        format!("&remote={}", percent_encode_query(&remote_url))
+    };
     let pair_uri = format!(
-        "musehelm://pair?ips={ips_param}&port={port}&code={}&name={encoded_name}&v={PROTOCOL_VERSION}",
+        "musehelm://pair?ips={ips_param}&port={port}&code={}&name={encoded_name}&v={PROTOCOL_VERSION}{remote_suffix}",
         pairing.code
     );
     let web_url = format!("http://{primary_ip}:{port}/?code={}", pairing.code);
@@ -129,6 +149,7 @@ pub fn build_network_endpoints(state: &AppState) -> NetworkEndpoints {
         tailscale_ip,
         primary_ip,
         port,
+        remote_url,
         pair_code: pairing.code,
         pair_qr_svg: render_qr_svg(&pair_uri),
         pair_uri,

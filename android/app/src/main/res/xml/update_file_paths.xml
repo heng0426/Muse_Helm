@@ -2,4 +2,6 @@
 <paths>
     <!-- Verified OTA APK in cacheDir/update/ (single copy, no duplicate filesDir bloat) -->
     <cache-path name="update" path="update/" />
+    <!-- Synced clipboard images shared via content:// URI to system ClipboardManager -->
+    <cache-path name="clipboard" path="clipboard/" />
 </paths>

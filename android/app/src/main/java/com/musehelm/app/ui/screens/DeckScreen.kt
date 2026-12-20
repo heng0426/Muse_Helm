@@ -68,8 +68,15 @@ fun DeckScreen(
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     val connState by vm.client.connectionState.collectAsState()
+    val transportMode by vm.client.transportMode.collectAsState()
     val rttMs by vm.client.rttMs.collectAsState()
     val snap by vm.client.snapshot.collectAsState()
+    val clipLocalEnabled by vm.clipboardSync.localEnabled.collectAsState()
+    val clipAutoReceive by vm.clipboardSync.autoReceive.collectAsState()
+    val clipAutoPushFg by vm.clipboardSync.autoPushForeground.collectAsState()
+    val clipSyncImages by vm.clipboardSync.syncImages.collectAsState()
+    val clipBusy by vm.clipboardSync.busy.collectAsState()
+    val remoteUrl by vm.remoteUrl.collectAsState()
     val voiceState by vm.client.voiceUiState.collectAsState()
     val voiceErr by vm.client.voiceError.collectAsState()
     val amp by vm.recorder.amplitude.collectAsState()
@@ -100,6 +107,7 @@ fun DeckScreen(
     val loadingWindows by vm.client.loadingWindows.collectAsState()
 
     var showConnect by remember { mutableStateOf(!vm.prefs.hasCredentials()) }
+    var showClipboard by remember { mutableStateOf(false) }
     var showWindowSwitcher by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showWidgetPicker by remember { mutableStateOf(false) }
@@ -301,6 +309,14 @@ fun DeckScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = !isLandscape),
                                 )
+                                if (connState == ConnectionState.CONNECTED && transportMode == TransportMode.REMOTE_WSS) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudDone,
+                                        contentDescription = "公网加密 WSS",
+                                        tint = p.accentMint,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
                                 if (connState == ConnectionState.CONNECTED && rttMs != null) {
                                     Text(
                                         text = "${rttMs}ms",
@@ -366,6 +382,16 @@ fun DeckScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            TopCircleButton(
+                                icon = Icons.Rounded.ContentPaste,
+                                contentDescription = "剪贴板同步",
+                                active = clipLocalEnabled && snap.clipboard.config.enabled,
+                                onClick = {
+                                    vm.noteUserInteraction()
+                                    vm.haptics.buttonClick()
+                                    showClipboard = true
+                                },
+                            )
                             TopCircleButton(
                                 icon = if (snap.autoSwitchPages) Icons.Rounded.AutoAwesome else Icons.Rounded.Lock,
                                 contentDescription = if (snap.autoSwitchPages) "自动跟随已开" else "自动跟随已关",
@@ -581,10 +607,37 @@ fun DeckScreen(
             )
         }
 
+        if (showClipboard) {
+            ClipboardBottomSheet(
+                connected = connState == ConnectionState.CONNECTED,
+                serverConfig = snap.clipboard.config,
+                entries = snap.clipboard.entries,
+                localEnabled = clipLocalEnabled,
+                autoReceive = clipAutoReceive,
+                autoPushForeground = clipAutoPushFg,
+                syncImages = clipSyncImages,
+                busy = clipBusy,
+                onToggleLocalEnabled = { vm.setClipboardLocalEnabled(it) },
+                onToggleAutoReceive = { vm.clipboardSync.setAutoReceive(it) },
+                onToggleAutoPushForeground = { vm.clipboardSync.setAutoPushForeground(it) },
+                onToggleSyncImages = { vm.clipboardSync.setSyncImages(it) },
+                onEnableServerClipboard = { vm.enableServerClipboard() },
+                onPushPhoneClipboard = { vm.pushPhoneClipboardNow() },
+                onCopyToPhone = { vm.copyClipboardEntryToPhone(it) },
+                onPushEntryToPc = { vm.applyClipboardEntryToPc(it) },
+                onDeleteEntry = { vm.deleteClipboardEntry(it) },
+                onClearHistory = { vm.clearClipboardHistory() },
+                onLoadImageFile = { vm.clipboardSync.ensureImageFile(it) },
+                onDismiss = { showClipboard = false },
+            )
+        }
+
         if (showConnect) {
             ConnectBottomSheet(
                 initialHost = vm.prefs.host,
                 initialPort = vm.prefs.port,
+                initialRemoteUrl = remoteUrl,
+                hasPairedToken = vm.prefs.token.isNotBlank(),
                 discovered = discovered,
                 scanning = scanning,
                 pairingBusy = pairingBusy,
@@ -594,8 +647,12 @@ fun DeckScreen(
                     showConnect = false
                     onRequestQrScan()
                 },
-                onPair = { h, port, c ->
-                    vm.pairAndConnect(h, port, c) { showConnect = false }
+                onPair = { h, port, c, rUrl ->
+                    vm.pairAndConnect(h, port, c, rUrl) { showConnect = false }
+                },
+                onSaveRemoteUrl = { rUrl ->
+                    vm.saveRemoteUrlAndReconnect(rUrl)
+                    showConnect = false
                 },
                 onDismiss = { showConnect = false },
             )

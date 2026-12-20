@@ -18,6 +18,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
+        android:name=".MuseHelmApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Muse Helm"
@@ -39,11 +40,51 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".clipboard.ClipboardRelayActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.MuseHelm.TranslucentRelay" />
+
+        <activity
+            android:name=".clipboard.ClipboardShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="发送到电脑剪贴板"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.MuseHelm.TranslucentRelay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".service.KeepAliveService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".clipboard.ClipboardQuickTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_upload"
+            android:label="传剪贴板"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -40,19 +40,23 @@ import com.musehelm.app.update.AndroidUpdateManifest
 fun ConnectBottomSheet(
     initialHost: String,
     initialPort: Int,
+    initialRemoteUrl: String,
+    hasPairedToken: Boolean,
     discovered: List<DiscoveredHost>,
     scanning: Boolean,
     pairingBusy: Boolean,
     errorText: String?,
     onScanLan: () -> Unit,
     onOpenQrScanner: () -> Unit,
-    onPair: (host: String, port: Int, code: String) -> Unit,
+    onPair: (host: String, port: Int, code: String, remoteUrl: String) -> Unit,
+    onSaveRemoteUrl: (remoteUrl: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var host by remember(initialHost) { mutableStateOf(initialHost) }
     var portStr by remember(initialPort) { mutableStateOf(initialPort.toString()) }
+    var remoteUrl by remember(initialRemoteUrl) { mutableStateOf(initialRemoteUrl) }
     var code by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) { onScanLan() }
@@ -157,6 +161,28 @@ fun ConnectBottomSheet(
             }
 
             OutlinedTextField(
+                value = remoteUrl,
+                onValueChange = { remoteUrl = it },
+                label = { Text("公网远程地址（CF Tunnel，选填）") },
+                placeholder = { Text("https://helm.yourdomain.com") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+            )
+
+            if (hasPairedToken) {
+                FilledTonalButton(
+                    onClick = { onSaveRemoteUrl(remoteUrl.trim()) },
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("保存远程地址并重连（免重新配对）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            OutlinedTextField(
                 value = code,
                 onValueChange = { code = it.uppercase() },
                 label = { Text("PC 端 6 位配对码") },
@@ -170,7 +196,7 @@ fun ConnectBottomSheet(
             }
 
             Button(
-                onClick = { onPair(host.trim(), portStr.toIntOrNull() ?: 28910, code.trim()) },
+                onClick = { onPair(host.trim(), portStr.toIntOrNull() ?: 28910, code.trim(), remoteUrl.trim()) },
                 enabled = !pairingBusy && host.isNotBlank() && code.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(18.dp),

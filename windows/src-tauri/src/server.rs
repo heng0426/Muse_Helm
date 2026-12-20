@@ -1,6 +1,7 @@
 use crate::android_update::{self, AndroidUpdateManifest};
 use crate::asr;
 use crate::audio;
+use crate::clipboard;
 use crate::config::{
     save_config, CustomButton, DevicePlatform, PairedDevice, APP_VERSION, PROTOCOL_VERSION,
 };
@@ -17,7 +18,7 @@ use crate::state::{
 };
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE,
     SET_COOKIE,
@@ -54,6 +55,13 @@ fn build_http_router(state: Arc<AppState>) -> Router {
         .route("/api/notify", post(api_notify))
         .route("/api/android/update", get(api_android_update))
         .route("/api/android/apk", get(api_android_apk))
+        .route("/api/clipboard/history", get(api_clipboard_history))
+        .route("/api/clipboard/text", post(api_clipboard_post_text))
+        .route(
+            "/api/clipboard/blob",
+            post(api_clipboard_post_blob).layer(DefaultBodyLimit::max(28 * 1024 * 1024)),
+        )
+        .route("/api/clipboard/blob/{id}", get(api_clipboard_get_blob))
         .route("/ws/console", get(ws_console_upgrade))
         .route("/ws/extension", get(ws_extension_upgrade))
         .with_state(state)
@@ -102,7 +110,9 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
             "volume.wasapi_v1",
             "media.smtc_v1",
             "media.browser_ext_v1",
-            "notify.webhook_v1"
+            "notify.webhook_v1",
+            "clipboard.v1",
+            "remote.wss_v1"
         ]
     }))
 }
@@ -150,23 +160,204 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+/// Detects requests forwarded through Cloudflare Tunnel or another reverse proxy.
+/// Crucial because local `cloudflared` connects from 127.0.0.1, so loopback checks must reject proxied requests.
+fn is_proxied_request(headers: &HeaderMap) -> bool {
+    headers.contains_key("cf-connecting-ip")
+        || headers.contains_key("x-forwarded-for")
+        || headers.contains_key("forwarded")
+        || headers.contains_key("x-real-ip")
+}
+
+fn is_direct_loopback(addr: SocketAddr, headers: &HeaderMap) -> bool {
+    addr.ip().is_loopback() && !is_proxied_request(headers)
+}
+
+fn resolve_authorized_device(
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    state: &AppState,
+) -> Option<(String, String, String)> {
+    let candidate = extract_bearer_token(headers)
+        .or_else(|| {
+            query_token
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| extract_cookie_token(headers))?;
+
+    let cfg = state.config.read().unwrap();
+    cfg.paired_devices
+        .iter()
+        .find(|d| d.token == candidate)
+        .map(|d| {
+            let key = if d.client_key.trim().is_empty() {
+                format!("dev-{}", d.id)
+            } else {
+                d.client_key.clone()
+            };
+            (d.id.clone(), key, d.name.clone())
+        })
+}
+
 fn is_authorized_device_token(
     headers: &HeaderMap,
     query_token: Option<&str>,
     state: &AppState,
 ) -> bool {
-    let candidate = query_token
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| extract_bearer_token(headers))
-        .or_else(|| extract_cookie_token(headers));
+    resolve_authorized_device(headers, query_token, state).is_some()
+}
 
-    let Some(token) = candidate else {
-        return false;
+async fn api_clipboard_history(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    }
+    Json(state.clipboard_sync_state()).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardTextPushReq {
+    text: String,
+    #[serde(default = "default_true")]
+    apply: bool,
+}
+
+async fn api_clipboard_post_text(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ClipboardTextPushReq>,
+) -> impl IntoResponse {
+    let Some((_dev_id, device_key, device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
     };
-    let cfg = state.config.read().unwrap();
-    cfg.paired_devices.iter().any(|d| d.token == token)
+    let clip_cfg = state.config.read().unwrap().clipboard.clone();
+    if !clip_cfg.enabled {
+        return (StatusCode::FORBIDDEN, "电脑端已关闭剪贴板同步").into_response();
+    }
+    let apply_to_pc = req.apply && clip_cfg.auto_apply_remote;
+    let st = Arc::clone(&state);
+    let text = req.text;
+    let d_key = device_key.clone();
+    let d_name = device_name.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        clipboard::ingest_text(&st, text, &d_key, &d_name, apply_to_pc, req.apply)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("剪贴板任务失败: {e}")));
+
+    match res {
+        Ok(entry) => (StatusCode::OK, Json(entry)).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+    }
+}
+
+async fn api_clipboard_post_blob(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    let Some((_dev_id, device_key, device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    };
+    let clip_cfg = state.config.read().unwrap().clipboard.clone();
+    if !clip_cfg.enabled {
+        return (StatusCode::FORBIDDEN, "电脑端已关闭剪贴板同步").into_response();
+    }
+
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    let apply_flag = headers
+        .get("x-muse-apply")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| !s.eq_ignore_ascii_case("false"))
+        .unwrap_or(true);
+    let apply_to_pc = apply_flag && clip_cfg.auto_apply_remote;
+
+    let st = Arc::clone(&state);
+    let raw = body.to_vec();
+    let d_key = device_key.clone();
+    let d_name = device_name.clone();
+
+    if content_type.starts_with("text/plain") {
+        let Ok(text) = String::from_utf8(raw) else {
+            return (StatusCode::BAD_REQUEST, "文本内容必须是有效的 UTF-8 编码").into_response();
+        };
+        let res = tokio::task::spawn_blocking(move || {
+            clipboard::ingest_text(&st, text, &d_key, &d_name, apply_to_pc, apply_flag)
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("剪贴板任务失败: {e}")));
+        return match res {
+            Ok(entry) => (StatusCode::OK, Json(entry)).into_response(),
+            Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+        };
+    }
+
+    if !clip_cfg.sync_images {
+        return (StatusCode::FORBIDDEN, "电脑端已关闭图片同步").into_response();
+    }
+
+    let res = tokio::task::spawn_blocking(move || {
+        clipboard::ingest_image_png(&st, raw, &d_key, &d_name, apply_to_pc, apply_flag)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("图片剪贴板任务失败: {e}")));
+
+    match res {
+        Ok(entry) => (StatusCode::OK, Json(entry)).into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+    }
+}
+
+async fn api_clipboard_get_blob(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    }
+    let entry = {
+        let store = state.clipboard.lock().unwrap();
+        store.get(&id)
+    };
+    let Some(entry) = entry else {
+        return (StatusCode::NOT_FOUND, "剪贴板条目不存在或已清理").into_response();
+    };
+    let mime = entry.mime_type.clone();
+    let bytes = match tokio::task::spawn_blocking(move || clipboard::load_entry_bytes(&entry))
+        .await
+        .unwrap_or_else(|e| Err(format!("读取失败: {e}")))
+    {
+        Ok(b) => b,
+        Err(msg) => return (StatusCode::NOT_FOUND, msg).into_response(),
+    };
+
+    let mut resp_headers = HeaderMap::new();
+    if let Ok(ct) = HeaderValue::from_str(&mime) {
+        resp_headers.insert(CONTENT_TYPE, ct);
+    }
+    resp_headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=3600"),
+    );
+    (StatusCode::OK, resp_headers, Body::from(bytes)).into_response()
 }
 
 async fn api_android_update(
@@ -301,9 +492,8 @@ async fn api_auth_verify(
     Query(q): Query<WsTokenQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let candidate = q
-        .token
-        .filter(|s| !s.trim().is_empty())
+    let candidate = extract_bearer_token(&headers)
+        .or_else(|| q.token.filter(|s| !s.trim().is_empty()))
         .or_else(|| extract_cookie_token(&headers));
 
     let Some(token) = candidate else {
@@ -325,9 +515,20 @@ async fn api_auth_verify(
 }
 
 async fn api_pair_exchange(
+    headers: HeaderMap,
     State(state): State<Arc<AppState>>,
     Json(req): Json<PairExchangeReq>,
 ) -> impl IntoResponse {
+    {
+        let cfg = state.config.read().unwrap();
+        if cfg.block_remote_pairing && is_proxied_request(&headers) {
+            return (
+                StatusCode::FORBIDDEN,
+                "已开启公网安全保护：禁止通过公网/反代进行首次配对，请先在局域网或 USB 完成配对",
+            )
+                .into_response();
+        }
+    }
     let pairing = state.pairing.read().unwrap().clone();
     if pairing.expires_at < Utc::now() {
         return (StatusCode::GONE, "配对码已过期，请在 PC 端刷新").into_response();
@@ -402,7 +603,7 @@ async fn api_notify(
     State(state): State<Arc<AppState>>,
     Json(req): Json<NotifyReq>,
 ) -> impl IntoResponse {
-    let is_loopback = addr.ip().is_loopback();
+    let is_loopback = is_direct_loopback(addr, &headers);
     if !is_loopback {
         let cfg = state.config.read().unwrap();
         if !cfg.allow_lan_webhook {
@@ -457,9 +658,8 @@ async fn ws_console_upgrade(
     Query(q): Query<WsTokenQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let token = q
-        .token
-        .filter(|s| !s.trim().is_empty())
+    let token = extract_bearer_token(&headers)
+        .or_else(|| q.token.filter(|s| !s.trim().is_empty()))
         .or_else(|| extract_cookie_token(&headers))
         .unwrap_or_default();
     let matched_device = {
@@ -1608,17 +1808,125 @@ async fn handle_console_json(
                 }
             });
         }
+        "clipboard.push_text" => {
+            let text = payload
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let apply_flag = payload
+                .get("apply")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let clip_cfg = state.config.read().unwrap().clipboard.clone();
+            if !clip_cfg.enabled {
+                send_direct(
+                    tx,
+                    "error",
+                    serde_json::json!({ "code": "CLIPBOARD_DISABLED", "message": "电脑端已关闭剪贴板同步" }),
+                );
+                return;
+            }
+            let apply_to_pc = apply_flag && clip_cfg.auto_apply_remote;
+            let st = Arc::clone(state);
+            let d_key = meta.device_key.clone();
+            let d_name = meta.device_name.clone();
+            let tx_clone = tx.clone();
+            tokio::spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    clipboard::ingest_text(&st, text, &d_key, &d_name, apply_to_pc, apply_flag)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("剪贴板写入任务失败: {e}")));
+                if let Err(msg) = res {
+                    send_direct(
+                        &tx_clone,
+                        "error",
+                        serde_json::json!({ "code": "CLIPBOARD_ERROR", "message": msg }),
+                    );
+                }
+            });
+        }
+        "clipboard.apply" => {
+            let id = payload
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() {
+                return;
+            }
+            let st = Arc::clone(state);
+            let d_key = meta.device_key.clone();
+            let d_name = meta.device_name.clone();
+            let tx_clone = tx.clone();
+            tokio::spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    clipboard::reapply_entry(&st, &id, &d_key, &d_name)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("剪贴板任务失败: {e}")));
+                if let Err(msg) = res {
+                    send_direct(
+                        &tx_clone,
+                        "error",
+                        serde_json::json!({ "code": "CLIPBOARD_ERROR", "message": msg }),
+                    );
+                }
+            });
+        }
+        "clipboard.delete" => {
+            let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                let changed = state.clipboard.lock().unwrap().delete_entry(id);
+                if changed {
+                    clipboard::broadcast_clipboard_state(state);
+                }
+            }
+        }
+        "clipboard.clear" => {
+            state.clipboard.lock().unwrap().clear();
+            clipboard::broadcast_clipboard_state(state);
+        }
+        "clipboard.set_config" => {
+            let max_history = {
+                let mut cfg = state.config.write().unwrap();
+                if let Some(v) = payload.get("enabled").and_then(|v| v.as_bool()) {
+                    cfg.clipboard.enabled = v;
+                }
+                if let Some(v) = payload.get("autoPushPc").and_then(|v| v.as_bool()) {
+                    cfg.clipboard.auto_push_pc = v;
+                }
+                if let Some(v) = payload.get("autoApplyRemote").and_then(|v| v.as_bool()) {
+                    cfg.clipboard.auto_apply_remote = v;
+                }
+                if let Some(v) = payload.get("syncImages").and_then(|v| v.as_bool()) {
+                    cfg.clipboard.sync_images = v;
+                }
+                if let Some(v) = payload.get("maxImageMb").and_then(|v| v.as_u64()) {
+                    cfg.clipboard.max_image_mb = (v as u32).clamp(1, 25);
+                }
+                if let Some(v) = payload.get("maxHistory").and_then(|v| v.as_u64()) {
+                    cfg.clipboard.max_history = (v as usize).clamp(5, 100);
+                }
+                let _ = save_config(&cfg);
+                cfg.clipboard.max_history
+            };
+            state.clipboard.lock().unwrap().trim_to(max_history);
+            clipboard::broadcast_clipboard_state(state);
+        }
         _ => {}
     }
 }
 
 async fn ws_extension_upgrade(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    // Hard security boundary: browser extension channel is loopback-only.
-    if !addr.ip().is_loopback() {
+    // Hard security boundary: browser extension channel is direct loopback-only (never via proxy/tunnel).
+    if !is_direct_loopback(addr, &headers) {
         return (
             StatusCode::FORBIDDEN,
             "Browser extension WebSocket is loopback-only",
@@ -2002,5 +2310,125 @@ mod tests {
 
         server_task.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn clipboard_endpoints_and_cf_proxy_security_boundaries() {
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.block_remote_pairing = true;
+        cfg.allow_lan_webhook = false;
+        cfg.paired_devices.push(PairedDevice {
+            id: "dev-clip-1".to_string(),
+            client_key: "and-clip-test".to_string(),
+            name: "Xiaomi 11".to_string(),
+            platform: DevicePlatform::Android,
+            token: "clip-secret-token".to_string(),
+            paired_at: "2026-12-20T00:00:00Z".to_string(),
+            last_seen_at: "2026-12-20T00:00:00Z".to_string(),
+        });
+        let state = AppState::new(cfg);
+        let pair_code = state.pairing.read().unwrap().code.clone();
+
+        let app = build_http_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Clipboard endpoints require Bearer auth
+        let unauth = client
+            .get(format!("http://{addr}/api/clipboard/history"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Push text over HTTP (apply=false so host clipboard stays untouched)
+        let text_resp = client
+            .post(format!("http://{addr}/api/clipboard/text"))
+            .header("Authorization", "Bearer clip-secret-token")
+            .json(&serde_json::json!({ "text": "hello-cf-sync", "apply": false }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(text_resp.status(), StatusCode::OK);
+        let text_entry: serde_json::Value = text_resp.json().await.unwrap();
+        let text_id = text_entry["id"].as_str().unwrap().to_string();
+        assert_eq!(text_entry["text"].as_str(), Some("hello-cf-sync"));
+
+        // 3. Push PNG blob over HTTP and fetch it back identically
+        let png_bytes =
+            clipboard::encode_rgba_to_png(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255])
+                .unwrap();
+        let img_resp = client
+            .post(format!("http://{addr}/api/clipboard/blob"))
+            .header("Authorization", "Bearer clip-secret-token")
+            .header(CONTENT_TYPE, "image/png")
+            .header("X-Muse-Apply", "false")
+            .body(png_bytes.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(img_resp.status(), StatusCode::OK);
+        let img_entry: serde_json::Value = img_resp.json().await.unwrap();
+        let img_id = img_entry["id"].as_str().unwrap().to_string();
+        assert_eq!(img_entry["width"].as_u64(), Some(2));
+        assert_eq!(img_entry["height"].as_u64(), Some(2));
+
+        let fetched_blob = client
+            .get(format!("http://{addr}/api/clipboard/blob/{img_id}"))
+            .header("Authorization", "Bearer clip-secret-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fetched_blob.status(), StatusCode::OK);
+        assert_eq!(fetched_blob.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
+
+        // 4. Cloudflare Tunnel proxy headers must block pairing and loopback-only webhook
+        let proxied_pair = client
+            .post(format!("http://{addr}/api/pair/exchange"))
+            .header("CF-Connecting-IP", "203.0.113.10")
+            .json(&serde_json::json!({
+                "code": pair_code,
+                "deviceName": "Evil",
+                "platform": "android"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proxied_pair.status(), StatusCode::FORBIDDEN);
+
+        let proxied_notify = client
+            .post(format!("http://{addr}/api/notify"))
+            .header("CF-Connecting-IP", "203.0.113.10")
+            .json(&serde_json::json!({ "title": "Spoofed" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proxied_notify.status(), StatusCode::FORBIDDEN);
+
+        // Direct loopback notify still succeeds
+        let direct_notify = client
+            .post(format!("http://{addr}/api/notify"))
+            .json(&serde_json::json!({ "title": "Local OK" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(direct_notify.status(), StatusCode::OK);
+
+        // Clean up test clipboard entries so real user history stays spotless
+        {
+            let mut store = state.clipboard.lock().unwrap();
+            store.delete_entry(&text_id);
+            store.delete_entry(&img_id);
+        }
+        server_task.abort();
     }
 }

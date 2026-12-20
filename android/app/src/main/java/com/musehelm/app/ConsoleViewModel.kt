@@ -6,11 +6,13 @@ import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.musehelm.app.audio.VoiceRecorderEngine
+import com.musehelm.app.clipboard.ClipboardSyncManager
 import com.musehelm.app.data.PhoneLayoutStore
 import com.musehelm.app.data.PrefsStore
 import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.*
 import com.musehelm.app.network.DiscoveryClient
+import com.musehelm.app.network.EndpointResolver
 import com.musehelm.app.network.MuseHelmClient
 import com.musehelm.app.ui.canvas.GridMath
 import com.musehelm.app.update.AndroidUpdateManifest
@@ -38,19 +40,13 @@ data class PendingNewPcSync(
 )
 
 class ConsoleViewModel(application: Application) : AndroidViewModel(application) {
-    val prefs = PrefsStore(application)
-    val layoutStore = PhoneLayoutStore(application)
-    val haptics = HapticEngine(application)
-    val discovery = DiscoveryClient(application)
-
-    @Volatile
-    private var latestScreenInfo: DeviceScreenInfo? = null
-
-    val client = MuseHelmClient(
-        scope = viewModelScope,
-        clientKeyProvider = { prefs.clientKey },
-        screenInfoProvider = { latestScreenInfo },
-    )
+    private val appRuntime = application as MuseHelmApp
+    val prefs: PrefsStore = appRuntime.prefs
+    val layoutStore: PhoneLayoutStore = appRuntime.layoutStore
+    val haptics: HapticEngine = appRuntime.haptics
+    val discovery: DiscoveryClient = appRuntime.discovery
+    val client: MuseHelmClient = appRuntime.client
+    val clipboardSync: ClipboardSyncManager = appRuntime.clipboardSync
     val recorder = VoiceRecorderEngine(viewModelScope)
     val updater = AppUpdateController(application, prefs, viewModelScope) { msg, isError ->
         showBanner(msg, if (isError) BannerLevel.ERROR else BannerLevel.INFO, 4200L)
@@ -90,6 +86,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     private val _landscapeHideStatusBar = MutableStateFlow(prefs.landscapeHideStatusBar)
     val landscapeHideStatusBar = _landscapeHideStatusBar.asStateFlow()
+
+    private val _remoteUrl = MutableStateFlow(prefs.remoteUrl)
+    val remoteUrl = _remoteUrl.asStateFlow()
 
     private val _inStandby = MutableStateFlow(false)
     val inStandby = _inStandby.asStateFlow()
@@ -131,29 +130,31 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         // Seed offline remembered layout immediately so cold-start / disconnected phone always renders cleanly
         val saved = layoutStore.load()
         cachedLocalBundle = saved
-        if (saved != null && saved.pages.isNotEmpty()) {
-            client.seedOfflineLayout(
-                pages = saved.pages,
-                macroGroups = saved.macroGroups,
-                activePageId = saved.activePageId,
-                autoSwitchPages = saved.autoSwitchPages,
-                serverId = saved.lastSyncedServerId,
-                serverName = saved.lastSyncedServerName.ifBlank { prefs.serverName },
-                layoutRevision = saved.layoutRevision,
-            )
-        } else {
-            val defaults = GridMath.builtinDefaultPages()
-            client.seedOfflineLayout(
-                pages = defaults,
-                macroGroups = emptyList(),
-                activePageId = defaults.first().id,
-                autoSwitchPages = true,
-                serverName = prefs.serverName,
-            )
+        if (client.snapshot.value.pages.isEmpty()) {
+            if (saved != null && saved.pages.isNotEmpty()) {
+                client.seedOfflineLayout(
+                    pages = saved.pages,
+                    macroGroups = saved.macroGroups,
+                    activePageId = saved.activePageId,
+                    autoSwitchPages = saved.autoSwitchPages,
+                    serverId = saved.lastSyncedServerId,
+                    serverName = saved.lastSyncedServerName.ifBlank { prefs.serverName },
+                    layoutRevision = saved.layoutRevision,
+                )
+            } else {
+                val defaults = GridMath.builtinDefaultPages()
+                client.seedOfflineLayout(
+                    pages = defaults,
+                    macroGroups = emptyList(),
+                    activePageId = defaults.first().id,
+                    autoSwitchPages = true,
+                    serverName = prefs.serverName,
+                )
+            }
         }
 
         if (prefs.hasCredentials()) {
-            client.connect(prefs.host, prefs.port, prefs.token)
+            client.connect(prefs.host, prefs.port, prefs.remoteUrl, prefs.token)
         }
 
         updater.consumePostUpdateNotice()?.let { notice ->
@@ -221,6 +222,16 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             client.errors.collect { err -> showBanner(err, BannerLevel.ERROR, 3200L) }
+        }
+
+        viewModelScope.launch {
+            clipboardSync.feedback.collect { fb ->
+                showBanner(
+                    fb.message,
+                    if (fb.isError) BannerLevel.ERROR else BannerLevel.INFO,
+                    2600L,
+                )
+            }
         }
 
         // Idle OLED burn-in standby watcher
@@ -318,9 +329,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             aspectRatio = (longSide / shortSide).coerceIn(1.2f, 2.6f),
             orientation = if (isLandscape) "landscape" else "portrait",
         )
-        val changed = latestScreenInfo?.orientation != next.orientation ||
-            kotlin.math.abs((latestScreenInfo?.aspectRatio ?: 0f) - next.aspectRatio) > 0.03f
-        latestScreenInfo = next
+        val changed = appRuntime.latestScreenInfo?.orientation != next.orientation ||
+            kotlin.math.abs((appRuntime.latestScreenInfo?.aspectRatio ?: 0f) - next.aspectRatio) > 0.03f
+        appRuntime.latestScreenInfo = next
         if (changed && client.connectionState.value == ConnectionState.CONNECTED) {
             client.sendHello()
         }
@@ -535,23 +546,53 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun pairAndConnect(host: String, port: Int, code: String, onSuccess: () -> Unit) {
+    fun pairAndConnect(
+        host: String,
+        port: Int,
+        code: String,
+        remoteUrlInput: String = prefs.remoteUrl,
+        onSuccess: () -> Unit,
+    ) {
         viewModelScope.launch {
             _pairingBusy.value = true
             _pairError.value = null
+            val cleanRemote = EndpointResolver.normalizeRemoteUrl(remoteUrlInput)
             val res = client.pairWithCode(host, port, code, clientKey = prefs.clientKey)
             _pairingBusy.value = false
             res.onSuccess { (token, serverName, _) ->
                 prefs.host = host
                 prefs.port = port
+                prefs.remoteUrl = cleanRemote
+                _remoteUrl.value = cleanRemote
                 prefs.token = token
                 prefs.serverName = serverName
                 promptedNewPcServerId = null
-                client.connect(host, port, token)
+                client.connect(host, port, cleanRemote, token)
                 onSuccess()
             }.onFailure { err ->
                 _pairError.value = "配对失败：${err.message ?: "请检查局域网连接与配对码"}"
             }
+        }
+    }
+
+    fun saveRemoteUrlAndReconnect(rawRemoteUrl: String) {
+        val clean = EndpointResolver.normalizeRemoteUrl(rawRemoteUrl)
+        if (rawRemoteUrl.isNotBlank() && clean.isBlank()) {
+            _pairError.value = "远程地址格式无效，请输入类似 https://helm.yourdomain.com"
+            return
+        }
+        _pairError.value = null
+        prefs.remoteUrl = clean
+        _remoteUrl.value = clean
+        if (prefs.hasCredentials()) {
+            client.connect(prefs.host, prefs.port, clean, prefs.token)
+            showBanner(
+                if (clean.isBlank()) "已清除远程公网地址" else "已保存远程地址并尝试连接",
+                BannerLevel.INFO,
+                2600L,
+            )
+        } else {
+            showBanner("已保存远程地址，请先扫码配对", BannerLevel.INFO, 2400L)
         }
     }
 
@@ -564,17 +605,29 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _pairingBusy.value = true
             _pairError.value = null
+            val cleanRemote = EndpointResolver.normalizeRemoteUrl(parsed.remoteUrl)
+            val candidates = buildList {
+                addAll(parsed.ips)
+                if (cleanRemote.isNotBlank() && none { it.equals(cleanRemote, ignoreCase = true) }) {
+                    add(cleanRemote)
+                }
+            }
             var lastErr: String? = null
-            for (candidateIp in parsed.ips) {
-                val res = client.pairWithCode(candidateIp, parsed.port, parsed.code, clientKey = prefs.clientKey)
+            for (candidateHost in candidates) {
+                val res = client.pairWithCode(candidateHost, parsed.port, parsed.code, clientKey = prefs.clientKey)
                 if (res.isSuccess) {
                     val (token, serverName, _) = res.getOrThrow()
-                    prefs.host = candidateIp
+                    val savedHost = if (candidateHost == cleanRemote) prefs.host else candidateHost
+                    prefs.host = savedHost
                     prefs.port = parsed.port
+                    if (cleanRemote.isNotBlank()) {
+                        prefs.remoteUrl = cleanRemote
+                        _remoteUrl.value = cleanRemote
+                    }
                     prefs.token = token
                     prefs.serverName = serverName
                     promptedNewPcServerId = null
-                    client.connect(candidateIp, parsed.port, token)
+                    client.connect(savedHost, parsed.port, prefs.remoteUrl, token)
                     _pairingBusy.value = false
                     onSuccess()
                     return@launch
@@ -583,7 +636,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             _pairingBusy.value = false
-            _pairError.value = "配对失败（已尝试 ${parsed.ips.joinToString()}）：${lastErr ?: "连接超时"}"
+            _pairError.value = "配对失败（已尝试 ${candidates.joinToString()}）：${lastErr ?: "连接超时"}"
         }
     }
 
@@ -698,21 +751,86 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun checkAppUpdate() {
-        updater.checkNow(prefs.host, prefs.port, prefs.token)
+        updater.checkNow(
+            host = prefs.host,
+            port = prefs.port,
+            remoteUrl = prefs.remoteUrl,
+            token = prefs.token,
+            preferredEndpoint = client.activeEndpoint.value,
+        )
     }
 
     fun startAppUpdate(activityContext: Context, manifest: AndroidUpdateManifest) {
-        updater.startUpdate(activityContext, manifest, prefs.host, prefs.port, prefs.token)
+        updater.startUpdate(
+            activityContext = activityContext,
+            manifest = manifest,
+            host = prefs.host,
+            port = prefs.port,
+            remoteUrl = prefs.remoteUrl,
+            token = prefs.token,
+            preferredEndpoint = client.activeEndpoint.value,
+        )
     }
 
     fun onHostResumed(activityContext: Context) {
         updater.onHostResumed(activityContext)
+        clipboardSync.onForegroundAttach()
+    }
+
+    fun onHostPaused() {
+        clipboardSync.onForegroundDetach()
+    }
+
+    fun onHostWindowFocused() {
+        clipboardSync.onHostWindowFocused()
+    }
+
+    fun setClipboardLocalEnabled(enabled: Boolean) {
+        clipboardSync.setLocalEnabled(enabled)
+        appRuntime.updateKeepAliveNotificationIfRunning()
+    }
+
+    fun pushPhoneClipboardNow() {
+        noteUserInteraction()
+        viewModelScope.launch {
+            clipboardSync.pushCurrentSystemClipboard(manual = true)
+        }
+    }
+
+    fun copyClipboardEntryToPhone(entry: ClipboardEntry) {
+        noteUserInteraction()
+        viewModelScope.launch {
+            clipboardSync.copyEntryToLocal(entry)
+        }
+    }
+
+    fun applyClipboardEntryToPc(entry: ClipboardEntry) {
+        noteUserInteraction()
+        haptics.buttonClick()
+        client.applyClipboardEntry(entry.id)
+        showBanner("已写入电脑剪贴板", BannerLevel.INFO, 2000L)
+    }
+
+    fun deleteClipboardEntry(id: String) {
+        noteUserInteraction()
+        client.deleteClipboardEntry(id)
+    }
+
+    fun clearClipboardHistory() {
+        noteUserInteraction()
+        client.clearClipboardHistory()
+        showBanner("已清空剪贴板历史", BannerLevel.INFO, 2000L)
+    }
+
+    fun enableServerClipboard() {
+        client.setClipboardConfig(enabled = true)
+        showBanner("已开启电脑端剪贴板同步", BannerLevel.INFO, 2000L)
     }
 
     override fun onCleared() {
         updater.cancelActiveTask()
         recorder.stop()
-        client.disconnect()
+        // Do NOT disconnect process-scoped client here so KeepAliveService continues receiving PC clipboard in background
         super.onCleared()
     }
 }

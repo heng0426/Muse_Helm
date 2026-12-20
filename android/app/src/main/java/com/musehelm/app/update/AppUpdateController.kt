@@ -3,6 +3,8 @@ package com.musehelm.app.update
 import android.content.Context
 import android.os.Build
 import com.musehelm.app.data.PrefsStore
+import com.musehelm.app.network.EndpointResolver
+import com.musehelm.app.network.ServerEndpoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,14 +110,21 @@ class AppUpdateController(
         _uiState.value = UpdateUiState.Available(manifest, cachedReady = cached)
     }
 
-    fun checkNow(host: String, port: Int, token: String) {
+    fun checkNow(
+        host: String,
+        port: Int,
+        remoteUrl: String,
+        token: String,
+        preferredEndpoint: ServerEndpoint? = null,
+    ) {
         if (_uiState.value is UpdateUiState.Checking ||
             _uiState.value is UpdateUiState.Downloading ||
             _uiState.value is UpdateUiState.Verifying
         ) {
             return
         }
-        if (host.isBlank() || token.isBlank()) {
+        val endpoints = orderedEndpoints(host, port, remoteUrl, preferredEndpoint)
+        if (endpoints.isEmpty() || token.isBlank()) {
             onBanner("请先配对并连接到电脑端 Muse Helm", true)
             return
         }
@@ -124,7 +133,7 @@ class AppUpdateController(
         activeJob = scope.launch {
             _uiState.value = UpdateUiState.Checking
             try {
-                val manifest = fetchManifest(host, port, token)
+                val manifest = fetchManifest(endpoints, token)
                 val current = ApkInstaller.currentVersionCode(appContext)
                 if (manifest == null) {
                     _availableUpdate.value = null
@@ -162,12 +171,15 @@ class AppUpdateController(
         manifest: AndroidUpdateManifest,
         host: String,
         port: Int,
+        remoteUrl: String,
         token: String,
+        preferredEndpoint: ServerEndpoint? = null,
     ) {
         if (_uiState.value is UpdateUiState.Downloading || _uiState.value is UpdateUiState.Verifying) {
             return
         }
-        if (host.isBlank() || token.isBlank()) {
+        val endpoints = orderedEndpoints(host, port, remoteUrl, preferredEndpoint)
+        if (endpoints.isEmpty() || token.isBlank()) {
             _uiState.value = UpdateUiState.Failed("未连接到电脑端，无法下载升级包", manifest)
             return
         }
@@ -189,7 +201,7 @@ class AppUpdateController(
                     cachedApk
                 } else {
                     _uiState.value = UpdateUiState.Downloading(manifest, 0, 0L, manifest.sizeBytes)
-                    val downloaded = downloadApk(host, port, token, manifest)
+                    val downloaded = downloadApk(endpoints, token, manifest)
                     _uiState.value = UpdateUiState.Verifying(manifest)
                     withContext(Dispatchers.IO) {
                         ApkVerifier.verify(appContext, downloaded, manifest)
@@ -328,47 +340,70 @@ class AppUpdateController(
         }
     }
 
-    private suspend fun fetchManifest(host: String, port: Int, token: String): AndroidUpdateManifest? =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url("http://$host:$port/api/android/update")
-                .header("Authorization", "Bearer $token")
-                .header("Cache-Control", "no-cache")
-                .get()
-                .build()
-            val call = httpClient.newCall(req)
-            activeCall = call
-            try {
-                call.execute().use { resp ->
-                    if (resp.code == 401) {
-                        throw UpdateException("设备授权已失效，请重新配对后再检查更新")
-                    }
-                    if (!resp.isSuccessful) {
-                        throw UpdateException("检查更新失败（HTTP ${resp.code}）")
-                    }
-                    val body = resp.body?.string().orEmpty()
-                    val root = runCatching { JSONObject(body) }
-                        .getOrElse { throw UpdateException("电脑端返回的更新清单格式无效") }
-                    if (!root.optBoolean("available", false) || root.isNull("manifest")) {
-                        return@withContext null
-                    }
-                    val manifestObj = root.optJSONObject("manifest")
-                        ?: throw UpdateException("电脑端未提供有效的更新清单")
-                    AndroidUpdateManifest.parseStrict(manifestObj)
-                }
-            } catch (e: UpdateException) {
-                throw e
-            } catch (e: IOException) {
-                coroutineContext.ensureActive()
-                throw UpdateException("无法连接电脑端检查更新，请确认处于同一网络", e)
-            } finally {
-                if (activeCall === call) activeCall = null
+    private fun orderedEndpoints(
+        host: String,
+        port: Int,
+        remoteUrl: String,
+        preferredEndpoint: ServerEndpoint?,
+    ): List<ServerEndpoint> {
+        val plan = EndpointResolver.buildPlan(host, port, remoteUrl)
+        if (preferredEndpoint == null) return plan
+        return buildList {
+            add(preferredEndpoint)
+            plan.forEach { ep ->
+                if (none { it.httpBaseUrl.equals(ep.httpBaseUrl, ignoreCase = true) }) add(ep)
             }
+        }
+    }
+
+    private suspend fun fetchManifest(
+        endpoints: List<ServerEndpoint>,
+        token: String,
+    ): AndroidUpdateManifest? =
+        withContext(Dispatchers.IO) {
+            var lastErr: UpdateException? = null
+            for (ep in endpoints) {
+                val req = Request.Builder()
+                    .url(ep.httpUrl("/api/android/update"))
+                    .header("Authorization", "Bearer $token")
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build()
+                val call = httpClient.newCall(req)
+                activeCall = call
+                try {
+                    call.execute().use { resp ->
+                        if (resp.code == 401) {
+                            throw UpdateException("设备授权已失效，请重新配对后再检查更新")
+                        }
+                        if (!resp.isSuccessful) {
+                            throw UpdateException("检查更新失败（HTTP ${resp.code}）")
+                        }
+                        val body = resp.body?.string().orEmpty()
+                        val root = runCatching { JSONObject(body) }
+                            .getOrElse { throw UpdateException("电脑端返回的更新清单格式无效") }
+                        if (!root.optBoolean("available", false) || root.isNull("manifest")) {
+                            return@withContext null
+                        }
+                        val manifestObj = root.optJSONObject("manifest")
+                            ?: throw UpdateException("电脑端未提供有效的更新清单")
+                        return@withContext AndroidUpdateManifest.parseStrict(manifestObj)
+                    }
+                } catch (e: UpdateException) {
+                    if (e.message?.contains("授权已失效") == true) throw e
+                    lastErr = e
+                } catch (e: IOException) {
+                    coroutineContext.ensureActive()
+                    lastErr = UpdateException("无法连接电脑端检查更新，请确认网络或远程隧道可用", e)
+                } finally {
+                    if (activeCall === call) activeCall = null
+                }
+            }
+            throw lastErr ?: UpdateException("无法连接电脑端检查更新")
         }
 
     private suspend fun downloadApk(
-        host: String,
-        port: Int,
+        endpoints: List<ServerEndpoint>,
         token: String,
         manifest: AndroidUpdateManifest,
     ): File = withContext(Dispatchers.IO) {
@@ -382,8 +417,9 @@ class AppUpdateController(
 
         val target = ApkInstaller.cachedApkFile(appContext)
         val part = File(dir, "${target.name}.part")
+        val endpoint = endpoints.first()
         val req = Request.Builder()
-            .url("http://$host:$port/api/android/apk")
+            .url(endpoint.httpUrl("/api/android/apk"))
             .header("Authorization", "Bearer $token")
             .header("Cache-Control", "no-store")
             .get()

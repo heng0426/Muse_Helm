@@ -45,19 +45,36 @@ class MuseHelmClient(
 ) {
     private val client = OkHttpClient.Builder()
         .socketFactory(NoDelaySocketFactory())
-        .connectTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
+    private val lanWsClient = client.newBuilder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val remoteWsClient = client.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .build()
+
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
     val connectionState = _connectionState.asStateFlow()
+
+    private val _transportMode = MutableStateFlow(TransportMode.DISCONNECTED)
+    val transportMode = _transportMode.asStateFlow()
+
+    private val _activeEndpoint = MutableStateFlow<ServerEndpoint?>(null)
+    val activeEndpoint = _activeEndpoint.asStateFlow()
 
     private val _rttMs = MutableStateFlow<Long?>(null)
     val rttMs = _rttMs.asStateFlow()
 
     private val _snapshot = MutableStateFlow(ConsoleSnapshot())
     val snapshot = _snapshot.asStateFlow()
+
+    private val _clipboardItemEvents = MutableSharedFlow<ClipboardItemEvent>(extraBufferCapacity = 16)
+    val clipboardItemEvents = _clipboardItemEvents.asSharedFlow()
 
     private val _voiceUiState = MutableStateFlow(VoiceUiState.IDLE)
     val voiceUiState = _voiceUiState.asStateFlow()
@@ -91,7 +108,10 @@ class MuseHelmClient(
     private var ws: WebSocket? = null
     private var currentHost: String = ""
     private var currentPort: Int = 28910
+    private var currentRemoteUrl: String = ""
     private var currentToken: String = ""
+    private var endpointPlan: List<ServerEndpoint> = emptyList()
+    private var endpointIndex: Int = 0
     @Volatile
     private var shouldReconnect = false
     private var reconnectJob: Job? = null
@@ -133,6 +153,8 @@ class MuseHelmClient(
         deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
     ): Result<Triple<String, String, String>> = withContext(Dispatchers.IO) {
         runCatching {
+            val endpoint = EndpointResolver.resolveHostEndpoint(host, port)
+                ?: throw IllegalArgumentException("无效的主机地址")
             val bodyJson = JSONObject().apply {
                 put("code", code.trim().uppercase())
                 put("deviceName", deviceName.ifBlank { "Android 手机" })
@@ -140,7 +162,7 @@ class MuseHelmClient(
                 if (clientKey.isNotBlank()) put("clientKey", clientKey)
             }
             val req = Request.Builder()
-                .url("http://$host:$port/api/pair/exchange")
+                .url(endpoint.httpUrl("/api/pair/exchange"))
                 .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
             client.newCall(req).execute().use { resp ->
@@ -157,19 +179,24 @@ class MuseHelmClient(
         }
     }
 
-    fun connect(host: String, port: Int, token: String) {
+    fun connect(host: String, port: Int, remoteUrl: String, token: String) {
         val h = host.trim()
+        val r = EndpointResolver.normalizeRemoteUrl(remoteUrl)
         val t = token.trim()
-        if (h.isBlank() || t.isBlank()) return
+        val plan = EndpointResolver.buildPlan(h, port, r)
+        if (plan.isEmpty() || t.isBlank()) return
         synchronized(socketLock) {
-            val sameTarget = currentHost == h && currentPort == port && currentToken == t
+            val sameTarget = currentHost == h && currentPort == port && currentRemoteUrl == r && currentToken == t
             val curState = _connectionState.value
             if (sameTarget && ws != null && (curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING)) {
                 return
             }
             currentHost = h
             currentPort = port
+            currentRemoteUrl = r
             currentToken = t
+            endpointPlan = plan
+            endpointIndex = 0
             shouldReconnect = true
             backoffMs = 400L
         }
@@ -187,14 +214,17 @@ class MuseHelmClient(
         }
         old?.close(1000, "user_disconnect")
         _connectionState.value = ConnectionState.DISCONNECTED
+        _transportMode.value = TransportMode.DISCONNECTED
+        _activeEndpoint.value = null
         _rttMs.value = null
     }
 
-    fun reconnectNow() {
+    fun reconnectNow(preferLan: Boolean = true) {
         synchronized(socketLock) {
-            if (!shouldReconnect || currentHost.isBlank() || currentToken.isBlank()) return
+            if (!shouldReconnect || endpointPlan.isEmpty() || currentToken.isBlank()) return
             val cur = _connectionState.value
             if (ws != null && (cur == ConnectionState.CONNECTED || cur == ConnectionState.CONNECTING)) return
+            if (preferLan) endpointIndex = 0
             backoffMs = 400L
         }
         openSocket()
@@ -210,7 +240,17 @@ class MuseHelmClient(
                 put("clientKey", clientKeyProvider())
                 put(
                     "capabilities",
-                    JSONArray(listOf("layout.v2", "layout.per_device_v2", "voice.pcm_v1", "haptics.linear", "oled.standby")),
+                    JSONArray(
+                        listOf(
+                            "layout.v2",
+                            "layout.per_device_v2",
+                            "voice.pcm_v1",
+                            "haptics.linear",
+                            "oled.standby",
+                            "clipboard.v1",
+                            "remote.wss_v1",
+                        ),
+                    ),
                 )
                 screenInfoProvider()?.let { put("screen", it.toJson()) }
             },
@@ -220,11 +260,18 @@ class MuseHelmClient(
     private fun openSocket() {
         val old: WebSocket?
         val req: Request
+        val targetEndpoint: ServerEndpoint
+        val chosenClient: OkHttpClient
         synchronized(socketLock) {
+            if (endpointPlan.isEmpty()) return
             reconnectJob?.cancel()
             pingJob?.cancel()
             old = ws
             ws = null
+
+            val idx = endpointIndex.coerceIn(0, endpointPlan.lastIndex)
+            targetEndpoint = endpointPlan[idx]
+            chosenClient = if (targetEndpoint.transport == TransportMode.REMOTE_WSS) remoteWsClient else lanWsClient
 
             _connectionState.value = if (_connectionState.value == ConnectionState.RECONNECTING) {
                 ConnectionState.RECONNECTING
@@ -232,9 +279,13 @@ class MuseHelmClient(
                 ConnectionState.CONNECTING
             }
 
-            val url = "ws://$currentHost:$currentPort/ws/console?token=$currentToken"
-            req = Request.Builder().url(url).build()
-            ws = client.newWebSocket(
+            // Send device token via Authorization header so tokens never leak into Cloudflare URL access logs
+            val url = targetEndpoint.wsUrl("/ws/console")
+            req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $currentToken")
+                .build()
+            ws = chosenClient.newWebSocket(
                 req,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -243,9 +294,11 @@ class MuseHelmClient(
                             return
                         }
                         backoffMs = 400L
+                        _activeEndpoint.value = targetEndpoint
+                        _transportMode.value = targetEndpoint.transport
                         _connectionState.value = ConnectionState.CONNECTED
                         sendHello()
-                        startPingLoop()
+                        startPingLoop(targetEndpoint.transport)
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -265,11 +318,12 @@ class MuseHelmClient(
                             pingJob?.cancel()
                         }
                         _loadingWindows.value = false
+                        _transportMode.value = TransportMode.DISCONNECTED
                         if (code == 4401) {
                             shouldReconnect = false
                             _connectionState.value = ConnectionState.AUTH_EXPIRED
                         } else {
-                            scheduleReconnect()
+                            scheduleReconnect(advanceEndpoint = false)
                         }
                     }
 
@@ -281,12 +335,13 @@ class MuseHelmClient(
                             pingJob?.cancel()
                         }
                         _loadingWindows.value = false
+                        _transportMode.value = TransportMode.DISCONNECTED
                         if (response?.code == 401) {
                             shouldReconnect = false
                             _connectionState.value = ConnectionState.AUTH_EXPIRED
                             return
                         }
-                        scheduleReconnect()
+                        scheduleReconnect(advanceEndpoint = true)
                     }
                 },
             )
@@ -294,24 +349,37 @@ class MuseHelmClient(
         old?.close(1000, "replaced")
     }
 
-    private fun startPingLoop() {
+    private fun startPingLoop(transport: TransportMode) {
         pingJob?.cancel()
+        val intervalMs = if (transport == TransportMode.REMOTE_WSS) 20_000L else 3_000L
         pingJob = scope.launch(Dispatchers.IO) {
             while (isActive && _connectionState.value == ConnectionState.CONNECTED) {
                 sendJson("ping", JSONObject().put("clientTs", System.currentTimeMillis()))
-                delay(3000)
+                delay(intervalMs)
             }
         }
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(advanceEndpoint: Boolean) {
         if (!shouldReconnect) {
             _connectionState.value = ConnectionState.DISCONNECTED
             return
         }
         _connectionState.value = ConnectionState.RECONNECTING
-        val wait = backoffMs
-        backoffMs = (backoffMs * 2).coerceAtMost(2200L)
+        val immediateFallback = synchronized(socketLock) {
+            if (advanceEndpoint && endpointPlan.size > 1) {
+                val prev = endpointIndex
+                endpointIndex = (endpointIndex + 1) % endpointPlan.size
+                // Immediately fail over from LAN -> Remote WSS without waiting full backoff
+                prev == 0 && endpointIndex > 0
+            } else {
+                false
+            }
+        }
+        val wait = if (immediateFallback) 120L else backoffMs
+        if (!immediateFallback) {
+            backoffMs = (backoffMs * 2).coerceAtMost(3500L)
+        }
         reconnectJob?.cancel()
         reconnectJob = scope.launch(Dispatchers.IO) {
             delay(wait)
@@ -401,6 +469,18 @@ class MuseHelmClient(
             "hud.stats" -> {
                 val hud = ProtocolParsers.parseHud(payload.optJSONObject("hud"))
                 _snapshot.value = _snapshot.value.copy(hud = hud)
+            }
+            "clipboard.item" -> {
+                val entry = ProtocolParsers.parseClipboardEntry(payload.optJSONObject("entry"))
+                if (entry != null) {
+                    val apply = payload.optBoolean("apply", true)
+                    injectClipboardEntryLocally(entry)
+                    _clipboardItemEvents.tryEmit(ClipboardItemEvent(entry = entry, apply = apply))
+                }
+            }
+            "clipboard.state" -> {
+                val parsed = ProtocolParsers.parseClipboardState(payload)
+                _snapshot.value = _snapshot.value.copy(clipboard = parsed)
             }
             "windows.list" -> {
                 _switchableWindows.value =
@@ -724,6 +804,59 @@ class MuseHelmClient(
             JSONObject()
                 .put("hwnd", hwnd)
                 .put("processName", processName),
+        )
+    }
+
+    fun injectClipboardEntryLocally(entry: ClipboardEntry) {
+        val cur = _snapshot.value
+        val maxCap = cur.clipboard.config.maxHistory.coerceIn(5, 100)
+        val merged = buildList {
+            add(entry)
+            cur.clipboard.entries.forEach { existing ->
+                if (existing.id != entry.id && !(existing.kind == entry.kind && existing.sha256 == entry.sha256)) {
+                    add(existing)
+                }
+            }
+        }.take(maxCap)
+        _snapshot.value = cur.copy(clipboard = cur.clipboard.copy(entries = merged))
+    }
+
+    fun pushClipboardText(text: String, apply: Boolean = true) {
+        sendJson(
+            "clipboard.push_text",
+            JSONObject().apply {
+                put("text", text)
+                put("apply", apply)
+            },
+        )
+    }
+
+    fun applyClipboardEntry(id: String) {
+        sendJson("clipboard.apply", JSONObject().put("id", id))
+    }
+
+    fun deleteClipboardEntry(id: String) {
+        sendJson("clipboard.delete", JSONObject().put("id", id))
+    }
+
+    fun clearClipboardHistory() {
+        sendJson("clipboard.clear")
+    }
+
+    fun setClipboardConfig(
+        enabled: Boolean? = null,
+        autoPushPc: Boolean? = null,
+        autoApplyRemote: Boolean? = null,
+        syncImages: Boolean? = null,
+    ) {
+        sendJson(
+            "clipboard.set_config",
+            JSONObject().apply {
+                if (enabled != null) put("enabled", enabled)
+                if (autoPushPc != null) put("autoPushPc", autoPushPc)
+                if (autoApplyRemote != null) put("autoApplyRemote", autoApplyRemote)
+                if (syncImages != null) put("syncImages", syncImages)
+            },
         )
     }
 }

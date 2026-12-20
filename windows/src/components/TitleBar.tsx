@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  Clipboard,
   Copy,
   LayoutGrid,
   Mic,
@@ -19,7 +20,7 @@ import {
 } from '@/components/liquid-glass/glass-button-group';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 
-export type NavTab = 'connect' | 'layout' | 'voice' | 'media' | 'settings';
+export type NavTab = 'connect' | 'layout' | 'clipboard' | 'voice' | 'media' | 'settings';
 
 interface TitleBarProps {
   activeTab: NavTab;
@@ -97,6 +98,7 @@ export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps)
           options={[
             { value: 'connect', label: '连接', icon: <Radio /> },
             { value: 'layout', label: '页面与布局', icon: <LayoutGrid /> },
+            { value: 'clipboard', label: '剪贴板', icon: <Clipboard /> },
             { value: 'voice', label: '语音识别', icon: <Mic /> },
             { value: 'media', label: '媒体混音', icon: <SlidersHorizontal /> },
             { value: 'settings', label: '设置', icon: <Settings /> },

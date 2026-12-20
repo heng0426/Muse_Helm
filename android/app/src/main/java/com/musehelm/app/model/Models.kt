@@ -22,6 +22,13 @@ enum class ConnectionState {
     AUTH_EXPIRED,
 }
 
+enum class TransportMode {
+    DISCONNECTED,
+    USB,
+    LAN,
+    REMOTE_WSS,
+}
+
 enum class VoiceUiState {
     IDLE,
     LISTENING_PTT,
@@ -50,6 +57,7 @@ data class PairQrPayload(
     val port: Int,
     val code: String,
     val serverName: String,
+    val remoteUrl: String = "",
 ) {
     companion object {
         private fun parseQueryParams(rawQuery: String?): Map<String, String> {
@@ -80,14 +88,18 @@ data class PairQrPayload(
                 val port = params["port"]?.toIntOrNull() ?: 28910
                 val code = params["code"]?.trim()?.uppercase() ?: return null
                 val name = params["name"]?.ifBlank { "Windows PC" } ?: "Windows PC"
-                if (ips.isEmpty() || code.isEmpty()) return null
-                return PairQrPayload(ips, port, code, name)
+                val remote = params["remote"]?.trim().orEmpty()
+                if (ips.isEmpty() && remote.isBlank()) return null
+                if (code.isEmpty()) return null
+                return PairQrPayload(ips, port, code, name, remote)
             }
             if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
                 val host = uri.host ?: return null
-                val port = if (uri.port > 0) uri.port else 28910
+                val defaultPort = if (trimmed.startsWith("https://")) 443 else 28910
+                val port = if (uri.port > 0) uri.port else defaultPort
                 val code = params["code"]?.trim()?.uppercase() ?: return null
-                return PairQrPayload(listOf(host), port, code, host)
+                val base = if (trimmed.startsWith("https://")) "https://$host" + if (uri.port > 0 && uri.port != 443) ":${uri.port}" else "" else ""
+                return PairQrPayload(listOf(if (base.isNotEmpty()) base else host), port, code, host, base)
             }
             return null
         }
@@ -360,6 +372,45 @@ data class LayoutSyncEvent(
 )
 
 @Immutable
+data class ClipboardConfig(
+    val enabled: Boolean = true,
+    val autoPushPc: Boolean = true,
+    val autoApplyRemote: Boolean = true,
+    val syncImages: Boolean = true,
+    val maxImageMb: Int = 10,
+    val maxHistory: Int = 30,
+)
+
+@Immutable
+data class ClipboardEntry(
+    val id: String,
+    val kind: String, // "text" | "image"
+    val sha256: String,
+    val sourceDeviceKey: String,
+    val sourceDeviceName: String,
+    val createdAt: Long,
+    val byteSize: Int,
+    val text: String? = null,
+    val preview: String = "",
+    val mimeType: String = "text/plain; charset=utf-8",
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasBlob: Boolean = false,
+)
+
+@Immutable
+data class ClipboardSyncState(
+    val config: ClipboardConfig = ClipboardConfig(),
+    val entries: List<ClipboardEntry> = emptyList(),
+)
+
+@Immutable
+data class ClipboardItemEvent(
+    val entry: ClipboardEntry,
+    val apply: Boolean,
+)
+
+@Immutable
 data class ConsoleSnapshot(
     val serverId: String = "",
     val serverName: String = "",
@@ -375,6 +426,7 @@ data class ConsoleSnapshot(
     val media: MediaState = MediaState(),
     val hud: HudStats = HudStats(),
     val voice: VoiceSummary = VoiceSummary(),
+    val clipboard: ClipboardSyncState = ClipboardSyncState(),
     val androidUpdate: AndroidUpdateManifest? = null,
 )
 
@@ -624,6 +676,55 @@ object ProtocolParsers {
         }
     }
 
+    fun parseClipboardConfig(obj: JSONObject?): ClipboardConfig {
+        if (obj == null) return ClipboardConfig()
+        return ClipboardConfig(
+            enabled = obj.optBoolean("enabled", true),
+            autoPushPc = obj.optBoolean("autoPushPc", true),
+            autoApplyRemote = obj.optBoolean("autoApplyRemote", true),
+            syncImages = obj.optBoolean("syncImages", true),
+            maxImageMb = obj.optInt("maxImageMb", 10).coerceIn(1, 25),
+            maxHistory = obj.optInt("maxHistory", 30).coerceIn(5, 100),
+        )
+    }
+
+    fun parseClipboardEntry(obj: JSONObject?): ClipboardEntry? {
+        if (obj == null) return null
+        val id = obj.optString("id")
+        if (id.isBlank()) return null
+        return ClipboardEntry(
+            id = id,
+            kind = obj.optString("kind", "text"),
+            sha256 = obj.optString("sha256"),
+            sourceDeviceKey = obj.optString("sourceDeviceKey"),
+            sourceDeviceName = obj.optString("sourceDeviceName"),
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+            byteSize = obj.optInt("byteSize", 0),
+            text = if (obj.isNull("text")) null else obj.optString("text"),
+            preview = obj.optString("preview"),
+            mimeType = obj.optString("mimeType", "text/plain; charset=utf-8"),
+            width = if (obj.isNull("width")) null else obj.optInt("width"),
+            height = if (obj.isNull("height")) null else obj.optInt("height"),
+            hasBlob = obj.optBoolean("hasBlob", false),
+        )
+    }
+
+    fun parseClipboardState(obj: JSONObject?): ClipboardSyncState {
+        if (obj == null) return ClipboardSyncState()
+        val arr = obj.optJSONArray("entries")
+        val entries = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    parseClipboardEntry(arr.optJSONObject(i))?.let { add(it) }
+                }
+            }
+        }
+        return ClipboardSyncState(
+            config = parseClipboardConfig(obj.optJSONObject("config")),
+            entries = entries,
+        )
+    }
+
     fun parseSnapshot(obj: JSONObject): ConsoleSnapshot {
         val pages = parsePages(obj.optJSONArray("pages"))
         val rawActive = obj.optString("activePageId")
@@ -643,6 +744,7 @@ object ProtocolParsers {
             media = parseMedia(obj.optJSONObject("media")),
             hud = parseHud(obj.optJSONObject("hud")),
             voice = parseVoice(obj.optJSONObject("voice")),
+            clipboard = parseClipboardState(obj.optJSONObject("clipboard")),
             androidUpdate = AndroidUpdateManifest.parseOrNull(obj.optJSONObject("androidUpdate")),
         )
     }
