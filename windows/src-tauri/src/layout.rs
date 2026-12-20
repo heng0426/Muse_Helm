@@ -162,7 +162,7 @@ pub fn widget_min_size(widget_type: &WidgetType, is_landscape: bool) -> (u8, u8)
         (WidgetType::MediaPlayer, false) => (2, 1),
         (WidgetType::MediaPlayer, true) => (4, 1),
         (WidgetType::MasterVolume, false) => (2, 1),
-        (WidgetType::MasterVolume, true) => (2, 2),
+        (WidgetType::MasterVolume, true) => (1, 2),
         (WidgetType::AppMixer, false) => (2, 2),
         (WidgetType::AppMixer, true) => (3, 2),
         (WidgetType::WindowSwitcher, false) => (2, 2),
@@ -691,8 +691,8 @@ pub fn default_pages() -> Vec<WorkspacePage> {
                 widgets: vec![
                     w("md-l-player", WidgetType::MediaPlayer, 0, 0, 6, 4, json!({ "showSourcePills": true })),
                     w("md-l-macros", WidgetType::MacroGrid, 0, 4, 6, 2, json!({ "groupId": "media-chill", "columns": 3, "showHeader": false })),
-                    w("md-l-vol", WidgetType::MasterVolume, 6, 0, 2, 6, json!({ "orientation": "auto" })),
-                    w("md-l-mixer", WidgetType::AppMixer, 8, 0, 4, 6, json!({ "maxVisible": 10 })),
+                    w("md-l-vol", WidgetType::MasterVolume, 6, 0, 1, 6, json!({ "orientation": "auto" })),
+                    w("md-l-mixer", WidgetType::AppMixer, 7, 0, 5, 6, json!({ "maxVisible": 10 })),
                 ],
             },
         },
@@ -862,6 +862,20 @@ mod tests {
             widgets: vec![w("a", WidgetType::Trackpad, 0, 0, 1, 2, json!({}))],
         };
         assert!(validate_canvas(&tiny_trackpad, false).is_err());
+
+        let slim_landscape_vol = PageCanvas {
+            cols: 12,
+            rows: 6,
+            widgets: vec![w("v1", WidgetType::MasterVolume, 0, 0, 1, 6, json!({}))],
+        };
+        assert!(validate_canvas(&slim_landscape_vol, true).is_ok());
+
+        let tiny_landscape_vol = PageCanvas {
+            cols: 12,
+            rows: 6,
+            widgets: vec![w("v1", WidgetType::MasterVolume, 0, 0, 1, 1, json!({}))],
+        };
+        assert!(validate_canvas(&tiny_landscape_vol, true).is_err());
     }
 
     #[test]

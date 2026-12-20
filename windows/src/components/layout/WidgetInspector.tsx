@@ -10,11 +10,11 @@ import {
   ButtonEditorDialog,
 } from '@/components/MacrosView';
 import {
-  canPlaceRect,
   createInlineDefaultButton,
   CURSOR_KEY_OPTIONS,
   getMinSize,
   PAGE_ICON_OPTIONS,
+  resolveWidgetPlacement,
   WIDGET_META_MAP,
 } from '@/layout/grid';
 import type {
@@ -34,6 +34,7 @@ interface WidgetInspectorProps {
   macroGroups: MacroGroup[];
   onUpdatePage: (patch: Partial<WorkspacePage>) => void;
   onUpdateWidget: (widgetId: string, updater: (w: WidgetInstance) => WidgetInstance) => void;
+  onUpdateCanvas: (nextWidgets: WidgetInstance[]) => void;
   onDeleteWidget: (widgetId: string) => void;
   onOpenAddWidget: () => void;
   onJumpEditMacroGroup: (groupId: string) => void;
@@ -47,6 +48,7 @@ export function WidgetInspector({
   macroGroups,
   onUpdatePage,
   onUpdateWidget,
+  onUpdateCanvas,
   onDeleteWidget,
   onOpenAddWidget,
   onJumpEditMacroGroup,
@@ -56,7 +58,7 @@ export function WidgetInspector({
 
   if (!selectedWidget) {
     return (
-      <div className="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
+      <div className="scroll-stable flex min-h-0 w-[268px] shrink-0 flex-col gap-3 overflow-x-hidden overflow-y-auto rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
         <div className="flex items-center justify-between border-b border-[var(--hairline)] pb-2.5">
           <span className="text-[13px] font-semibold">页面属性</span>
           <GlassButton
@@ -142,8 +144,9 @@ export function WidgetInspector({
     if (nextRect.y + nextRect.h > canvas.rows) {
       nextRect.y = Math.max(0, canvas.rows - nextRect.h);
     }
-    if (canPlaceRect(canvas, nextRect, selectedWidget.id)) {
-      onUpdateWidget(selectedWidget.id, (w) => ({ ...w, ...nextRect }));
+    const resolved = resolveWidgetPlacement(canvas, selectedWidget.id, nextRect);
+    if (resolved) {
+      onUpdateCanvas(resolved);
     }
   };
 
@@ -171,7 +174,7 @@ export function WidgetInspector({
   );
 
   return (
-    <div className="flex w-64 shrink-0 flex-col gap-3 overflow-y-auto rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
+    <div className="scroll-stable flex min-h-0 w-[268px] shrink-0 flex-col gap-3 overflow-x-hidden overflow-y-auto rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
       <div className="flex items-center justify-between border-b border-[var(--hairline)] pb-2.5">
         <div className="min-w-0">
           <div className="truncate text-[13px] font-semibold">{meta.label}</div>
@@ -241,7 +244,7 @@ export function WidgetInspector({
               w: preset.w,
               h: preset.h,
             };
-            const enabled = canPlaceRect(canvas, candidate, selectedWidget.id);
+            const enabled = Boolean(resolveWidgetPlacement(canvas, selectedWidget.id, candidate));
             return (
               <button
                 key={preset.label}

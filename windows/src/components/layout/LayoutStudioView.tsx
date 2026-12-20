@@ -482,11 +482,11 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
   );
 
   return (
-    <div className="flex h-full flex-col gap-3">
+    <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
       {/* Top Studio Header Bar: Device Target + Cross-Device Actions + Mode Switch */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-3.5 py-2">
-        <div className="flex items-center gap-2">
-          <div className="inline-flex rounded-xl border border-[var(--hairline)] bg-black/[0.03] p-0.5 dark:bg-white/[0.04]">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex shrink-0 rounded-xl border border-[var(--hairline)] bg-black/[0.03] p-0.5 dark:bg-white/[0.04]">
             <button
               type="button"
               onClick={() => setStudioMode('canvas')}
@@ -514,8 +514,8 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
           </div>
 
           {studioMode === 'canvas' && (
-            <div className="flex items-center gap-1.5">
-              <div className="w-52">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="w-44">
                 <GlassSelect
                   aria-label="选择目标手机"
                   value={targetDeviceKey}
@@ -613,10 +613,10 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
           }}
         />
       ) : (
-        <div className="flex min-h-0 flex-1 gap-3">
+        <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
           {/* Left Page Rail */}
-          <div className="flex w-52 shrink-0 flex-col gap-2.5 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3">
-            <div className="flex items-center justify-between">
+          <div className="flex min-h-0 w-48 shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3">
+            <div className="flex shrink-0 items-center justify-between">
               <span className="text-[13px] font-semibold">页面列表 ({draft.pages.length})</span>
               <GlassButton
                 size="sm"
@@ -628,7 +628,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               </GlassButton>
             </div>
 
-            <div className="flex-1 space-y-1.5 overflow-y-auto pr-0.5">
+            <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
               {draft.pages.map((p, idx) => {
                 const selected = p.id === currentPage?.id;
                 const count =
@@ -716,9 +716,9 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
           </div>
 
           {/* Center Live Preview & Interactive Canvas */}
-          <div className="flex min-w-0 flex-1 flex-col rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3">
             {/* Canvas Toolbar */}
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] pb-2">
+            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] pb-2">
               <div className="flex items-center gap-1.5">
                 <div className="inline-flex rounded-xl border border-[var(--hairline)] bg-black/[0.03] p-0.5 dark:bg-white/[0.04]">
                   <button
@@ -841,6 +841,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                   currentCanvas.widgets.map((w) => (w.id === wid ? updater(w) : w)),
                 );
               }}
+              onUpdateCanvas={handleUpdateCanvasWidgets}
               onDeleteWidget={handleDeleteWidget}
               onOpenAddWidget={() => setAddWidgetOpen(true)}
               onJumpEditMacroGroup={(gid) => {

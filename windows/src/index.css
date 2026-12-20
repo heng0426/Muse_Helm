@@ -75,3 +75,16 @@ button:focus {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.48);
 }
+
+.scroll-stable {
+  scrollbar-gutter: stable;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

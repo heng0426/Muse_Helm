@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -486,102 +488,117 @@ fun MasterVolumeWidget(
         )
         val latestOnChange by rememberUpdatedState(onSetMasterVolume)
 
+        val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
         StudioDeckPanel(
             modifier = modifier,
-            cornerRadius = 22.dp,
-            contentPadding = PaddingValues(10.dp),
+            cornerRadius = 20.dp,
+            contentPadding = PaddingValues(0.dp),
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = if (volume.muted) "静音" else "${(shownVol * 100).toInt()}%",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    color = if (volume.muted) p.accentDanger else p.inkPrimary,
-                )
-                val trackShape = RoundedCornerShape(16.dp)
-                Box(
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val slimCol = maxWidth < 74.dp
+                val hPad = if (slimCol) 5.dp else 10.dp
+                val vPad = if (maxHeight < 140.dp) 6.dp else 9.dp
+                val muteH = if (slimCol || maxHeight < 140.dp) 34.dp else 40.dp
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(0.76f)
-                        .clip(trackShape)
-                        .background(p.deckRecessed)
-                        .border(
-                            1.dp,
-                            if (dragging) p.accentPrimary.copy(alpha = 0.6f) else p.deckBorder,
-                            trackShape,
-                        )
-                        .pointerInput(Unit) {
-                            detectTapGestures { offset ->
-                                if (size.height <= 0) return@detectTapGestures
-                                val frac = (1f - offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                latestOnChange(frac)
-                            }
-                        }
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onDragStart = { offset ->
-                                    if (size.height <= 0) return@detectVerticalDragGestures
-                                    dragging = true
+                        .fillMaxSize()
+                        .padding(horizontal = hPad, vertical = vPad),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (slimCol) 6.dp else 8.dp),
+                ) {
+                    Text(
+                        text = if (volume.muted) "静音" else "${(shownVol * 100).toInt()}%",
+                        fontSize = if (slimCol) 10.5.sp else 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        style = tightStyle,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = if (volume.muted) p.accentDanger else p.inkPrimary,
+                    )
+                    val trackShape = RoundedCornerShape(if (slimCol) 12.dp else 16.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(if (slimCol) 0.86f else 0.76f)
+                            .clip(trackShape)
+                            .background(p.deckRecessed)
+                            .border(
+                                1.dp,
+                                if (dragging) p.accentPrimary.copy(alpha = 0.6f) else p.deckBorder,
+                                trackShape,
+                            )
+                            .pointerInput(Unit) {
+                                detectTapGestures { offset ->
+                                    if (size.height <= 0) return@detectTapGestures
                                     val frac = (1f - offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                    localVol = frac
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     latestOnChange(frac)
-                                },
-                                onDragEnd = {
-                                    dragging = false
-                                    localVol = null
-                                },
-                                onDragCancel = {
-                                    dragging = false
-                                    localVol = null
-                                },
-                                onVerticalDrag = { change, _ ->
-                                    if (size.height <= 0) return@detectVerticalDragGestures
-                                    change.consume()
-                                    val frac = (1f - change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                    if (abs(frac - (localVol ?: shownVol)) >= 0.008f) {
+                                }
+                            }
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragStart = { offset ->
+                                        if (size.height <= 0) return@detectVerticalDragGestures
+                                        dragging = true
+                                        val frac = (1f - offset.y / size.height.toFloat()).coerceIn(0f, 1f)
                                         localVol = frac
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         latestOnChange(frac)
+                                    },
+                                    onDragEnd = {
+                                        dragging = false
+                                        localVol = null
+                                    },
+                                    onDragCancel = {
+                                        dragging = false
+                                        localVol = null
+                                    },
+                                    onVerticalDrag = { change, _ ->
+                                        if (size.height <= 0) return@detectVerticalDragGestures
+                                        change.consume()
+                                        val frac = (1f - change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                        if (abs(frac - (localVol ?: shownVol)) >= 0.008f) {
+                                            localVol = frac
+                                            latestOnChange(frac)
+                                        }
+                                    },
+                                )
+                            },
+                    ) {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    val fillH = (size.height * animatedFill).coerceAtLeast(0f)
+                                    if (fillH > 1f) {
+                                        drawRoundRect(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(p.accentSecondary, p.accentPrimary),
+                                                startY = size.height - fillH,
+                                                endY = size.height,
+                                            ),
+                                            topLeft = Offset(0f, size.height - fillH),
+                                            size = Size(size.width, fillH),
+                                            cornerRadius = CornerRadius(
+                                                if (slimCol) 11.dp.toPx() else 14.dp.toPx(),
+                                                if (slimCol) 11.dp.toPx() else 14.dp.toPx(),
+                                            ),
+                                        )
                                     }
                                 },
-                            )
-                        },
-                ) {
-                    Spacer(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .drawBehind {
-                                val fillH = (size.height * animatedFill).coerceAtLeast(0f)
-                                if (fillH > 1f) {
-                                    drawRoundRect(
-                                        brush = Brush.verticalGradient(
-                                            colors = listOf(p.accentSecondary, p.accentPrimary),
-                                            startY = size.height - fillH,
-                                            endY = size.height,
-                                        ),
-                                        topLeft = Offset(0f, size.height - fillH),
-                                        size = Size(size.width, fillH),
-                                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
-                                    )
-                                }
-                            },
+                        )
+                    }
+                    MiniTactileKey(
+                        label = "",
+                        icon = if (volume.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        active = volume.muted,
+                        accent = p.accentDanger,
+                        minHeight = muteH,
+                        modifier = Modifier.fillMaxWidth().height(muteH),
+                        onClick = onToggleMute,
                     )
                 }
-                MiniTactileKey(
-                    label = "",
-                    icon = if (volume.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                    active = volume.muted,
-                    accent = p.accentDanger,
-                    minHeight = 40.dp,
-                    modifier = Modifier.fillMaxWidth().height(40.dp),
-                    onClick = onToggleMute,
-                )
             }
         }
         return

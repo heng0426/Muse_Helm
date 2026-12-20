@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 
 export interface GlassSelectOption<T extends string = string> {
@@ -28,31 +29,74 @@ export function GlassSelect<T extends string = string>({
   size = 'sm',
 }: GlassSelectProps<T>) {
   const [open, setOpen] = useState(false);
-  const [openUp, setOpenUp] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
   const [activeIdx, setActiveIdx] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
 
   const selected = options.find((o) => o.value === value);
 
+  const updateMenuPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const estHeight = Math.min(options.length * 36 + 16, 240);
+    const shouldOpenUp =
+      window.innerHeight - rect.bottom < estHeight + 12 && rect.top > estHeight + 12;
+    const width = Math.max(rect.width, 120);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    setMenuStyle(
+      shouldOpenUp
+        ? {
+            position: 'fixed',
+            left,
+            bottom: window.innerHeight - rect.top + 6,
+            width,
+            zIndex: 1200,
+          }
+        : {
+            position: 'fixed',
+            left,
+            top: rect.bottom + 6,
+            width,
+            zIndex: 1200,
+          },
+    );
+  }, [options.length]);
+
   const toggleOpen = () => {
-    if (!open && triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      const estHeight = Math.min(options.length * 36 + 16, 260);
-      setOpenUp(window.innerHeight - rect.bottom < estHeight && rect.top > estHeight);
+    if (!open) {
+      updateMenuPosition();
       const idx = options.findIndex((o) => o.value === value);
       setActiveIdx(idx >= 0 ? idx : 0);
     }
     setOpen((prev) => !prev);
   };
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+  }, [open, updateMenuPosition]);
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        rootRef.current &&
+        !rootRef.current.contains(target) &&
+        (!listRef.current || !listRef.current.contains(target))
+      ) {
         setOpen(false);
       }
+    };
+    const onScrollOrResize = (e: Event) => {
+      if (listRef.current && e.target instanceof Node && listRef.current.contains(e.target)) {
+        return;
+      }
+      updateMenuPosition();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -75,11 +119,15 @@ export function GlassSelect<T extends string = string>({
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
     };
-  }, [open, activeIdx, options, onValueChange]);
+  }, [open, activeIdx, options, onValueChange, updateMenuPosition]);
 
   const heightCls = size === 'md' ? 'h-10 px-4 text-[13px]' : 'h-8 px-3.5 text-[12.5px]';
 
@@ -113,53 +161,56 @@ export function GlassSelect<T extends string = string>({
         />
       </button>
 
-      {open && (
-        <div
-          id={listId}
-          role="listbox"
-          className={`absolute right-0 left-0 z-50 max-h-60 overflow-y-auto rounded-2xl border border-black/10 bg-white/94 p-1.5 shadow-[0_18px_46px_rgba(15,23,42,0.16),0_3px_10px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/95 dark:shadow-[0_20px_54px_rgba(0,0,0,0.5)] ${
-            openUp ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-          }`}
-        >
-          {options.map((opt, idx) => {
-            const isSelected = opt.value === value;
-            const isActive = idx === activeIdx;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => {
-                  onValueChange(opt.value);
-                  setOpen(false);
-                }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition-colors ${
-                  isSelected
-                    ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
-                    : isActive
-                      ? 'bg-black/6 text-[var(--text-primary)] dark:bg-white/10'
-                      : 'text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/8'
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-2 truncate">
-                  {opt.dotClassName && (
-                    <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${opt.dotClassName}`} />
-                  )}
-                  {opt.icon && (
-                    <span className="flex shrink-0 items-center opacity-75 [&_svg]:size-3.5">
-                      {opt.icon}
-                    </span>
-                  )}
-                  <span className="truncate">{opt.label}</span>
-                </span>
-                {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {open &&
+        menuStyle &&
+        createPortal(
+          <div
+            ref={listRef}
+            id={listId}
+            role="listbox"
+            style={menuStyle}
+            className="max-h-60 overflow-x-hidden overflow-y-auto rounded-2xl border border-black/10 bg-white/94 p-1.5 shadow-[0_18px_46px_rgba(15,23,42,0.16),0_3px_10px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/95 dark:shadow-[0_20px_54px_rgba(0,0,0,0.5)]"
+          >
+            {options.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              const isActive = idx === activeIdx;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  onMouseEnter={() => setActiveIdx(idx)}
+                  onClick={() => {
+                    onValueChange(opt.value);
+                    setOpen(false);
+                  }}
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12.5px] transition-colors ${
+                    isSelected
+                      ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                      : isActive
+                        ? 'bg-black/6 text-[var(--text-primary)] dark:bg-white/10'
+                        : 'text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/8'
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2 truncate">
+                    {opt.dotClassName && (
+                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${opt.dotClassName}`} />
+                    )}
+                    {opt.icon && (
+                      <span className="flex shrink-0 items-center opacity-75 [&_svg]:size-3.5">
+                        {opt.icon}
+                      </span>
+                    )}
+                    <span className="truncate">{opt.label}</span>
+                  </span>
+                  {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                </button>
+              );
+            })}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
