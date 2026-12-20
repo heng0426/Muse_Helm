@@ -1,6 +1,7 @@
 mod android_update;
 mod asr;
 mod audio;
+mod clipboard;
 mod config;
 mod discovery;
 mod input;
@@ -11,9 +12,10 @@ mod server;
 mod state;
 mod watcher;
 
+use crate::clipboard::{ClipboardEntry, ClipboardSyncState, PC_SOURCE_DEVICE_KEY};
 use crate::config::{
-    config_root_dir, load_config, save_config, AppConfig, AsrConfig, PairedDevicePublic,
-    ProxyConfig, ProxyMode, APP_VERSION,
+    config_root_dir, load_config, normalize_remote_url, save_config, AppConfig, AsrConfig,
+    ClipboardConfig, PairedDevicePublic, ProxyConfig, ProxyMode, APP_VERSION,
 };
 use crate::discovery::{build_network_endpoints, enable_adb_reverse, AdbTunnelResult, NetworkEndpoints};
 use crate::input::{RunningAppInfo, SwitchableWindowInfo};
@@ -44,6 +46,7 @@ struct DashboardPayload {
     volume: VolumeState,
     media: MediaState,
     hud: HudStats,
+    clipboard: ClipboardSyncState,
     local_model_ready: bool,
     model_progress: ModelInstallProgress,
     self_elevated: bool,
@@ -64,6 +67,7 @@ fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> DashboardPayload {
         volume: state.volume.read().unwrap().clone(),
         media: state.media.read().unwrap().clone(),
         hud: state.hud.read().unwrap().clone(),
+        clipboard: state.clipboard_sync_state(),
         model_progress: state.model_progress.read().unwrap().clone(),
         self_elevated: input::is_self_elevated(),
         system_proxy: proxy::detect_system_proxy(),
@@ -349,6 +353,77 @@ fn save_asr_config(state: State<'_, Arc<AppState>>, asr_cfg: AsrConfig) -> Resul
 }
 
 #[tauri::command]
+fn save_clipboard_config(
+    state: State<'_, Arc<AppState>>,
+    mut clipboard_cfg: ClipboardConfig,
+) -> Result<ClipboardSyncState, String> {
+    clipboard_cfg.max_image_mb = clipboard_cfg.max_image_mb.clamp(1, 25);
+    clipboard_cfg.max_history = clipboard_cfg.max_history.clamp(5, 100);
+    let max_history = clipboard_cfg.max_history;
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.clipboard = clipboard_cfg;
+        save_config(&cfg)?;
+    }
+    state.clipboard.lock().unwrap().trim_to(max_history);
+    clipboard::broadcast_clipboard_state(&state);
+    Ok(state.clipboard_sync_state())
+}
+
+#[tauri::command]
+async fn clipboard_push_current(state: State<'_, Arc<AppState>>) -> Result<ClipboardEntry, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || clipboard::push_current_pc_clipboard(&st))
+        .await
+        .map_err(|e| format!("读取剪贴板任务失败: {e}"))?
+}
+
+#[tauri::command]
+async fn clipboard_apply_entry(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<ClipboardEntry, String> {
+    let pc_name = state.config.read().unwrap().server_name.clone();
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        clipboard::reapply_entry(&st, &id, PC_SOURCE_DEVICE_KEY, &pc_name)
+    })
+    .await
+    .map_err(|e| format!("写入剪贴板任务失败: {e}"))?
+}
+
+#[tauri::command]
+fn clipboard_delete_entry(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    if state.clipboard.lock().unwrap().delete_entry(&id) {
+        clipboard::broadcast_clipboard_state(&state);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn clipboard_clear_history(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.clipboard.lock().unwrap().clear();
+    clipboard::broadcast_clipboard_state(&state);
+    Ok(())
+}
+
+#[tauri::command]
+async fn clipboard_get_image_data_url(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<String, String> {
+    let entry = {
+        let store = state.clipboard.lock().unwrap();
+        store
+            .get(&id)
+            .ok_or_else(|| "找不到该剪贴板图片条目".to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || clipboard::load_entry_data_url(&entry))
+        .await
+        .map_err(|e| format!("读取图片预览失败: {e}"))?
+}
+
+#[tauri::command]
 fn save_general_settings(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -359,8 +434,11 @@ fn save_general_settings(
     minimize_to_tray: bool,
     allow_lan_webhook: bool,
     adb_path: String,
+    remote_url: String,
+    block_remote_pairing: bool,
     proxy: ProxyConfig,
 ) -> Result<(), String> {
+    let normalized_remote_url = normalize_remote_url(&remote_url)?;
     let normalized_proxy = match proxy.mode {
         ProxyMode::Custom => ProxyConfig {
             mode: ProxyMode::Custom,
@@ -388,6 +466,8 @@ fn save_general_settings(
         cfg.minimize_to_tray = minimize_to_tray;
         cfg.allow_lan_webhook = allow_lan_webhook;
         cfg.adb_path = adb_path.trim().to_string();
+        cfg.remote_url = normalized_remote_url;
+        cfg.block_remote_pairing = block_remote_pairing;
         cfg.proxy = normalized_proxy;
         save_config(&cfg)?;
     }
@@ -556,6 +636,7 @@ pub fn run() {
                 async move {
                     server::start_http_ws_server(Arc::clone(&st));
                     discovery::start_discovery_services(Arc::clone(&st));
+                    clipboard::start_clipboard_listener(Arc::clone(&st));
                     watcher::start_background_watchers(st);
                 }
             });
@@ -623,6 +704,12 @@ pub fn run() {
             record_hotkey_once,
             cancel_hotkey_recording,
             save_asr_config,
+            save_clipboard_config,
+            clipboard_push_current,
+            clipboard_apply_entry,
+            clipboard_delete_entry,
+            clipboard_clear_history,
+            clipboard_get_image_data_url,
             save_general_settings,
             trigger_adb_tunnel,
             start_local_model_install,

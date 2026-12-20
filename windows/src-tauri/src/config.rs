@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.0.4";
+pub const APP_VERSION: &str = "2.1.0";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -179,6 +179,68 @@ impl Default for ProxyConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_push_pc: bool,
+    #[serde(default = "default_true")]
+    pub auto_apply_remote: bool,
+    #[serde(default = "default_true")]
+    pub sync_images: bool,
+    #[serde(default = "default_max_image_mb")]
+    pub max_image_mb: u32,
+    #[serde(default = "default_max_clipboard_history")]
+    pub max_history: usize,
+}
+
+fn default_max_image_mb() -> u32 {
+    10
+}
+
+fn default_max_clipboard_history() -> usize {
+    30
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_push_pc: true,
+            auto_apply_remote: true,
+            sync_images: true,
+            max_image_mb: default_max_image_mb(),
+            max_history: default_max_clipboard_history(),
+        }
+    }
+}
+
+pub fn normalize_remote_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let lower = trimmed.to_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err("远程地址必须以 https:// 或 http:// 开头（例如 https://helm.example.com）".to_string());
+    }
+    let after_scheme = if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else {
+        &trimmed[7..]
+    };
+    let host_part = after_scheme.split('/').next().unwrap_or("").trim();
+    if host_part.is_empty() || host_part.contains(' ') {
+        return Err("远程地址缺少有效域名或主机名".to_string());
+    }
+    if after_scheme.contains('?') || after_scheme.contains('#') {
+        return Err("远程地址不要包含查询参数或 # 锚点".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 fn default_server_id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -198,7 +260,13 @@ pub struct AppConfig {
     pub webhook_token: String,
     pub adb_path: String,
     #[serde(default)]
+    pub remote_url: String,
+    #[serde(default = "default_true")]
+    pub block_remote_pairing: bool,
+    #[serde(default)]
     pub proxy: ProxyConfig,
+    #[serde(default)]
+    pub clipboard: ClipboardConfig,
     #[serde(default)]
     pub paired_devices: Vec<PairedDevice>,
     #[serde(default = "default_macro_groups")]
@@ -225,7 +293,10 @@ impl Default for AppConfig {
             allow_lan_webhook: false,
             webhook_token: Uuid::new_v4().simple().to_string(),
             adb_path: r"D:\Develop\Android\Sdk\platform-tools\adb.exe".to_string(),
+            remote_url: String::new(),
+            block_remote_pairing: true,
             proxy: ProxyConfig::default(),
+            clipboard: ClipboardConfig::default(),
             paired_devices: Vec::new(),
             macro_groups: default_macro_groups(),
             default_device_layout: default_device_layout_template(),
@@ -430,7 +501,10 @@ pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
         } else {
             legacy.adb_path
         },
+        remote_url: String::new(),
+        block_remote_pairing: true,
         proxy: legacy.proxy,
+        clipboard: ClipboardConfig::default(),
         paired_devices: legacy.paired_devices,
         macro_groups,
         default_device_layout,
@@ -603,5 +677,18 @@ mod tests {
         assert!(!migrated2);
         assert_eq!(cfg2.server_id, cfg.server_id);
         assert_eq!(cfg2.macro_groups.len(), 2);
+        assert!(cfg2.block_remote_pairing);
+        assert!(cfg2.clipboard.enabled);
+    }
+
+    #[test]
+    fn normalizes_and_validates_remote_url() {
+        assert_eq!(normalize_remote_url("").unwrap(), "");
+        assert_eq!(
+            normalize_remote_url("  https://helm.example.com/  ").unwrap(),
+            "https://helm.example.com"
+        );
+        assert!(normalize_remote_url("helm.example.com").is_err());
+        assert!(normalize_remote_url("https://helm.example.com?a=1").is_err());
     }
 }

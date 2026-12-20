@@ -3,6 +3,7 @@
 ## Transport
 
 - **HTTP + WebSocket Server (PC)**: `0.0.0.0:28910` (configurable)
+- **Remote HTTPS / WSS (Optional)**: Cloudflare Tunnel (`cloudflared`) forwarding to `http://127.0.0.1:28910` on user's own domain (`https://<domain>` / `wss://<domain>`). Android prefers LAN/USB and falls back to the configured remote URL when away from LAN.
 - **UDP LAN Discovery (PC)**: `0.0.0.0:28911` (responds to `MUSE_HELM_DISCOVER_V1`)
 - **mDNS Service**: `_musehelm._tcp.local.` (TXT: `v=2`, `port=28910`, `name=<hostname>`)
 - **USB Tunnel**: `adb reverse tcp:28910 tcp:28910` → Android connects directly to `127.0.0.1:28910`
@@ -13,13 +14,19 @@
 | :--- | :--- | :--- | :--- |
 | `GET` | `/` | Public | Lightweight companion Web Console (`web-lite`) |
 | `GET` | `/api/info` | Public | Server metadata (`serverId`, LAN/Tailscale IPs, `protocolVersion: 2`, capability list) |
-| `GET` | `/api/auth/verify` | Token / Cookie | Verify persistent `deviceToken` validity |
-| `POST` | `/api/pair/exchange` | One-time 6-char code | Exchange QR/pairing code for persistent `deviceToken` (with stable `clientKey`) |
-| `POST` | `/api/notify` | Loopback `127.0.0.1` (or Bearer token if LAN enabled) | Push wake/vibrate alert to connected consoles |
-| `GET` | `/api/android/update` | Device Token | Query LAN OTA Android update manifest |
-| `GET` | `/api/android/apk` | Device Token | Stream verified APK for LAN OTA update |
+| `GET` | `/api/auth/verify` | Bearer / Query / Cookie | Verify persistent `deviceToken` validity |
+| `POST` | `/api/pair/exchange` | One-time 6-char code (blocked on proxied remote by default) | Exchange QR/pairing code for persistent `deviceToken` (with stable `clientKey`) |
+| `POST` | `/api/notify` | Direct Loopback `127.0.0.1` (non-proxied), or Bearer token if LAN enabled | Push wake/vibrate alert to connected consoles |
+| `GET` | `/api/android/update` | Device Token | Query LAN/Remote OTA Android update manifest |
+| `GET` | `/api/android/apk` | Device Token | Stream verified APK for OTA update |
+| `GET` | `/api/clipboard/history` | Device Token | Fetch clipboard sync configuration and recent history metadata |
+| `POST` | `/api/clipboard/text` | Device Token | Push text clipboard item over HTTP (used by background share/tile/notification relay) |
+| `POST` | `/api/clipboard/blob` | Device Token | Upload image (`image/png`) or large text (`text/plain`) clipboard payload over HTTP |
+| `GET` | `/api/clipboard/blob/{id}` | Device Token | Download raw image/text blob for a clipboard history item |
 
-## Console WebSocket (`WS /ws/console?token=<deviceToken>`)
+## Console WebSocket (`WS /ws/console`)
+
+Authentication accepts `Authorization: Bearer <deviceToken>` (preferred, especially over Cloudflare Tunnel so tokens never enter URL logs), with `?token=<deviceToken>` and `Cookie: muse_helm_token=<deviceToken>` retained for browser `web-lite`.
 
 Connections are tracked per device (`deviceKey = clientKey`), so layout snapshots, layout edits, and foreground auto-switching are routed strictly per phone without cross-device interference.
 
@@ -53,6 +60,11 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 - `voice.start` `{ sessionId: number, autoEnter: boolean, draftMode: boolean }`
 - `voice.stop` `{ sessionId: number }`
 - `voice.cancel` `{ sessionId: number }`
+- `clipboard.push_text` `{ text: string, apply?: boolean }`
+- `clipboard.apply` `{ id: string }`
+- `clipboard.delete` `{ id: string }`
+- `clipboard.clear` `{}`
+- `clipboard.set_config` `{ enabled?: boolean, autoPushPc?: boolean, autoApplyRemote?: boolean, syncImages?: boolean, maxImageMb?: number, maxHistory?: number }`
 - **Binary Frames**:
   - `[0x01][sessionId: u32 LE][PCM 16kHz 16-bit LE mono]` — real-time voice audio stream
   - `[0x02][dx: i16 LE][dy: i16 LE]` — 5-byte low-latency mouse delta (120Hz)
@@ -61,12 +73,14 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 ### Server → Client (`type`)
 
 - `pong` `{ clientTs, serverTs }`
-- `state.snapshot` `{ serverId, serverName, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, volume, media, voice, hud, androidUpdate }`
+- `state.snapshot` `{ serverId, serverName, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, volume, media, voice, hud, clipboard, androidUpdate }`
 - `layout.updated` `{ serverId, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, reason, followPreviewPageId? }`
 - `windows.list` `{ windows: SwitchableWindow[] }`
 - `volume.updated` `{ volume }`
 - `media.updated` `{ media }`
 - `hud.stats` `{ hud }`
+- `clipboard.item` `{ entry: ClipboardEntry, apply: boolean }`
+- `clipboard.state` `{ config: ClipboardConfig, entries: ClipboardEntry[] }`
 - `voice.status` `{ sessionId, state: "listening"|"recognizing"|"cancelled"|"error", message? }`
 - `voice.result` `{ sessionId, rawText, finalText, injected, draftMode, elapsedMs }`
 - `input.blocked_uipi` `{ foregroundApp, message }`

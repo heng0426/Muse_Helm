@@ -15,6 +15,10 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.musehelm.app.MainActivity
+import com.musehelm.app.MuseHelmApp
+import com.musehelm.app.clipboard.ClipboardRelayActivity
+import com.musehelm.app.model.ConnectionState
+import com.musehelm.app.model.TransportMode
 
 /**
  * Foreground Keep-Alive Service ensuring MIUI / Android 11 does not throttle or drop
@@ -26,6 +30,7 @@ class KeepAliveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createChannel()
         val ok = runCatching {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -36,11 +41,12 @@ class KeepAliveService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIF_ID,
-                buildNotification("已保持低延迟无线连接"),
+                buildNotification("已保持无线连接 · 剪贴板待命"),
                 type,
             )
         }.isSuccess
         if (!ok) {
+            isRunning = false
             stopSelf()
             return
         }
@@ -48,13 +54,20 @@ class KeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val status = intent?.getStringExtra(EXTRA_STATUS) ?: "已保持低延迟无线连接"
+        if (intent?.action == ACTION_STOP_SERVICE) {
+            runCatching { MuseHelmApp.instance.client.disconnect() }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val status = intent?.getStringExtra(EXTRA_STATUS) ?: "已保持无线连接 · 剪贴板待命"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIF_ID, buildNotification(status))
         return START_STICKY
     }
 
     override fun onDestroy() {
+        isRunning = false
         releaseLocks()
         super.onDestroy()
     }
@@ -105,18 +118,36 @@ class KeepAliveService : Service() {
 
     private fun buildNotification(text: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
-        val pi = PendingIntent.getActivity(
+        val openPi = PendingIntent.getActivity(
             this,
             0,
             openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val pushClipIntent = Intent(this, ClipboardRelayActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        }
+        val pushClipPi = PendingIntent.getActivity(
+            this,
+            1,
+            pushClipIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = Intent(this, KeepAliveService::class.java).setAction(ACTION_STOP_SERVICE)
+        val stopPi = PendingIntent.getService(
+            this,
+            2,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Muse Helm 无线控制台")
+            .setContentTitle("Muse Helm 控制台")
             .setContentText(text)
             .setOngoing(true)
-            .setContentIntent(pi)
+            .setContentIntent(openPi)
+            .addAction(android.R.drawable.ic_menu_upload, "推送剪贴板", pushClipPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "断开", stopPi)
             .build()
     }
 
@@ -124,10 +155,37 @@ class KeepAliveService : Service() {
         private const val CHANNEL_ID = "muse_helm_keepalive"
         private const val NOTIF_ID = 28910
         private const val EXTRA_STATUS = "status"
+        private const val ACTION_STOP_SERVICE = "com.musehelm.app.action.STOP_KEEPALIVE"
 
-        fun start(context: Context, status: String = "已保持低延迟无线连接") {
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        fun formatStatusText(
+            connState: ConnectionState,
+            transport: TransportMode,
+            clipboardEnabled: Boolean,
+        ): String {
+            val link = when {
+                connState == ConnectionState.CONNECTED && transport == TransportMode.REMOTE_WSS -> "公网加密 WSS 已连"
+                connState == ConnectionState.CONNECTED && transport == TransportMode.USB -> "USB 极速已连"
+                connState == ConnectionState.CONNECTED -> "局域网已连"
+                connState == ConnectionState.RECONNECTING || connState == ConnectionState.CONNECTING -> "正在重连电脑..."
+                else -> "待连接电脑"
+            }
+            val clip = if (clipboardEnabled) "剪贴板同步开" else "剪贴板已暂停"
+            return "$link · $clip"
+        }
+
+        fun start(context: Context, status: String = "已保持无线连接 · 剪贴板待命") {
             val intent = Intent(context, KeepAliveService::class.java).putExtra(EXTRA_STATUS, status)
             context.startForegroundService(intent)
+        }
+
+        fun updateStatus(context: Context, status: String) {
+            if (!isRunning) return
+            val intent = Intent(context, KeepAliveService::class.java).putExtra(EXTRA_STATUS, status)
+            context.startService(intent)
         }
 
         fun stop(context: Context) {

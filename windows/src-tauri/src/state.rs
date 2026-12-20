@@ -1,9 +1,10 @@
+use crate::clipboard::{ClipboardStore, ClipboardSyncState};
 use crate::config::{AppConfig, PairedDevicePublic, PROTOCOL_VERSION};
 use crate::layout::{DeviceLayoutSummary, DeviceScreenInfo};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
@@ -169,11 +170,13 @@ pub struct AppState {
     pub extension_tx: RwLock<HashMap<String, mpsc::UnboundedSender<String>>>,
     pub ui_event_tx: broadcast::Sender<String>,
     pub model_progress: RwLock<ModelInstallProgress>,
+    pub clipboard: Mutex<ClipboardStore>,
 }
 
 impl AppState {
     pub fn new(config: AppConfig) -> Arc<Self> {
         let (ui_event_tx, _) = broadcast::channel(128);
+        let clip_store = ClipboardStore::load(config.clipboard.max_history);
 
         Arc::new(Self {
             config: RwLock::new(config),
@@ -188,6 +191,7 @@ impl AppState {
             extension_tx: RwLock::new(HashMap::new()),
             ui_event_tx,
             model_progress: RwLock::new(ModelInstallProgress::default()),
+            clipboard: Mutex::new(clip_store),
         })
     }
 
@@ -418,12 +422,25 @@ impl AppState {
         obj
     }
 
+    pub fn clipboard_sync_state(&self) -> ClipboardSyncState {
+        let cfg = self.config.read().unwrap().clipboard.clone();
+        let entries = self.clipboard.lock().unwrap().snapshot_entries();
+        ClipboardSyncState {
+            config: cfg,
+            entries,
+        }
+    }
+
     pub fn snapshot_payload_for_device(&self, device_key: &str) -> serde_json::Value {
         let cfg = self.config.read().unwrap();
         let volume = self.volume.read().unwrap().clone();
         let media = self.media.read().unwrap().clone();
         let hud = self.hud.read().unwrap().clone();
         let voice = self.voice_summary();
+        let clipboard_state = ClipboardSyncState {
+            config: cfg.clipboard.clone(),
+            entries: self.clipboard.lock().unwrap().snapshot_entries(),
+        };
         let android_update = crate::android_update::resolve_android_update().map(|(m, _)| m);
         let summaries = self.available_device_layout_summaries(Some(device_key));
 
@@ -461,6 +478,7 @@ impl AppState {
             "media": media,
             "voice": voice,
             "hud": hud,
+            "clipboard": clipboard_state,
             "androidUpdate": android_update,
         })
     }

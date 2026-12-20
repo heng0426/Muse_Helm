@@ -154,6 +154,38 @@ export interface ProxyConfig {
   url: string;
 }
 
+export type ClipboardEntryKind = 'text' | 'image';
+
+export interface ClipboardConfig {
+  enabled: boolean;
+  autoPushPc: boolean;
+  autoApplyRemote: boolean;
+  syncImages: boolean;
+  maxImageMb: number;
+  maxHistory: number;
+}
+
+export interface ClipboardEntry {
+  id: string;
+  kind: ClipboardEntryKind;
+  sha256: string;
+  sourceDeviceKey: string;
+  sourceDeviceName: string;
+  createdAt: number;
+  byteSize: number;
+  text?: string | null;
+  preview: string;
+  mimeType: string;
+  width?: number | null;
+  height?: number | null;
+  hasBlob: boolean;
+}
+
+export interface ClipboardSyncState {
+  config: ClipboardConfig;
+  entries: ClipboardEntry[];
+}
+
 export interface AppConfig {
   version: number;
   serverId: string;
@@ -165,7 +197,10 @@ export interface AppConfig {
   allowLanWebhook: boolean;
   webhookToken: string;
   adbPath: string;
+  remoteUrl: string;
+  blockRemotePairing: boolean;
   proxy: ProxyConfig;
+  clipboard: ClipboardConfig;
   pairedDevices: PairedDevice[];
   macroGroups: MacroGroup[];
   defaultDeviceLayout: DeviceLayoutTemplate;
@@ -178,6 +213,7 @@ export interface NetworkEndpoints {
   tailscaleIp: string | null;
   primaryIp: string;
   port: number;
+  remoteUrl: string;
   pairCode: string;
   pairUri: string;
   pairQrSvg: string;
@@ -270,6 +306,7 @@ export interface DashboardPayload {
   volume: VolumeState;
   media: MediaState;
   hud: HudStats;
+  clipboard: ClipboardSyncState;
   localModelReady: boolean;
   modelProgress: ModelInstallProgress;
   selfElevated: boolean;

@@ -124,10 +124,15 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.noteUserInteraction()
-        vm.client.reconnectNow()
+        vm.client.reconnectNow(preferLan = true)
         vm.onHostResumed(this)
         val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         applyLandscapeStatusBarVisibility(isLand && vm.landscapeHideStatusBar.value)
+    }
+
+    override fun onPause() {
+        vm.onHostPaused()
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -135,6 +140,7 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) {
             val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             applyLandscapeStatusBarVisibility(isLand && vm.landscapeHideStatusBar.value)
+            vm.onHostWindowFocused()
         }
     }
 
@@ -150,7 +156,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
+        // Keep foreground KeepAliveService alive when paired + clipboard sync is enabled so PC pushes still arrive in background.
+        if (isFinishing && (!vm.prefs.hasCredentials() || !vm.prefs.clipboardSyncEnabled)) {
             runCatching { KeepAliveService.stop(this) }
         }
         super.onDestroy()

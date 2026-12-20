@@ -266,6 +266,40 @@ export interface NotifyPayload {
   timestamp: number;
 }
 
+// ---------------- Clipboard Sync ----------------
+
+export type ClipboardEntryKind = "text" | "image";
+
+export interface ClipboardConfig {
+  enabled: boolean;
+  autoPushPc: boolean;
+  autoApplyRemote: boolean;
+  syncImages: boolean;
+  maxImageMb: number;
+  maxHistory: number;
+}
+
+export interface ClipboardEntry {
+  id: string;
+  kind: ClipboardEntryKind;
+  sha256: string;
+  sourceDeviceKey: string;
+  sourceDeviceName: string;
+  createdAt: number;
+  byteSize: number;
+  text?: string | null;
+  preview: string;
+  mimeType: string;
+  width?: number | null;
+  height?: number | null;
+  hasBlob: boolean;
+}
+
+export interface ClipboardSyncState {
+  config: ClipboardConfig;
+  entries: ClipboardEntry[];
+}
+
 // ---------------- Wire Envelopes ----------------
 
 export interface WsEnvelope<T = unknown> {

@@ -108,6 +108,11 @@ export function ConnectView({
               Tailscale: {data.endpoints.tailscaleIp}:{data.endpoints.port}
             </div>
           )}
+          {data.endpoints.remoteUrl && (
+            <div className="mt-1 truncate font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+              远程 WSS: {data.endpoints.remoteUrl}
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">

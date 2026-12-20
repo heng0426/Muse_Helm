@@ -38,6 +38,8 @@ interface SettingsViewProps {
     minimizeToTray: boolean;
     allowLanWebhook: boolean;
     adbPath: string;
+    remoteUrl: string;
+    blockRemotePairing: boolean;
     proxy: ProxyConfig;
   }) => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
@@ -62,6 +64,10 @@ export function SettingsView({
   const [minimizeToTray, setMinimizeToTray] = useState(config.minimizeToTray);
   const [allowLanWebhook, setAllowLanWebhook] = useState(config.allowLanWebhook);
   const [adbPath, setAdbPath] = useState(config.adbPath);
+  const [remoteUrl, setRemoteUrl] = useState(config.remoteUrl ?? '');
+  const [blockRemotePairing, setBlockRemotePairing] = useState(
+    config.blockRemotePairing ?? true,
+  );
   const [proxyMode, setProxyMode] = useState<ProxyMode>(config.proxy?.mode ?? 'system');
   const [proxyUrl, setProxyUrl] = useState(config.proxy?.url ?? '');
   const [detectedProxy, setDetectedProxy] = useState<string | null>(systemProxy);
@@ -76,6 +82,8 @@ export function SettingsView({
     minimizeToTray: config.minimizeToTray,
     allowLanWebhook: config.allowLanWebhook,
     adbPath: config.adbPath,
+    remoteUrl: config.remoteUrl ?? '',
+    blockRemotePairing: config.blockRemotePairing ?? true,
     proxyMode: config.proxy?.mode ?? 'system',
     proxyUrl: config.proxy?.url ?? '',
   });
@@ -95,6 +103,8 @@ export function SettingsView({
     setMinimizeToTray(config.minimizeToTray);
     setAllowLanWebhook(config.allowLanWebhook);
     setAdbPath(config.adbPath);
+    setRemoteUrl(config.remoteUrl ?? '');
+    setBlockRemotePairing(config.blockRemotePairing ?? true);
     setProxyMode(config.proxy?.mode ?? 'system');
     setProxyUrl(config.proxy?.url ?? '');
   }, [serverSnapshot, config]);
@@ -158,6 +168,8 @@ export function SettingsView({
         minimizeToTray,
         allowLanWebhook,
         adbPath,
+        remoteUrl: remoteUrl.trim(),
+        blockRemotePairing,
         proxy: {
           mode: proxyMode,
           url: proxyUrl.trim(),
@@ -310,6 +322,43 @@ export function SettingsView({
             onChange={setMinimizeToTray}
             label="点关闭隐藏至托盘"
             description="保持后台无线连接不断开"
+          />
+        </div>
+      </div>
+
+      {/* Remote Access (Cloudflare Tunnel) Card */}
+      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-emerald-500" />
+            <span className="text-[14px] font-semibold">跨局域网远程访问（Cloudflare Tunnel）</span>
+          </div>
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+            源站：http://127.0.0.1:{config.port}
+          </span>
+        </div>
+
+        <div>
+          <div className="mb-1 text-[12px] text-[var(--text-muted)]">
+            公网域名地址（选填；扫码配对会自动同步给手机，外网自动切换 WSS）
+          </div>
+          <GlassInput
+            size="sm"
+            value={remoteUrl}
+            onValueChange={setRemoteUrl}
+            placeholder="https://helm.yourdomain.com"
+            inputClassName="font-mono"
+          />
+        </div>
+
+        <div className="pt-1">
+          <Switch
+            size="sm"
+            color="#10B981"
+            checked={blockRemotePairing}
+            onChange={setBlockRemotePairing}
+            label="禁止通过公网/反代进行首次配对（推荐）"
+            description="仅允许在局域网或 USB 完成首次扫码绑定，已绑定设备可正常经公网 WSS 同步"
           />
         </div>
       </div>

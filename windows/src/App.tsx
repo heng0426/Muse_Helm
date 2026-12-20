@@ -5,11 +5,12 @@ import { setGlassTempo } from '@/components/liquid-glass/engine';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { TitleBar, type NavTab } from '@/components/TitleBar';
 import { ConnectView } from '@/components/ConnectView';
+import { ClipboardView } from '@/components/ClipboardView';
 import { LayoutStudioView } from '@/components/layout/LayoutStudioView';
 import { VoiceView } from '@/components/VoiceView';
 import { MediaView } from '@/components/MediaView';
 import { SettingsView } from '@/components/SettingsView';
-import type { AdbTunnelResult, AsrConfig, DashboardPayload } from '@/types';
+import type { AdbTunnelResult, AsrConfig, ClipboardConfig, DashboardPayload } from '@/types';
 
 setGlassTempo('quick');
 
@@ -78,6 +79,7 @@ export function App() {
     let unlistenLayout: (() => void) | null = null;
     let unlistenDevices: (() => void) | null = null;
     let unlistenMedia: (() => void) | null = null;
+    let unlistenClipboard: (() => void) | null = null;
     void listen('layout-updated', () => {
       void fetchState();
     }).then((fn) => {
@@ -98,17 +100,30 @@ export function App() {
     }).then((fn) => {
       unlistenMedia = fn;
     });
+    void listen('clipboard-updated', () => {
+      if (!document.hidden) {
+        void fetchState();
+      }
+    }).then((fn) => {
+      unlistenClipboard = fn;
+    });
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       unlistenLayout?.();
       unlistenDevices?.();
       unlistenMedia?.();
+      unlistenClipboard?.();
     };
   }, [fetchState]);
 
   useEffect(() => {
-    if (activeTab === 'connect' || activeTab === 'media' || activeTab === 'layout') {
+    if (
+      activeTab === 'connect' ||
+      activeTab === 'media' ||
+      activeTab === 'layout' ||
+      activeTab === 'clipboard'
+    ) {
       lastRenderKeyRef.current = '';
       void fetchState();
     }
@@ -198,6 +213,32 @@ export function App() {
 
             {activeTab === 'layout' && (
               <LayoutStudioView data={data} onRefreshState={fetchState} />
+            )}
+
+            {activeTab === 'clipboard' && (
+              <ClipboardView
+                clipboard={data.clipboard}
+                onSaveConfig={async (next: ClipboardConfig) => {
+                  await invoke('save_clipboard_config', { clipboardCfg: next });
+                  await fetchState();
+                }}
+                onPushCurrent={async () => {
+                  await invoke('clipboard_push_current');
+                  await fetchState();
+                }}
+                onApplyEntry={async (id) => {
+                  await invoke('clipboard_apply_entry', { id });
+                  await fetchState();
+                }}
+                onDeleteEntry={async (id) => {
+                  await invoke('clipboard_delete_entry', { id });
+                  await fetchState();
+                }}
+                onClearHistory={async () => {
+                  await invoke('clipboard_clear_history');
+                  await fetchState();
+                }}
+              />
             )}
 
             {activeTab === 'voice' && (
