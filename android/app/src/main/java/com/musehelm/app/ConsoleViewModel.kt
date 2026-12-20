@@ -556,7 +556,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _pairingBusy.value = true
             _pairError.value = null
-            val cleanRemote = EndpointResolver.normalizeRemoteUrl(remoteUrlInput)
+            val cleanRemote = EndpointResolver.normalizeRemoteUrl(remoteUrlInput, defaultPort = port)
             val res = client.pairWithCode(host, port, code, clientKey = prefs.clientKey)
             _pairingBusy.value = false
             res.onSuccess { (token, serverName, _) ->
@@ -576,9 +576,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveRemoteUrlAndReconnect(rawRemoteUrl: String) {
-        val clean = EndpointResolver.normalizeRemoteUrl(rawRemoteUrl)
+        val clean = EndpointResolver.normalizeRemoteUrl(rawRemoteUrl, defaultPort = prefs.port)
         if (rawRemoteUrl.isNotBlank() && clean.isBlank()) {
-            _pairError.value = "远程地址格式无效，请输入类似 https://helm.yourdomain.com"
+            _pairError.value = "跨网地址格式无效，可填 Tailscale IP（如 100.116.7.63）或 https://..."
             return
         }
         _pairError.value = null
@@ -587,12 +587,12 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         if (prefs.hasCredentials()) {
             client.connect(prefs.host, prefs.port, clean, prefs.token)
             showBanner(
-                if (clean.isBlank()) "已清除远程公网地址" else "已保存远程地址并尝试连接",
+                if (clean.isBlank()) "已清除跨网直连地址" else "已保存跨网地址并尝试连接",
                 BannerLevel.INFO,
                 2600L,
             )
         } else {
-            showBanner("已保存远程地址，请先扫码配对", BannerLevel.INFO, 2400L)
+            showBanner("已保存跨网地址，请先扫码配对", BannerLevel.INFO, 2400L)
         }
     }
 
@@ -605,7 +605,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _pairingBusy.value = true
             _pairError.value = null
-            val cleanRemote = EndpointResolver.normalizeRemoteUrl(parsed.remoteUrl)
+            val cleanRemote = EndpointResolver.normalizeRemoteUrl(parsed.remoteUrl, defaultPort = parsed.port)
             val candidates = buildList {
                 addAll(parsed.ips)
                 if (cleanRemote.isNotBlank() && none { it.equals(cleanRemote, ignoreCase = true) }) {

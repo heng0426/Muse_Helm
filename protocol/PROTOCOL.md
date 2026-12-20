@@ -3,7 +3,7 @@
 ## Transport
 
 - **HTTP + WebSocket Server (PC)**: `0.0.0.0:28910` (configurable)
-- **Remote HTTPS / WSS (Optional)**: Cloudflare Tunnel (`cloudflared`) forwarding to `http://127.0.0.1:28910` on user's own domain (`https://<domain>` / `wss://<domain>`). Android prefers LAN/USB and falls back to the configured remote URL when away from LAN.
+- **Remote Direct / Tunnel (Optional)**: Prefers private Tailscale P2P direct links (`100.64.0.0/10` or `.ts.net`, e.g., `http://100.116.7.63:28910` / `ws://...`, auto-normalized from bare IP) and also supports HTTPS/WSS reverse proxies (`https://<domain>` / `wss://<domain>`). Android automatically prioritizes Tailscale/Remote on cellular networks, probes LAN quietly on Wi-Fi transitions, and retries the sticky remote endpoint before rolling back to LAN.
 - **UDP LAN Discovery (PC)**: `0.0.0.0:28911` (responds to `MUSE_HELM_DISCOVER_V1`)
 - **mDNS Service**: `_musehelm._tcp.local.` (TXT: `v=2`, `port=28910`, `name=<hostname>`)
 - **USB Tunnel**: `adb reverse tcp:28910 tcp:28910` → Android connects directly to `127.0.0.1:28910`
@@ -26,7 +26,7 @@
 
 ## Console WebSocket (`WS /ws/console`)
 
-Authentication accepts `Authorization: Bearer <deviceToken>` (preferred, especially over Cloudflare Tunnel so tokens never enter URL logs), with `?token=<deviceToken>` and `Cookie: muse_helm_token=<deviceToken>` retained for browser `web-lite`.
+Authentication accepts `Authorization: Bearer <deviceToken>` (preferred so tokens never enter proxy URL access logs), with `?token=<deviceToken>` and `Cookie: muse_helm_token=<deviceToken>` retained for browser `web-lite`.
 
 Connections are tracked per device (`deviceKey = clientKey`), so layout snapshots, layout edits, and foreground auto-switching are routed strictly per phone without cross-device interference.
 

@@ -33,6 +33,42 @@ class EndpointResolverTest {
     }
 
     @Test
+    fun normalizesBareTailscaleIpAndClassifiesTailscaleTransport() {
+        assertEquals("http://100.116.7.63:28910", EndpointResolver.normalizeRemoteUrl("100.116.7.63"))
+        assertEquals("http://100.116.7.63:29999", EndpointResolver.normalizeRemoteUrl("100.116.7.63:29999/"))
+        assertEquals("http://100.116.7.63:28910", EndpointResolver.normalizeRemoteUrl("http://100.116.7.63/"))
+        assertEquals("http://heng-homepc.tail123.ts.net:28910", EndpointResolver.normalizeRemoteUrl("heng-homepc.tail123.ts.net"))
+
+        val wifiPlan = EndpointResolver.buildPlan(
+            host = "192.168.5.39",
+            port = 28910,
+            remoteUrl = "100.116.7.63",
+            preferRemote = false,
+        )
+        assertEquals(TransportMode.LAN, wifiPlan[0].transport)
+        assertEquals(TransportMode.TAILSCALE, wifiPlan[1].transport)
+        assertEquals("ws://100.116.7.63:28910", wifiPlan[1].wsBaseUrl)
+
+        val cellularPlan = EndpointResolver.buildPlan(
+            host = "192.168.5.39",
+            port = 28910,
+            remoteUrl = "100.116.7.63",
+            preferRemote = true,
+        )
+        assertEquals(TransportMode.TAILSCALE, cellularPlan[0].transport)
+        assertEquals(TransportMode.LAN, cellularPlan[1].transport)
+
+        val usbPlan = EndpointResolver.buildPlan(
+            host = "127.0.0.1",
+            port = 28910,
+            remoteUrl = "100.116.7.63",
+            preferRemote = true,
+        )
+        assertEquals(TransportMode.USB, usbPlan[0].transport)
+        assertEquals(TransportMode.TAILSCALE, usbPlan[1].transport)
+    }
+
+    @Test
     fun parsesQrPayloadWithRemoteUrl() {
         val raw = "musehelm://pair?ips=192.168.1.10,100.64.0.2&port=28910&code=ABC123&name=Heng-PC&v=2&remote=https%3A%2F%2Fhelm.example.com"
         val parsed = PairQrPayload.parse(raw)

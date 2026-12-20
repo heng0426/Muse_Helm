@@ -309,10 +309,20 @@ fun DeckScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = !isLandscape),
                                 )
-                                if (connState == ConnectionState.CONNECTED && transportMode == TransportMode.REMOTE_WSS) {
+                                if (connState == ConnectionState.CONNECTED &&
+                                    (transportMode == TransportMode.TAILSCALE || transportMode == TransportMode.REMOTE_WSS)
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.CloudDone,
-                                        contentDescription = "公网加密 WSS",
+                                        imageVector = if (transportMode == TransportMode.TAILSCALE) {
+                                            Icons.Rounded.Hub
+                                        } else {
+                                            Icons.Rounded.CloudDone
+                                        },
+                                        contentDescription = if (transportMode == TransportMode.TAILSCALE) {
+                                            "Tailscale 直连"
+                                        } else {
+                                            "远程加密连接"
+                                        },
                                         tint = p.accentMint,
                                         modifier = Modifier.size(13.dp),
                                     )

@@ -26,6 +26,7 @@ enum class TransportMode {
     DISCONNECTED,
     USB,
     LAN,
+    TAILSCALE,
     REMOTE_WSS,
 }
 

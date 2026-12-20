@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.1.0";
+pub const APP_VERSION: &str = "2.1.1";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -217,28 +217,122 @@ impl Default for ClipboardConfig {
     }
 }
 
-pub fn normalize_remote_url(raw: &str) -> Result<String, String> {
+fn split_authority_host_port(authority: &str) -> Result<(&str, Option<u16>), String> {
+    if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return Err("远程地址 IPv6 格式无效".to_string());
+        };
+        let host = &authority[1..end];
+        let rest = &authority[end + 1..];
+        if rest.is_empty() {
+            return Ok((host, None));
+        }
+        let Some(port_str) = rest.strip_prefix(':') else {
+            return Err("远程地址端口格式无效".to_string());
+        };
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| "远程地址端口号无效".to_string())?;
+        return Ok((host, Some(port)));
+    }
+    if authority.matches(':').count() == 1 {
+        let (host, port_str) = authority.split_once(':').unwrap();
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| "远程地址端口号无效".to_string())?;
+        return Ok((host, Some(port)));
+    }
+    Ok((authority, None))
+}
+
+fn is_tailscale_or_ip_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if lower.ends_with(".ts.net") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>().is_ok()
+}
+
+pub fn normalize_remote_url(raw: &str, default_port: u16) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    let lower = trimmed.to_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err("远程地址必须以 https:// 或 http:// 开头（例如 https://helm.example.com）".to_string());
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("远程地址不能包含空格".to_string());
     }
-    let after_scheme = if lower.starts_with("https://") {
-        &trimmed[8..]
-    } else {
-        &trimmed[7..]
-    };
-    let host_part = after_scheme.split('/').next().unwrap_or("").trim();
-    if host_part.is_empty() || host_part.contains(' ') {
-        return Err("远程地址缺少有效域名或主机名".to_string());
-    }
-    if after_scheme.contains('?') || after_scheme.contains('#') {
+    if trimmed.contains('?') || trimmed.contains('#') {
         return Err("远程地址不要包含查询参数或 # 锚点".to_string());
     }
-    Ok(trimmed.to_string())
+
+    let safe_port = default_port.max(1);
+    let lower = trimmed.to_ascii_lowercase();
+    let (explicit_scheme, rest) = if let Some(idx) = trimmed.find("://") {
+        let scheme = &lower[..idx];
+        if scheme != "http" && scheme != "https" {
+            return Err("远程地址仅支持 http:// 或 https://（也可直接填写 Tailscale IP）".to_string());
+        }
+        (Some(scheme.to_string()), &trimmed[idx + 3..])
+    } else {
+        (None, trimmed)
+    };
+
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() {
+        return Err("远程地址缺少有效域名或 IP".to_string());
+    }
+
+    // Handle bare IPv6 without brackets (e.g. fd7a:115c:a1e0::1)
+    let (host, port) = if !authority.starts_with('[')
+        && authority.matches(':').count() > 1
+        && authority.parse::<std::net::Ipv6Addr>().is_ok()
+    {
+        (authority, None)
+    } else {
+        split_authority_host_port(authority)?
+    };
+    if host.is_empty() {
+        return Err("远程地址缺少有效域名或 IP".to_string());
+    }
+
+    let is_ip_or_ts = is_tailscale_or_ip_host(host);
+    if !is_ip_or_ts && !host.contains('.') && !host.eq_ignore_ascii_case("localhost") {
+        return Err("远程地址格式无效，请输入 Tailscale IP（如 100.116.7.63）或完整域名".to_string());
+    }
+
+    let scheme = explicit_scheme.unwrap_or_else(|| {
+        if is_ip_or_ts || host.eq_ignore_ascii_case("localhost") {
+            "http".to_string()
+        } else {
+            "https".to_string()
+        }
+    });
+
+    let effective_port = match port {
+        Some(p) => Some(p),
+        None if scheme == "http" && (is_ip_or_ts || host.eq_ignore_ascii_case("localhost")) => {
+            Some(safe_port)
+        }
+        None => None,
+    };
+
+    let formatted_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+
+    let port_part = match effective_port {
+        Some(443) if scheme == "https" => String::new(),
+        Some(80) if scheme == "http" => String::new(),
+        Some(p) => format!(":{p}"),
+        None => String::new(),
+    };
+
+    Ok(format!("{scheme}://{formatted_host}{port_part}{path}"))
 }
 
 fn default_server_id() -> String {
@@ -683,12 +777,32 @@ mod tests {
 
     #[test]
     fn normalizes_and_validates_remote_url() {
-        assert_eq!(normalize_remote_url("").unwrap(), "");
+        assert_eq!(normalize_remote_url("", 28910).unwrap(), "");
         assert_eq!(
-            normalize_remote_url("  https://helm.example.com/  ").unwrap(),
+            normalize_remote_url("100.116.7.63", 28910).unwrap(),
+            "http://100.116.7.63:28910"
+        );
+        assert_eq!(
+            normalize_remote_url("100.116.7.63:29999/", 28910).unwrap(),
+            "http://100.116.7.63:29999"
+        );
+        assert_eq!(
+            normalize_remote_url("http://100.116.7.63/", 28910).unwrap(),
+            "http://100.116.7.63:28910"
+        );
+        assert_eq!(
+            normalize_remote_url("heng-homepc.tail1234.ts.net", 28910).unwrap(),
+            "http://heng-homepc.tail1234.ts.net:28910"
+        );
+        assert_eq!(
+            normalize_remote_url("  https://helm.example.com/  ", 28910).unwrap(),
             "https://helm.example.com"
         );
-        assert!(normalize_remote_url("helm.example.com").is_err());
-        assert!(normalize_remote_url("https://helm.example.com?a=1").is_err());
+        assert_eq!(
+            normalize_remote_url("helm.example.com/", 28910).unwrap(),
+            "https://helm.example.com"
+        );
+        assert!(normalize_remote_url("not-a-host", 28910).is_err());
+        assert!(normalize_remote_url("https://helm.example.com?a=1", 28910).is_err());
     }
 }

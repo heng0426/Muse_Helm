@@ -326,27 +326,27 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Remote Access (Cloudflare Tunnel) Card */}
+      {/* Remote Direct Access (Tailscale / Custom Remote) Card */}
       <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Globe className="h-4 w-4 text-emerald-500" />
-            <span className="text-[14px] font-semibold">跨局域网远程访问（Cloudflare Tunnel）</span>
+            <span className="text-[14px] font-semibold">跨网直连访问（Tailscale / 远程）</span>
           </div>
           <span className="font-mono text-[11px] text-[var(--text-muted)]">
-            源站：http://127.0.0.1:{config.port}
+            监听端口：{config.port}
           </span>
         </div>
 
         <div>
           <div className="mb-1 text-[12px] text-[var(--text-muted)]">
-            公网域名地址（选填；扫码配对会自动同步给手机，外网自动切换 WSS）
+            Tailscale IP 或远程地址（可直接填 IP 如 100.116.7.63，扫码配对会自动同步给手机）
           </div>
           <GlassInput
             size="sm"
             value={remoteUrl}
             onValueChange={setRemoteUrl}
-            placeholder="https://helm.yourdomain.com"
+            placeholder="100.116.7.63"
             inputClassName="font-mono"
           />
         </div>
@@ -357,8 +357,8 @@ export function SettingsView({
             color="#10B981"
             checked={blockRemotePairing}
             onChange={setBlockRemotePairing}
-            label="禁止通过公网/反代进行首次配对（推荐）"
-            description="仅允许在局域网或 USB 完成首次扫码绑定，已绑定设备可正常经公网 WSS 同步"
+            label="禁止通过反向代理进行首次配对（推荐）"
+            description="防止公网反向代理暴露首次配对入口，Tailscale 私有组网或局域网不受影响"
           />
         </div>
       </div>
