@@ -31,6 +31,7 @@ export function ProcessMatcherBar({
   const [runningApps, setRunningApps] = useState<RunningAppInfo[]>([]);
   const [filter, setFilter] = useState('');
   const [popupStyle, setPopupStyle] = useState<CSSProperties | null>(null);
+  const [portalHost, setPortalHost] = useState<Element | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const buttonWrapRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -48,6 +49,8 @@ export function ProcessMatcherBar({
       openUp
         ? {
             position: 'fixed',
+            inset: 'auto',
+            margin: 0,
             left,
             bottom: window.innerHeight - rect.top + 8,
             width: popupWidth,
@@ -55,6 +58,8 @@ export function ProcessMatcherBar({
           }
         : {
             position: 'fixed',
+            inset: 'auto',
+            margin: 0,
             left,
             top: rect.bottom + 8,
             width: popupWidth,
@@ -66,7 +71,27 @@ export function ProcessMatcherBar({
   useLayoutEffect(() => {
     if (!pickerOpen) return;
     updatePopupPos();
-  }, [pickerOpen, updatePopupPos]);
+    const el = popupRef.current as
+      | (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void })
+      | null;
+    if (!el) return;
+    try {
+      if (!el.matches(':popover-open')) {
+        el.showPopover?.();
+      }
+    } catch {
+      // fallback
+    }
+    return () => {
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover?.();
+        }
+      } catch {
+        // ignore
+      }
+    };
+  }, [pickerOpen, portalHost, updatePopupPos]);
 
   const lowerSet = useMemo(
     () => new Set(processes.map((p) => p.trim().toLowerCase())),
@@ -253,7 +278,10 @@ export function ProcessMatcherBar({
           size="sm"
           onClick={() => {
             setFilter('');
-            if (!pickerOpen) updatePopupPos();
+            if (!pickerOpen) {
+              setPortalHost(containerRef.current?.closest('[popover], dialog') ?? document.body);
+              updatePopupPos();
+            }
             setPickerOpen((prev) => !prev);
           }}
           icon={<Plus />}
@@ -269,8 +297,9 @@ export function ProcessMatcherBar({
         createPortal(
           <div
             ref={popupRef}
+            popover="manual"
             style={popupStyle}
-            className="overflow-hidden rounded-2xl border border-black/10 bg-white/95 shadow-[0_20px_52px_rgba(15,23,42,0.18),0_4px_12px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/96 dark:shadow-[0_22px_58px_rgba(0,0,0,0.55)]"
+            className="m-0 overflow-hidden rounded-2xl border border-black/10 bg-white/95 p-0 text-[var(--text-primary)] shadow-[0_20px_52px_rgba(15,23,42,0.18),0_4px_12px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/96 dark:shadow-[0_22px_58px_rgba(0,0,0,0.55)]"
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3 py-2">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold">
@@ -352,7 +381,7 @@ export function ProcessMatcherBar({
               </button>
             </div>
           </div>,
-          document.body,
+          portalHost || document.body,
         )}
     </div>
   );

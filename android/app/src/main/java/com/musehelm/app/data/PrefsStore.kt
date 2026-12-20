@@ -64,6 +64,10 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("keep_screen_on", true)
         set(v) = prefs.edit().putBoolean("keep_screen_on", v).apply()
 
+    var landscapeCutoutAvoidance: Boolean
+        get() = prefs.getBoolean("landscape_cutout_avoidance", true)
+        set(v) = prefs.edit().putBoolean("landscape_cutout_avoidance", v).apply()
+
     fun hasCredentials(): Boolean = host.isNotBlank() && token.isNotBlank()
 
     fun clearToken() {

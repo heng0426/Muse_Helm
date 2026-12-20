@@ -85,6 +85,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _keepScreenOn = MutableStateFlow(prefs.keepScreenOn)
     val keepScreenOn = _keepScreenOn.asStateFlow()
 
+    private val _landscapeCutoutAvoidance = MutableStateFlow(prefs.landscapeCutoutAvoidance)
+    val landscapeCutoutAvoidance = _landscapeCutoutAvoidance.asStateFlow()
+
     private val _inStandby = MutableStateFlow(false)
     val inStandby = _inStandby.asStateFlow()
 
@@ -662,6 +665,11 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun setKeepScreenOn(on: Boolean) {
         prefs.keepScreenOn = on
         _keepScreenOn.value = on
+    }
+
+    fun setLandscapeCutoutAvoidance(avoid: Boolean) {
+        prefs.landscapeCutoutAvoidance = avoid
+        _landscapeCutoutAvoidance.value = avoid
     }
 
     fun openImeDraft(initial: String = "") {
