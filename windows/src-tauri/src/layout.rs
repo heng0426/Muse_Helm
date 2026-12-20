@@ -657,7 +657,7 @@ pub fn default_pages() -> Vec<WorkspacePage> {
                 widgets: vec![
                     w("vc-l-voice", WidgetType::VoicePad, 0, 0, 3, 6, json!({ "showHistory": false, "showControls": true })),
                     w("vc-l-macros", WidgetType::MacroGrid, 3, 0, 5, 6, json!({ "groupId": "vibe-coding", "columns": "auto", "showHeader": false })),
-                    w("vc-l-pad", WidgetType::Trackpad, 8, 0, 4, 5, json!({ "defaultMode": "cursor", "showBottomKeys": true })),
+                    w("vc-l-pad", WidgetType::Trackpad, 8, 0, 4, 5, json!({ "defaultMode": "cursor", "showBottomKeys": false })),
                     w("vc-l-cursor", WidgetType::CursorBar, 8, 5, 4, 1, default_cursor_keys.clone()),
                 ],
             },
@@ -681,8 +681,8 @@ pub fn default_pages() -> Vec<WorkspacePage> {
                 widgets: vec![
                     w("md-p-player", WidgetType::MediaPlayer, 0, 0, 4, 4, json!({ "showSourcePills": true })),
                     w("md-p-vol", WidgetType::MasterVolume, 0, 4, 4, 1, json!({ "orientation": "auto" })),
-                    w("md-p-mixer", WidgetType::AppMixer, 0, 5, 4, 3, json!({ "maxVisible": 8 })),
-                    w("md-p-macros", WidgetType::MacroGrid, 0, 8, 4, 2, json!({ "groupId": "media-chill", "columns": 3, "showHeader": false })),
+                    w("md-p-mixer", WidgetType::AppMixer, 0, 5, 4, 2, json!({ "maxVisible": 8 })),
+                    w("md-p-macros", WidgetType::MacroGrid, 0, 7, 4, 3, json!({ "groupId": "media-chill", "columns": 3, "showHeader": false })),
                 ],
             },
             landscape: PageCanvas {

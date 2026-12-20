@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
@@ -31,7 +32,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -280,15 +284,16 @@ private fun WidgetEditChromeOverlay(
     val latestOnDragUpdate by rememberUpdatedState(onDragUpdate)
     val latestOnCommitRect by rememberUpdatedState(onCommitRect)
 
-    val borderCol = if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.42f)
+    val borderCol = if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.45f)
     val shape = RoundedCornerShape(22.dp)
+    val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+    val (minW, minH) = GridMath.minSize(widget.type, isLandscape)
 
-    // Full-widget transparent shield intercepts taps & drags so underlying controls stay locked in edit mode
-    Box(
+    // Full-widget frosted shield intercepts taps & drags so underlying controls stay locked & visually legible
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .clip(shape)
-            .background(if (selected) p.accentPrimary.copy(alpha = 0.10f) else Color.Transparent)
             .border(if (selected) 2.2.dp else 1.2.dp, borderCol, shape)
             .pointerInput(widget.id) {
                 detectTapGestures { onSelect() }
@@ -346,109 +351,208 @@ private fun WidgetEditChromeOverlay(
                 )
             },
     ) {
-        // Top-Left Label Badge
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(6.dp)
-                .clip(CircleShape)
-                .background(if (selected) p.accentPrimary else p.deckElevated.copy(alpha = 0.92f))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-        ) {
-            Text(
-                text = "${GridMath.widgetLabel(widget.type)} ${liveRect.w}×${liveRect.h}",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (selected) Color.White else p.inkPrimary,
-                maxLines = 1,
-            )
+        val compactRow = maxHeight < 74.dp
+        val narrowCompact = compactRow && maxWidth < 220.dp
+        val scrimAlpha = when {
+            compactRow && selected -> 0.92f
+            compactRow -> 0.88f
+            selected -> 0.86f
+            else -> 0.80f
+        }
+        val labelText = if (narrowCompact && selected) {
+            "${liveRect.w}×${liveRect.h}"
+        } else {
+            "${GridMath.widgetLabel(widget.type)} · ${liveRect.w}×${liveRect.h}"
         }
 
-        if (selected) {
-            // Top-Right Config & Delete Action Pills
+        // Frosted scrim backdrop separating live widget cleanly from edit chrome
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(p.deckElevated.copy(alpha = scrimAlpha)),
+        )
+
+        if (compactRow) {
+            // Single-row compact edit chrome: centered badge when idle; cleanly spaced [badge] [Tune][Close] [Resize] when selected
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    .fillMaxSize()
+                    .padding(
+                        start = 8.dp,
+                        end = 36.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (selected) Arrangement.SpaceBetween else Arrangement.Center,
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(28.dp)
+                        .weight(1f, fill = false)
                         .clip(CircleShape)
-                        .background(p.accentSecondary)
-                        .clickable { onOpenConfig() },
-                    contentAlignment = Alignment.Center,
+                        .background(if (selected) p.accentPrimary else p.deckSurface)
+                        .border(1.dp, if (selected) p.accentPrimary else p.deckBorder, CircleShape)
+                        .padding(horizontal = if (narrowCompact) 7.dp else 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(15.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.DragIndicator,
+                        contentDescription = null,
+                        tint = if (selected) Color.White else p.inkMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = labelText,
+                        fontSize = if (narrowCompact) 10.sp else 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = tightStyle,
+                        color = if (selected) Color.White else p.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(p.accentDanger)
-                        .clickable { onDelete() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(16.dp))
+
+                if (selected) {
+                    Spacer(Modifier.width(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(p.accentSecondary)
+                                .clickable { onOpenConfig() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(p.accentDanger)
+                                .clickable { onDelete() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(15.dp))
+                        }
+                    }
                 }
             }
-
-            // Bottom-Right Drag-to-Resize Handle
-            val (minW, minH) = GridMath.minSize(widget.type, isLandscape)
-            Box(
+        } else {
+            // Centered clean drag-and-identity badge (zero collision with underlying corners)
+            Row(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(4.dp)
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(topStart = 12.dp, bottomEnd = 18.dp))
-                    .background(p.accentPrimary)
-                    .pointerInput(widget.id, cellW, cellH, isLandscape) {
-                        var accX = 0f
-                        var accY = 0f
-                        var lastValid: GridRect? = null
-                        detectDragGestures(
-                            onDragStart = {
-                                accX = 0f
-                                accY = 0f
-                                lastValid = GridRect(latestWidget.x, latestWidget.y, latestWidget.w, latestWidget.h)
-                            },
-                            onDragEnd = {
-                                val commit = lastValid
-                                if (commit != null) {
-                                    latestOnCommitRect(commit)
-                                } else {
-                                    latestOnDragUpdate(null)
-                                }
-                            },
-                            onDragCancel = { latestOnDragUpdate(null) },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                accX += dragAmount.x
-                                accY += dragAmount.y
-                                val w = latestWidget
-                                val stepW = (cellW + gapPx).coerceAtLeast(1f)
-                                val stepH = (cellH + gapPx).coerceAtLeast(1f)
-                                val nextW = (w.w + accX / stepW).roundToInt()
-                                    .coerceIn(minW, (latestCanvas.cols - w.x).coerceAtLeast(minW))
-                                val nextH = (w.h + accY / stepH).roundToInt()
-                                    .coerceIn(minH, (latestCanvas.rows - w.y).coerceAtLeast(minH))
-                                val cand = GridRect(w.x, w.y, nextW, nextH)
-                                val ok = GridMath.canPlace(latestCanvas, cand, w.id)
-                                if (ok) lastValid = cand
-                                latestOnDragUpdate(ActiveEditDrag(w.id, true, cand, ok))
-                            },
-                        )
-                    },
-                contentAlignment = Alignment.Center,
+                    .align(Alignment.Center)
+                    .padding(horizontal = 10.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) p.accentPrimary else p.deckSurface.copy(alpha = 0.96f))
+                    .border(1.dp, if (selected) p.accentPrimary else p.deckBorder, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.OpenInFull,
-                    contentDescription = "调整大小",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp),
+                    imageVector = Icons.Rounded.DragIndicator,
+                    contentDescription = null,
+                    tint = if (selected) Color.White else p.inkMuted,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = labelText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = tightStyle,
+                    color = if (selected) Color.White else p.inkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+
+            if (selected) {
+                // Top-Right Config & Delete Action Pills
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(p.accentSecondary)
+                            .clickable { onOpenConfig() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(15.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(p.accentDanger)
+                            .clickable { onDelete() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        // Always-visible Bottom-Right Drag-to-Resize Handle (auto-selects on drag!)
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(4.dp)
+                .size(if (compactRow) 26.dp else 30.dp)
+                .clip(RoundedCornerShape(topStart = 11.dp, bottomEnd = 16.dp))
+                .background(if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.52f))
+                .pointerInput(widget.id, cellW, cellH, isLandscape) {
+                    var accX = 0f
+                    var accY = 0f
+                    var lastValid: GridRect? = null
+                    detectDragGestures(
+                        onDragStart = {
+                            onSelect()
+                            accX = 0f
+                            accY = 0f
+                            lastValid = GridRect(latestWidget.x, latestWidget.y, latestWidget.w, latestWidget.h)
+                        },
+                        onDragEnd = {
+                            val commit = lastValid
+                            if (commit != null) {
+                                latestOnCommitRect(commit)
+                            } else {
+                                latestOnDragUpdate(null)
+                            }
+                        },
+                        onDragCancel = { latestOnDragUpdate(null) },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            accX += dragAmount.x
+                            accY += dragAmount.y
+                            val w = latestWidget
+                            val stepW = (cellW + gapPx).coerceAtLeast(1f)
+                            val stepH = (cellH + gapPx).coerceAtLeast(1f)
+                            val nextW = (w.w + accX / stepW).roundToInt()
+                                .coerceIn(minW, (latestCanvas.cols - w.x).coerceAtLeast(minW))
+                            val nextH = (w.h + accY / stepH).roundToInt()
+                                .coerceIn(minH, (latestCanvas.rows - w.y).coerceAtLeast(minH))
+                            val cand = GridRect(w.x, w.y, nextW, nextH)
+                            val ok = GridMath.canPlace(latestCanvas, cand, w.id)
+                            if (ok) lastValid = cand
+                            latestOnDragUpdate(ActiveEditDrag(w.id, true, cand, ok))
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.OpenInFull,
+                contentDescription = "调整大小",
+                tint = Color.White,
+                modifier = Modifier.size(if (compactRow) 13.dp else 15.dp),
+            )
         }
     }
 }

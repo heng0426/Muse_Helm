@@ -42,6 +42,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -157,7 +159,7 @@ fun StudioDeckPanel(
         color = p.deckSurface,
         border = BorderStroke(1.dp, p.deckBorder),
     ) {
-        Column(modifier = Modifier.padding(contentPadding), content = content)
+        Column(modifier = Modifier.fillMaxSize().padding(contentPadding), content = content)
     }
 }
 
@@ -265,26 +267,10 @@ fun TactileKeycap(
         else -> p.keyNeutral
     }
 
-    val lipDepthDp = if (compact) 3.5.dp else 4.5.dp
-    val pressSinkDp by animateDpAsState(
-        targetValue = if (pressed) lipDepthDp - 0.5.dp else 0.dp,
-        animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
-        label = "keySink",
-    )
     val pressScale by animateFloatAsState(
         targetValue = if (pressed) 0.955f else 1f,
         animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
         label = "keyScale",
-    )
-    val cornerRadius by animateDpAsState(
-        targetValue = when {
-            pressed -> if (compact) 12.dp else 14.dp
-            featured -> 24.dp
-            compact -> 18.dp
-            else -> 21.dp
-        },
-        animationSpec = ExpressiveMotion.morph(),
-        label = "keyCorner",
     )
     val faceColor by animateColorAsState(
         targetValue = if (pressed) tone.facePressed else tone.face,
@@ -292,12 +278,11 @@ fun TactileKeycap(
         label = "keyFaceColor",
     )
 
-    val shape = RoundedCornerShape(cornerRadius)
     val density = LocalDensity.current
-    val sinkPx = with(density) { pressSinkDp.toPx() }
     val rippleColor = tone.iconBg
+    val tightTextStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .graphicsLayer {
                 scaleX = enterScale * pressScale
@@ -305,6 +290,38 @@ fun TactileKeycap(
                 alpha = enterAlpha
             },
     ) {
+        val availW = maxWidth
+        val availH = maxHeight
+        // Adapt layout cleanly to actual measured height so labels NEVER clip vertically
+        val singleRowMode = availH < 56.dp
+        val denseTwoRow = !singleRowMode && availH < 78.dp
+        val spaciousCard = !singleRowMode && availH >= 116.dp && availW >= 110.dp
+
+        val lipDepthDp = when {
+            singleRowMode -> 2.5.dp
+            denseTwoRow -> 3.dp
+            compact -> 3.5.dp
+            else -> 4.dp
+        }
+        val pressSinkDp by animateDpAsState(
+            targetValue = if (pressed) (lipDepthDp - 0.5.dp).coerceAtLeast(1.dp) else 0.dp,
+            animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
+            label = "keySink",
+        )
+        val cornerRadius by animateDpAsState(
+            targetValue = when {
+                pressed -> if (singleRowMode || denseTwoRow) 11.dp else 14.dp
+                featured || spaciousCard -> 22.dp
+                singleRowMode -> 15.dp
+                denseTwoRow || compact -> 16.dp
+                else -> 19.dp
+            },
+            animationSpec = ExpressiveMotion.morph(),
+            label = "keyCorner",
+        )
+        val shape = RoundedCornerShape(cornerRadius)
+        val sinkPx = with(density) { pressSinkDp.toPx() }
+
         // 3D Keycap Underside Base / Depth Lip
         Box(
             modifier = Modifier
@@ -351,29 +368,22 @@ fun TactileKeycap(
                 color = liftedHaloColor ?: tone.rim,
             ),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        horizontal = if (compact) 11.dp else 14.dp,
-                        vertical = if (compact) 8.dp else 11.dp,
-                    ),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Top row: Tactile Icon Medallion + Shortcut/Action Pill
+            if (singleRowMode) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(if (featured) 36.dp else if (compact) 28.dp else 32.dp)
+                            .size(22.dp)
                             .graphicsLayer {
                                 scaleX = iconBounce.value
                                 scaleY = iconBounce.value
                             }
-                            .clip(RoundedCornerShape(if (featured) 12.dp else 10.dp))
+                            .clip(RoundedCornerShape(7.dp))
                             .background(tone.iconBg),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -381,37 +391,135 @@ fun TactileKeycap(
                             imageVector = semanticIcon(button.icon),
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(if (featured) 20.dp else if (compact) 16.dp else 18.dp),
+                            modifier = Modifier.size(13.dp),
                         )
                     }
-
-                    if (button.subtitle.isNotBlank()) {
-                        Text(
-                            text = button.subtitle,
-                            color = tone.ink.copy(alpha = 0.78f),
-                            fontSize = if (compact) 9.5.sp else 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .widthIn(max = if (featured) 96.dp else 82.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(tone.badgeBg)
-                                .padding(horizontal = 6.dp, vertical = 2.5.dp),
-                        )
-                    }
+                    Text(
+                        text = button.label,
+                        color = tone.ink,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = tightTextStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                val hPad = when {
+                    spaciousCard -> 14.dp
+                    denseTwoRow -> 9.dp
+                    else -> 12.dp
+                }
+                val vPad = when {
+                    spaciousCard -> 13.dp
+                    denseTwoRow -> 6.dp
+                    else -> 9.dp
+                }
+                val iconBoxSize = when {
+                    spaciousCard -> 42.dp
+                    denseTwoRow -> 24.dp
+                    compact -> 28.dp
+                    else -> 32.dp
+                }
+                val iconSize = when {
+                    spaciousCard -> 22.dp
+                    denseTwoRow -> 14.dp
+                    compact -> 16.dp
+                    else -> 18.dp
+                }
+                val labelFontSize = when {
+                    spaciousCard -> 16.sp
+                    denseTwoRow -> 12.sp
+                    compact -> 13.sp
+                    else -> 14.sp
+                }
+                val badgeFontSize = when {
+                    spaciousCard -> 11.sp
+                    denseTwoRow -> 9.sp
+                    else -> 10.sp
                 }
 
-                // Bottom: Bold Clear Action Title
-                Text(
-                    text = button.label,
-                    color = tone.ink,
-                    fontSize = if (featured) 15.sp else if (compact) 12.5.sp else 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = hPad,
+                            end = hPad,
+                            top = if (spaciousCard) (vPad + 3.dp) else vPad,
+                            bottom = vPad,
+                        ),
+                    verticalArrangement = if (spaciousCard) {
+                        Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+                    } else {
+                        Arrangement.SpaceBetween
+                    },
+                ) {
+                    // Top row: Tactile Icon Medallion + Dynamic-width Shortcut/Action Pill
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(iconBoxSize)
+                                .graphicsLayer {
+                                    scaleX = iconBounce.value
+                                    scaleY = iconBounce.value
+                                }
+                                .clip(RoundedCornerShape(if (spaciousCard) 13.dp else if (denseTwoRow) 8.dp else 10.dp))
+                                .background(tone.iconBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = semanticIcon(button.icon),
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(iconSize),
+                            )
+                        }
+
+                        if (button.subtitle.isNotBlank() && availW >= 82.dp) {
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                Text(
+                                    text = button.subtitle,
+                                    color = tone.ink.copy(alpha = 0.80f),
+                                    fontSize = badgeFontSize,
+                                    lineHeight = (badgeFontSize.value + 2f).sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = tightTextStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(tone.badgeBg)
+                                        .padding(
+                                            horizontal = if (denseTwoRow) 5.dp else 6.dp,
+                                            vertical = if (denseTwoRow) 2.dp else 3.dp,
+                                        ),
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom: Bold Clear Action Title (guaranteed unclipped)
+                    Text(
+                        text = button.label,
+                        color = tone.ink,
+                        fontSize = labelFontSize,
+                        lineHeight = (labelFontSize.value + 2.5f).sp,
+                        fontWeight = FontWeight.Bold,
+                        style = tightTextStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -454,9 +562,9 @@ fun MiniTactileKey(
         }
     }
 
-    val lipDp = 3.dp
+    val lipDp = if (minHeight <= 36.dp) 2.dp else 2.5.dp
     val sinkDp by animateDpAsState(
-        targetValue = if (pressed) 2.5.dp else 0.dp,
+        targetValue = if (pressed) (lipDp - 0.5.dp).coerceAtLeast(1.dp) else 0.dp,
         animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
         label = "miniSink",
     )
@@ -466,7 +574,7 @@ fun MiniTactileKey(
         label = "miniScale",
     )
     val corner by animateDpAsState(
-        targetValue = if (pressed) 10.dp else 15.dp,
+        targetValue = if (pressed) 10.dp else 14.dp,
         animationSpec = ExpressiveMotion.morph(),
         label = "miniCorner",
     )
@@ -493,8 +601,9 @@ fun MiniTactileKey(
 
     val shape = RoundedCornerShape(corner)
     val sinkPx = with(LocalDensity.current) { sinkDp.toPx() }
+    val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .heightIn(min = minHeight)
             .graphicsLayer {
@@ -502,6 +611,18 @@ fun MiniTactileKey(
                 scaleY = scale
             },
     ) {
+        val availW = maxWidth
+        val availH = maxHeight
+        // Width-aware label/icon arbitration so narrow buttons NEVER degenerate into "[icon ..]"
+        val trimmedLabel = label.trim()
+        val estLabelDp = trimmedLabel.sumOf { ch -> if (ch.code > 127) 12 else 7 }.dp
+        val hPad = if (availW < 68.dp) 4.dp else 8.dp
+        val showIconAndLabel = icon != null && trimmedLabel.isNotEmpty() &&
+            (availW >= estLabelDp + 15.dp + 3.dp + hPad * 2 + 4.dp)
+        val showLabelOnly = trimmedLabel.isNotEmpty() && !showIconAndLabel &&
+            (icon == null || availW >= estLabelDp + hPad * 2)
+        val showIconOnly = icon != null && !showIconAndLabel && !showLabelOnly
+
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -552,25 +673,32 @@ fun MiniTactileKey(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = hPad),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                if (icon != null) {
+                if (showIconAndLabel || showIconOnly) {
                     Icon(
-                        imageVector = icon,
-                        contentDescription = null,
+                        imageVector = icon!!,
+                        contentDescription = trimmedLabel.ifBlank { null },
                         tint = fg,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(if (availH < 34.dp) 14.dp else 16.dp),
                     )
-                    if (label.isNotBlank()) Spacer(Modifier.width(4.dp))
+                    if (showIconAndLabel) Spacer(Modifier.width(3.dp))
                 }
-                if (label.isNotBlank()) {
+                if (showIconAndLabel || showLabelOnly) {
+                    val fSize = when {
+                        availW < 52.dp || availH < 34.dp -> 10.5.sp
+                        availW < 68.dp -> 11.5.sp
+                        else -> 12.sp
+                    }
                     Text(
-                        text = label,
+                        text = trimmedLabel,
                         color = fg,
-                        fontSize = 12.sp,
+                        fontSize = fSize,
+                        lineHeight = (fSize.value + 2f).sp,
                         fontWeight = FontWeight.Bold,
+                        style = tightStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -613,15 +741,17 @@ fun SlidingCapsuleBar(
         label = "capsuleIndicatorColor",
     )
 
+    val trackBorderCol = indicatorColor?.copy(alpha = 0.30f) ?: p.deckBorder.copy(alpha = 0.65f)
     BoxWithConstraints(
         modifier = modifier
             .height(height)
             .clip(CircleShape)
             .background(p.pillTrack)
-            .border(1.dp, p.deckBorder.copy(alpha = 0.7f), CircleShape)
-            .padding(4.dp),
+            .border(1.dp, trackBorderCol, CircleShape)
+            .padding(3.dp),
     ) {
         val slotWidth = maxWidth / items.size
+        val compactTab = slotWidth < 94.dp || height <= 34.dp
         val indicatorOffset by animateDpAsState(
             targetValue = slotWidth * selectedIdx,
             animationSpec = ExpressiveMotion.pillSlide(),
@@ -635,7 +765,7 @@ fun SlidingCapsuleBar(
                 .width(slotWidth)
                 .fillMaxHeight()
                 .shadow(
-                    elevation = if (accentIndicator) 6.dp else 4.dp,
+                    elevation = if (accentIndicator) 5.dp else 3.dp,
                     shape = CircleShape,
                     spotColor = resolvedIndicatorBg.copy(alpha = 0.30f),
                 )
@@ -651,7 +781,7 @@ fun SlidingCapsuleBar(
             items.forEachIndexed { idx, item ->
                 val active = idx == selectedIdx
                 val iconScale by animateFloatAsState(
-                    targetValue = if (active) 1.08f else 0.94f,
+                    targetValue = if (active) 1.06f else 0.94f,
                     animationSpec = ExpressiveMotion.keyRebound(),
                     label = "tabIconScale",
                 )
@@ -680,29 +810,30 @@ fun SlidingCapsuleBar(
                                 }
                             },
                         )
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = if (compactTab) 4.dp else 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    if (item.icon != null) {
+                    if (item.icon != null && slotWidth >= 72.dp) {
                         Icon(
                             imageVector = item.icon,
                             contentDescription = null,
                             tint = ink,
                             modifier = Modifier
-                                .size(17.dp)
+                                .size(if (compactTab) 14.dp else 16.dp)
                                 .graphicsLayer {
                                     scaleX = iconScale
                                     scaleY = iconScale
                                 },
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(if (compactTab) 3.dp else 5.dp))
                     }
                     Text(
                         text = item.label,
                         color = ink,
-                        fontSize = 12.5.sp,
+                        fontSize = if (compactTab) 11.5.sp else 12.5.sp,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -907,13 +1038,15 @@ fun ChunkyCapsuleFader(
                             size = Size(fillW, size.height),
                             cornerRadius = CornerRadius(15.dp.toPx(), 15.dp.toPx()),
                         )
-                        // Subtle bright thumb pill inside right edge of fill (hidden near trailing text to prevent overlap)
-                        if (fillW > 18.dp.toPx() && (trailingText == null || animatedFill < 0.76f)) {
-                            val pillW = 3.5.dp.toPx()
+                        // Subtle bright thumb pill inside right edge of fill — strictly cleared away from leading & trailing text!
+                        val safeLeftClearPx = if (leadingContent != null) 88.dp.toPx() else 18.dp.toPx()
+                        val safeRightClearPx = if (trailingText != null) (size.width - 54.dp.toPx()) else size.width
+                        if (fillW > safeLeftClearPx && fillW < safeRightClearPx) {
+                            val pillW = 3.dp.toPx()
                             val pillH = size.height * 0.42f
                             drawRoundRect(
                                 color = Color.White.copy(alpha = if (dragging) 0.95f else 0.65f),
-                                topLeft = Offset(fillW - 10.dp.toPx(), (size.height - pillH) / 2f),
+                                topLeft = Offset(fillW - 9.dp.toPx(), (size.height - pillH) / 2f),
                                 size = Size(pillW, pillH),
                                 cornerRadius = CornerRadius(pillW / 2f, pillW / 2f),
                             )
@@ -1023,6 +1156,7 @@ fun StudioVoiceDock(
     onCancel: () -> Unit,
     onOpenIme: () -> Unit,
     modifier: Modifier = Modifier,
+    showControls: Boolean = true,
 ) {
     val p = LocalExpressivePalette.current
     val view = LocalView.current
@@ -1089,284 +1223,316 @@ fun StudioVoiceDock(
         }
     }
 
+    val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+
     if (compact) {
-        // Unified Portrait Voice Studio Card: Engine + Enter/Draft toggles above Hero PTT row
-        val dockShape = RoundedCornerShape(23.dp)
-        Surface(
-            modifier = modifier.shadow(
-                elevation = if (p.isDark) 10.dp else 8.dp,
-                shape = dockShape,
-                ambientColor = p.accentPrimary.copy(alpha = if (p.isDark) 0.18f else 0.08f),
-                spotColor = p.accentPrimary.copy(alpha = if (p.isDark) 0.18f else 0.08f),
-            ),
-            shape = dockShape,
-            color = p.deckSurface,
-            border = BorderStroke(1.dp, p.deckBorder),
+        // Unified Portrait / Compact Voice Studio Card: fills card height symmetrically (zero dead bottom void!)
+        StudioDeckPanel(
+            modifier = modifier,
+            cornerRadius = 22.dp,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val showHeaderRow = showControls && maxHeight >= 78.dp
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (isListening) p.voiceRecStart else p.accentPrimary),
-                    )
-                    Text(
-                        text = engineLabel,
-                        color = p.inkSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TactileToggleChip(
-                        label = "回车",
-                        icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                        active = autoEnter,
-                        minHeight = 30.dp,
-                        horizontalPadding = 9.dp,
-                        verticalPadding = 4.dp,
-                        onClick = onToggleAutoEnter,
-                    )
-                    TactileToggleChip(
-                        label = "草稿",
-                        icon = Icons.Rounded.EditNote,
-                        active = draftMode,
-                        activeColor = p.accentSecondary,
-                        minHeight = 30.dp,
-                        horizontalPadding = 9.dp,
-                        verticalPadding = 4.dp,
-                        onClick = onToggleDraftMode,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .graphicsLayer { scaleX = scale; scaleY = scale }
-                            .shadow(
-                                elevation = if (isListening) 14.dp else 6.dp,
-                                shape = shape,
-                                spotColor = gradStart.copy(alpha = 0.42f),
-                            )
-                            .clip(shape)
-                            .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
-                            .then(pttGestureModifier)
-                            .padding(horizontal = 13.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    if (showHeaderRow) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.22f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                                        contentDescription = "按住说话",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                                Text(
-                                    text = when (voiceState) {
-                                        VoiceUiState.LISTENING_PTT -> "松手识别上屏"
-                                        VoiceUiState.LISTENING_LOCKED -> "长录中 · 点击结束"
-                                        VoiceUiState.RECOGNIZING -> "高速识别中..."
-                                        else -> "按住说话"
-                                    },
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            IsolatedWaveformCanvas(
-                                active = isListening || isRecognizing,
-                                amplitude = if (isRecognizing) 0.38f else amplitude,
-                                barCount = 9,
+                            Box(
                                 modifier = Modifier
-                                    .width(62.dp)
-                                    .height(24.dp),
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isListening) p.voiceRecStart else p.accentPrimary),
+                            )
+                            Text(
+                                text = engineLabel,
+                                color = p.inkSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = tightStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TactileToggleChip(
+                                label = "回车",
+                                icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                                active = autoEnter,
+                                minHeight = 28.dp,
+                                horizontalPadding = 9.dp,
+                                verticalPadding = 4.dp,
+                                onClick = onToggleAutoEnter,
+                            )
+                            TactileToggleChip(
+                                label = "草稿",
+                                icon = Icons.Rounded.EditNote,
+                                active = draftMode,
+                                activeColor = p.accentSecondary,
+                                minHeight = 28.dp,
+                                horizontalPadding = 9.dp,
+                                verticalPadding = 4.dp,
+                                onClick = onToggleDraftMode,
                             )
                         }
                     }
 
-                    // Lock Continuous Record 3D Keycap
-                    MiniTactileKey(
-                        label = "",
-                        icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
-                        active = voiceState == VoiceUiState.LISTENING_LOCKED,
-                        accent = p.accentDanger,
-                        minHeight = 52.dp,
-                        modifier = Modifier.width(52.dp).fillMaxHeight(),
-                        onClick = onToggleLockRecord,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .graphicsLayer { scaleX = scale; scaleY = scale }
+                                .shadow(
+                                    elevation = if (isListening) 14.dp else 6.dp,
+                                    shape = shape,
+                                    spotColor = gradStart.copy(alpha = 0.42f),
+                                )
+                                .clip(shape)
+                                .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
+                                .then(pttGestureModifier)
+                                .padding(horizontal = 13.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.22f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
+                                            contentDescription = "按住说话",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = when (voiceState) {
+                                            VoiceUiState.LISTENING_PTT -> "松手识别上屏"
+                                            VoiceUiState.LISTENING_LOCKED -> "长录中 · 点击结束"
+                                            VoiceUiState.RECOGNIZING -> "高速识别中..."
+                                            else -> "按住说话"
+                                        },
+                                        color = Color.White,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        style = tightStyle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
 
-                    // Phone IME Direct Input 3D Keycap
-                    MiniTactileKey(
-                        label = "",
-                        icon = Icons.Rounded.Keyboard,
-                        active = false,
-                        accent = p.accentSecondary,
-                        minHeight = 52.dp,
-                        modifier = Modifier.width(52.dp).fillMaxHeight(),
-                        onClick = onOpenIme,
-                    )
+                                IsolatedWaveformCanvas(
+                                    active = isListening || isRecognizing,
+                                    amplitude = if (isRecognizing) 0.38f else amplitude,
+                                    barCount = 9,
+                                    modifier = Modifier
+                                        .width(56.dp)
+                                        .height(22.dp),
+                                )
+                            }
+                        }
+
+                        if (showControls) {
+                            // Lock Continuous Record 3D Keycap
+                            MiniTactileKey(
+                                label = "",
+                                icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
+                                active = voiceState == VoiceUiState.LISTENING_LOCKED,
+                                accent = p.accentDanger,
+                                minHeight = 40.dp,
+                                modifier = Modifier.width(50.dp).fillMaxHeight(),
+                                onClick = onToggleLockRecord,
+                            )
+
+                            // Phone IME Direct Input 3D Keycap
+                            MiniTactileKey(
+                                label = "",
+                                icon = Icons.Rounded.Keyboard,
+                                active = false,
+                                accent = p.accentSecondary,
+                                minHeight = 40.dp,
+                                modifier = Modifier.width(50.dp).fillMaxHeight(),
+                                onClick = onOpenIme,
+                            )
+                        }
+                    }
                 }
             }
         }
     } else {
-        // Landscape Tall Studio Voice Pillar
-        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .graphicsLayer { scaleX = scale; scaleY = scale }
-                    .shadow(
-                        elevation = if (isListening) 18.dp else 10.dp,
-                        shape = shape,
-                        spotColor = gradStart.copy(alpha = 0.45f),
-                    )
-                    .clip(shape)
-                    .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
-                    .then(pttGestureModifier)
-                    .padding(14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isListening) {
-                    VoiceSonarRings(modifier = Modifier.fillMaxSize())
-                }
+        // Tall Studio Voice Pillar inside a consistent StudioDeckPanel with uniform 2x2 tactile action buttons
+        StudioDeckPanel(
+            modifier = modifier,
+            cornerRadius = 24.dp,
+            contentPadding = PaddingValues(10.dp),
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val tightPillar = maxHeight < 225.dp
+                val btnHeight = if (tightPillar) 34.dp else 40.dp
+                val rowGap = if (tightPillar) 6.dp else 7.dp
+
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(rowGap),
                 ) {
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.22f)),
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .graphicsLayer { scaleX = scale; scaleY = scale }
+                            .shadow(
+                                elevation = if (isListening) 16.dp else 8.dp,
+                                shape = shape,
+                                spotColor = gradStart.copy(alpha = 0.40f),
+                            )
+                            .clip(shape)
+                            .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
+                            .then(pttGestureModifier)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                            contentDescription = "按住说话",
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
+                        val pttH = maxHeight
+                        val ultraTight = pttH < 105.dp
+                        val mediumTight = !ultraTight && pttH < 152.dp
+
+                        if (isListening) {
+                            VoiceSonarRings(modifier = Modifier.fillMaxSize())
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(
+                                if (ultraTight) 4.dp else if (mediumTight) 6.dp else 9.dp,
+                                Alignment.CenterVertically,
+                            ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (ultraTight) 32.dp else if (mediumTight) 40.dp else 48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
+                                    contentDescription = "按住说话",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(if (ultraTight) 18.dp else if (mediumTight) 22.dp else 26.dp),
+                                )
+                            }
+                            Text(
+                                text = when (voiceState) {
+                                    VoiceUiState.LISTENING_PTT -> "正在聆听..."
+                                    VoiceUiState.LISTENING_LOCKED -> "连续录音中"
+                                    VoiceUiState.RECOGNIZING -> "识别上屏中..."
+                                    else -> "按住说话"
+                                },
+                                color = Color.White,
+                                fontSize = if (ultraTight) 13.sp else 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = tightStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            IsolatedWaveformCanvas(
+                                active = isListening || isRecognizing,
+                                amplitude = if (isRecognizing) 0.38f else amplitude,
+                                barCount = if (ultraTight) 9 else 13,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.84f)
+                                    .height(if (ultraTight) 14.dp else if (mediumTight) 20.dp else 28.dp),
+                            )
+                            if (!ultraTight) {
+                                Text(
+                                    text = when (voiceState) {
+                                        VoiceUiState.LISTENING_PTT -> "松手自动上屏"
+                                        VoiceUiState.LISTENING_LOCKED -> "轻点结束录音"
+                                        else -> engineLabel
+                                    },
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 13.sp,
+                                    style = tightStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = when (voiceState) {
-                            VoiceUiState.LISTENING_PTT -> "正在聆听..."
-                            VoiceUiState.LISTENING_LOCKED -> "连续录音中"
-                            VoiceUiState.RECOGNIZING -> "识别上屏中..."
-                            else -> "按住说话"
-                        },
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    IsolatedWaveformCanvas(
-                        active = isListening || isRecognizing,
-                        amplitude = if (isRecognizing) 0.38f else amplitude,
-                        barCount = 13,
-                        modifier = Modifier
-                            .fillMaxWidth(0.86f)
-                            .height(34.dp),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = when (voiceState) {
-                            VoiceUiState.LISTENING_PTT -> "松手自动上屏"
-                            VoiceUiState.LISTENING_LOCKED -> "轻点结束录音"
-                            else -> engineLabel
-                        },
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+
+                    if (showControls) {
+                        // Uniform 2x2 Tactile Keycap Rows: identical height, elevation, and crisp alignment
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(btnHeight),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            MiniTactileKey(
+                                label = "回车",
+                                icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                                active = autoEnter,
+                                accent = p.accentPrimary,
+                                minHeight = btnHeight,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                onClick = onToggleAutoEnter,
+                            )
+                            MiniTactileKey(
+                                label = "草稿",
+                                icon = Icons.Rounded.EditNote,
+                                active = draftMode,
+                                accent = p.accentSecondary,
+                                minHeight = btnHeight,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                onClick = onToggleDraftMode,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(btnHeight),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            MiniTactileKey(
+                                label = if (voiceState == VoiceUiState.LISTENING_LOCKED) "结束" else "长录",
+                                icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
+                                active = voiceState == VoiceUiState.LISTENING_LOCKED,
+                                accent = p.accentDanger,
+                                minHeight = btnHeight,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                onClick = onToggleLockRecord,
+                            )
+                            MiniTactileKey(
+                                label = "输入法",
+                                icon = Icons.Rounded.Keyboard,
+                                accent = p.accentSecondary,
+                                minHeight = btnHeight,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                onClick = onOpenIme,
+                            )
+                        }
+                    }
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                TactileToggleChip(
-                    label = "回车",
-                    icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                    active = autoEnter,
-                    minHeight = 35.dp,
-                    horizontalPadding = 8.dp,
-                    verticalPadding = 5.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = onToggleAutoEnter,
-                )
-                TactileToggleChip(
-                    label = "草稿",
-                    icon = Icons.Rounded.EditNote,
-                    active = draftMode,
-                    activeColor = p.accentSecondary,
-                    minHeight = 35.dp,
-                    horizontalPadding = 8.dp,
-                    verticalPadding = 5.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = onToggleDraftMode,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MiniTactileKey(
-                    label = if (voiceState == VoiceUiState.LISTENING_LOCKED) "结束" else "长录",
-                    icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
-                    active = voiceState == VoiceUiState.LISTENING_LOCKED,
-                    accent = p.accentDanger,
-                    minHeight = 44.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = onToggleLockRecord,
-                )
-                MiniTactileKey(
-                    label = "输入法",
-                    icon = Icons.Rounded.Keyboard,
-                    accent = p.accentSecondary,
-                    minHeight = 44.dp,
-                    modifier = Modifier.weight(1f),
-                    onClick = onOpenIme,
-                )
             }
         }
     }

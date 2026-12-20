@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,10 +27,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -136,30 +141,71 @@ private fun MacroGridWidget(
             }
         } else {
             val gap = if (compact) 7.dp else 9.dp
-            val cardHeight = if (compact) 62.dp else 78.dp
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(cols),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-                verticalArrangement = Arrangement.spacedBy(gap),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
-                itemsIndexed(
-                    items = buttons,
-                    key = { _, b -> "${group?.id}_${b.id}" },
-                ) { idx, btn ->
-                    TactileKeycap(
-                        button = btn,
-                        featured = false,
-                        compact = compact,
-                        staggerIndex = idx,
-                        onPressDown = { ctx.vm.haptics.keyDown() },
-                        onClick = {
-                            ctx.vm.noteUserInteraction()
-                            ctx.vm.haptics.buttonClick()
-                            if (group != null) ctx.vm.client.runMacro(group.id, btn.id)
-                        },
-                        modifier = Modifier.height(cardHeight),
-                    )
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val rowCount = ((buttons.size + cols - 1) / cols).coerceAtLeast(1)
+                val idealRowH = (maxHeight - gap * (rowCount - 1)) / rowCount
+                val minComfortableRowH = if (ctx.isLandscape) 44.dp else 52.dp
+
+                if (idealRowH >= minComfortableRowH) {
+                    // Fill exact available height evenly: zero dead bottom void, symmetric top/bottom padding!
+                    val chunked = buttons.chunked(cols)
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                    ) {
+                        chunked.forEachIndexed { rIdx, rowButtons ->
+                            Row(
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(gap),
+                            ) {
+                                rowButtons.forEachIndexed { cIdx, btn ->
+                                    TactileKeycap(
+                                        button = btn,
+                                        featured = false,
+                                        compact = compact || idealRowH < 72.dp,
+                                        staggerIndex = rIdx * cols + cIdx,
+                                        onPressDown = { ctx.vm.haptics.keyDown() },
+                                        onClick = {
+                                            ctx.vm.noteUserInteraction()
+                                            ctx.vm.haptics.buttonClick()
+                                            if (group != null) ctx.vm.client.runMacro(group.id, btn.id)
+                                        },
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    )
+                                }
+                                repeat((cols - rowButtons.size).coerceAtLeast(0)) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val cardHeight = if (ctx.isLandscape) 52.dp else 64.dp
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(cols),
+                        horizontalArrangement = Arrangement.spacedBy(gap),
+                        verticalArrangement = Arrangement.spacedBy(gap),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        itemsIndexed(
+                            items = buttons,
+                            key = { _, b -> "${group?.id}_${b.id}" },
+                        ) { idx, btn ->
+                            TactileKeycap(
+                                button = btn,
+                                featured = false,
+                                compact = true,
+                                staggerIndex = idx,
+                                onPressDown = { ctx.vm.haptics.keyDown() },
+                                onClick = {
+                                    ctx.vm.noteUserInteraction()
+                                    ctx.vm.haptics.buttonClick()
+                                    if (group != null) ctx.vm.client.runMacro(group.id, btn.id)
+                                },
+                                modifier = Modifier.height(cardHeight),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -216,9 +262,10 @@ private fun VoicePadWidget(
     val showHistory = widget.cfgBool("showHistory", false) ||
         (!ctx.isLandscape && widget.h >= 5) ||
         (ctx.isLandscape && widget.w >= 6 && widget.h >= 4)
+    val showControls = widget.cfgBool("showControls", true)
 
     if (!showHistory) {
-        val compact = widget.h <= 2 || (!ctx.isLandscape && widget.h <= 3)
+        val compact = (!ctx.isLandscape && widget.h <= 3) || (ctx.isLandscape && widget.h <= 2)
         StudioVoiceDock(
             voiceState = ctx.voiceState,
             amplitude = ctx.amplitude,
@@ -233,6 +280,7 @@ private fun VoicePadWidget(
             onToggleLockRecord = { ctx.onEnsureMicPermission { ctx.vm.toggleLockVoice() } },
             onCancel = { ctx.vm.cancelVoice() },
             onOpenIme = { ctx.vm.openImeDraft("") },
+            showControls = showControls,
             modifier = modifier,
         )
         return
@@ -259,6 +307,7 @@ private fun VoicePadWidget(
                 onToggleLockRecord = { ctx.onEnsureMicPermission { ctx.vm.toggleLockVoice() } },
                 onCancel = { ctx.vm.cancelVoice() },
                 onOpenIme = { ctx.vm.openImeDraft("") },
+                showControls = showControls,
                 modifier = Modifier.weight(0.54f).fillMaxHeight(),
             )
             VoiceHistoryPanel(
@@ -279,7 +328,7 @@ private fun VoicePadWidget(
                 onReinject = { ctx.vm.reinjectHistoryItem(it) },
                 onEditDraft = { ctx.vm.openImeDraft(it) },
                 onClear = { ctx.vm.clearVoiceHistory() },
-                modifier = Modifier.weight(0.44f).fillMaxWidth(),
+                modifier = Modifier.weight(0.42f).fillMaxWidth(),
             )
             StudioVoiceDock(
                 voiceState = ctx.voiceState,
@@ -295,7 +344,8 @@ private fun VoicePadWidget(
                 onToggleLockRecord = { ctx.onEnsureMicPermission { ctx.vm.toggleLockVoice() } },
                 onCancel = { ctx.vm.cancelVoice() },
                 onOpenIme = { ctx.vm.openImeDraft("") },
-                modifier = Modifier.weight(0.56f).fillMaxWidth(),
+                showControls = showControls,
+                modifier = Modifier.weight(0.58f).fillMaxWidth(),
             )
         }
     }
@@ -352,10 +402,17 @@ private fun VoiceHistoryPanel(
                     .weight(1f)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(p.deckRecessed),
+                    .background(p.deckRecessed)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("说话后将在此保留最近 15 条，轻点可一键重发", fontSize = 11.5.sp, color = p.inkMuted)
+                Text(
+                    text = "说话后保留最近 15 条识别记录\n轻点任意条目可一键重发",
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    textAlign = TextAlign.Center,
+                    color = p.inkMuted,
+                )
             }
         } else {
             LazyColumn(
@@ -446,6 +503,7 @@ private fun TrackpadWidget(
         onMouseScroll = { dy -> ctx.vm.client.mouseScroll(dy) },
         onMouseScrollSmooth = { delta -> ctx.vm.client.mouseScrollSmooth(delta) },
         onInteraction = { ctx.vm.noteUserInteraction() },
+        showBottomKeys = showBottomKeys,
         showExtendedKeys = showExtended,
         modifier = modifier,
     )
@@ -471,7 +529,7 @@ private fun CursorBarWidget(
     StudioDeckPanel(
         modifier = modifier,
         cornerRadius = 20.dp,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -488,7 +546,7 @@ private fun CursorBarWidget(
                         MiniTactileKey(
                             label = label,
                             icon = if (rowKeys.size <= 4) icon else null,
-                            minHeight = 36.dp,
+                            minHeight = 32.dp,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             onClick = {
                                 ctx.vm.noteUserInteraction()
@@ -643,54 +701,117 @@ private fun WindowSwitcherWidget(
                 )
             }
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                items(ctx.switchableWindows, key = { it.hwnd }) { win ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                ctx.vm.noteUserInteraction()
-                                ctx.vm.haptics.buttonClick()
-                                ctx.vm.client.focusWindow(win.hwnd, win.processName)
-                            },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (win.isForeground) p.accentPrimary.copy(alpha = 0.16f) else p.deckRecessed,
-                        border = if (win.isForeground) BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.5f)) else null,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            val listState = rememberLazyListState()
+            val showBottomFade by remember { derivedStateOf { listState.canScrollForward } }
+            val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val compactRows = maxHeight < 126.dp
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(if (compactRows) 4.dp else 5.dp),
+                ) {
+                    items(ctx.switchableWindows, key = { it.hwnd }) { win ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(if (compactRows) 10.dp else 12.dp))
+                                .clickable {
+                                    ctx.vm.noteUserInteraction()
+                                    ctx.vm.haptics.buttonClick()
+                                    ctx.vm.client.focusWindow(win.hwnd, win.processName)
+                                },
+                            shape = RoundedCornerShape(if (compactRows) 10.dp else 12.dp),
+                            color = if (win.isForeground) p.accentPrimary.copy(alpha = 0.16f) else p.deckRecessed,
+                            border = if (win.isForeground) BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.5f)) else null,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (win.isForeground) p.accentMint else p.inkMuted.copy(alpha = 0.45f)),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = win.windowTitle.ifBlank { win.processName },
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = p.inkPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = win.processName,
-                                    fontSize = 9.5.sp,
-                                    color = p.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            if (compactRows) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.5.dp)
+                                            .clip(CircleShape)
+                                            .background(if (win.isForeground) p.accentMint else p.inkMuted.copy(alpha = 0.45f)),
+                                    )
+                                    Text(
+                                        text = win.windowTitle.ifBlank { win.processName },
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = tightStyle,
+                                        color = p.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = win.processName.removeSuffix(".exe"),
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        style = tightStyle,
+                                        color = p.inkMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (win.isForeground) p.accentMint else p.inkMuted.copy(alpha = 0.45f)),
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = win.windowTitle.ifBlank { win.processName },
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = tightStyle,
+                                            color = p.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = win.processName,
+                                            fontSize = 9.5.sp,
+                                            lineHeight = 12.sp,
+                                            style = tightStyle,
+                                            color = p.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
+                }
+                if (showBottomFade) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(16.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, p.deckSurface.copy(alpha = 0.92f)),
+                                ),
+                            ),
+                    )
                 }
             }
         }
@@ -707,85 +828,170 @@ private fun SystemHudWidget(
     val showCpuRam = widget.cfgBool("showCpuRam", true)
     val showRtt = widget.cfgBool("showRtt", true)
     val hud = ctx.snap.hud
+    val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+    val cpuFrac = (hud.cpuPercent / 100f).coerceIn(0f, 1f)
+    val memFrac = (hud.memoryPercent / 100f).coerceIn(0f, 1f)
+    val cpuTint = when {
+        hud.cpuPercent >= 85f -> p.accentDanger
+        hud.cpuPercent >= 60f -> p.accentCoral
+        else -> p.accentPrimary
+    }
+    val memTint = when {
+        hud.memoryPercent >= 85f -> p.accentDanger
+        hud.memoryPercent >= 65f -> p.accentCoral
+        else -> p.accentMint
+    }
 
     StudioDeckPanel(
         modifier = modifier,
         cornerRadius = 20.dp,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val spacious = maxHeight >= 68.dp
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(if (spacious) 7.dp else 5.dp, Alignment.CenterVertically),
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (ctx.connected) p.accentMint else p.accentDanger),
-                    )
-                    Text(
-                        text = hud.foregroundApp.ifBlank { ctx.snap.serverName.ifBlank { "未连接" } },
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = p.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (showRtt && ctx.rttMs != null) {
-                    Text(
-                        text = "${ctx.rttMs}ms",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = p.accentPrimary,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(p.pillTrack)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
-            }
-            if (showCpuRam) {
-                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(
-                        text = "CPU ${hud.cpuPercent.toInt()}%",
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = p.inkSecondary,
-                    )
-                    Text(
-                        text = "RAM ${hud.memoryPercent.toInt()}%",
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = p.inkSecondary,
-                    )
-                    if (hud.elevatedWarning) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.5.dp)
+                                .clip(CircleShape)
+                                .background(if (ctx.connected) p.accentMint else p.accentDanger),
+                        )
                         Text(
-                            text = "管理员窗口",
+                            text = ctx.snap.serverName.ifBlank { hud.foregroundApp.ifBlank { "未连接" } },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = tightStyle,
+                            color = p.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (hud.elevatedWarning) {
+                            Text(
+                                text = "管理员",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = tightStyle,
+                                color = p.accentCoral,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(p.accentCoral.copy(alpha = 0.16f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (showRtt && ctx.rttMs != null) {
+                        Text(
+                            text = "${ctx.rttMs}ms",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = p.accentCoral,
+                            fontFamily = FontFamily.Monospace,
+                            style = tightStyle,
+                            color = p.accentPrimary,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(p.pillTrack)
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (showCpuRam) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HudGaugePill(
+                            label = "CPU",
+                            percent = hud.cpuPercent.toInt(),
+                            fraction = cpuFrac,
+                            tint = cpuTint,
+                            tall = spacious,
+                            modifier = Modifier.weight(1f),
+                        )
+                        HudGaugePill(
+                            label = "RAM",
+                            percent = hud.memoryPercent.toInt(),
+                            fraction = memFrac,
+                            tint = memTint,
+                            tall = spacious,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HudGaugePill(
+    label: String,
+    percent: Int,
+    fraction: Float,
+    tint: Color,
+    tall: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalExpressivePalette.current
+    val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(p.deckRecessed)
+            .padding(horizontal = 8.dp, vertical = if (tall) 6.dp else 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                style = tightStyle,
+                color = p.inkMuted,
+            )
+            Text(
+                text = "${percent}%",
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                style = tightStyle,
+                color = p.inkPrimary,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (tall) 5.dp else 4.dp)
+                .clip(CircleShape)
+                .background(
+                    if (p.isDark) Color.White.copy(alpha = 0.13f)
+                    else Color(0xFF0F172A).copy(alpha = 0.10f),
+                ),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceAtLeast(0.03f))
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(tint),
+            )
         }
     }
 }

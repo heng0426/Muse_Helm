@@ -210,32 +210,34 @@ export function PhoneCanvasStage({
         ) : (
           <div className="mb-1.5 flex h-7 shrink-0 items-center justify-between gap-1.5">
             <div
-              className={`flex h-full flex-1 items-center gap-1.5 rounded-full border px-2.5 text-[9.5px] font-semibold ${
+              className={`flex h-full items-center gap-1.5 rounded-full border px-2.5 text-[9.5px] font-semibold ${
+                orientation === 'landscape' ? 'max-w-[140px] shrink-0' : 'flex-1'
+              } ${
                 dark
                   ? 'border-white/10 bg-[#1A2033]/90 text-slate-100'
                   : 'border-indigo-200/70 bg-white/85 text-slate-800'
               }`}
             >
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
               <span className="truncate">{hud.foregroundApp || 'Muse Helm PC'}</span>
-              <span className="ml-auto rounded-full bg-indigo-500/15 px-1.5 text-[8px] font-mono text-indigo-500">
+              <span className="ml-auto shrink-0 rounded-full bg-indigo-500/15 px-1.5 text-[8px] font-mono text-indigo-500">
                 12ms
               </span>
             </div>
             {orientation === 'landscape' && (
               <div
-                className={`flex h-full items-center gap-0.5 rounded-full border px-1 ${
+                className={`flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto rounded-full border px-1 ${
                   dark
                     ? 'border-white/10 bg-[#1A2033]/90'
                     : 'border-indigo-200/70 bg-white/80'
                 }`}
               >
-                {pages.slice(0, 5).map((p) => (
+                {pages.slice(0, 6).map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => onSelectPage(p.id)}
-                    className={`cursor-pointer rounded-full px-2 py-0.5 text-[8.5px] font-semibold transition ${
+                    className={`shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[8.5px] font-semibold transition ${
                       p.id === page.id
                         ? 'bg-indigo-500 text-white'
                         : 'opacity-70 hover:opacity-100'

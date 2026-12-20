@@ -590,44 +590,53 @@ fun MasterVolumeWidget(
     StudioDeckPanel(
         modifier = modifier,
         cornerRadius = 20.dp,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            MiniTactileKey(
-                label = "",
-                icon = if (volume.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                active = volume.muted,
-                accent = p.accentDanger,
-                minHeight = 38.dp,
-                modifier = Modifier.width(44.dp).fillMaxHeight(0.88f),
-                onClick = onToggleMute,
-            )
-            ChunkyCapsuleFader(
-                value = if (volume.muted) 0f else shownVol,
-                onValueChange = {
-                    localVol = it
-                    onSetMasterVolume(it)
-                },
-                onValueChangeFinished = { localVol = null },
-                restHeight = 38.dp,
-                activeHeight = 44.dp,
-                accentStart = if (volume.muted) p.accentDanger else p.accentPrimary,
-                accentEnd = if (volume.muted) p.accentCoral else p.accentSecondary,
-                leadingContent = {
-                    Text(
-                        text = if (volume.muted) "已静音" else "主音量",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (shownVol > 0.25f && !volume.muted) Color.White else p.inkPrimary,
-                    )
-                },
-                trailingText = "${(shownVol * 100).toInt()}%",
-                modifier = Modifier.weight(1f),
-            )
+            val ctrlH = (maxHeight * 0.88f).coerceIn(36.dp, 54.dp)
+            val activeH = (ctrlH + 4.dp).coerceAtMost(maxHeight)
+            val faderWidth = (maxWidth - 48.dp).coerceAtLeast(1.dp)
+            val leadingCovered = !volume.muted && (faderWidth * shownVol) >= 44.dp
+            Row(
+                modifier = Modifier.fillMaxWidth().height(activeH),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MiniTactileKey(
+                    label = "",
+                    icon = if (volume.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    active = volume.muted,
+                    accent = p.accentDanger,
+                    minHeight = ctrlH,
+                    modifier = Modifier.width(40.dp).height(ctrlH),
+                    onClick = onToggleMute,
+                )
+                ChunkyCapsuleFader(
+                    value = if (volume.muted) 0f else shownVol,
+                    onValueChange = {
+                        localVol = it
+                        onSetMasterVolume(it)
+                    },
+                    onValueChangeFinished = { localVol = null },
+                    restHeight = ctrlH,
+                    activeHeight = activeH,
+                    accentStart = if (volume.muted) p.accentDanger else p.accentPrimary,
+                    accentEnd = if (volume.muted) p.accentCoral else p.accentSecondary,
+                    leadingContent = {
+                        Text(
+                            text = if (volume.muted) "已静音" else "主音量",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (leadingCovered) Color.White else p.inkPrimary,
+                        )
+                    },
+                    trailingText = "${(shownVol * 100).toInt()}%",
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
@@ -701,22 +710,22 @@ fun AppMixerWidget(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         MiniTactileKey(
                             label = "",
                             icon = if (sess.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.Audiotrack,
                             active = sess.muted,
                             accent = p.accentDanger,
-                            minHeight = 36.dp,
-                            modifier = Modifier.width(38.dp).height(36.dp),
+                            minHeight = 34.dp,
+                            modifier = Modifier.width(40.dp).height(34.dp),
                             onClick = { onSetAppVolume(sess.pid, null, !sess.muted) },
                         )
                         ChunkyCapsuleFader(
                             value = if (sess.muted) 0f else sess.volume,
                             onValueChange = { onSetAppVolume(sess.pid, it, false) },
                             restHeight = 34.dp,
-                            activeHeight = 40.dp,
+                            activeHeight = 38.dp,
                             accentStart = p.accentSecondary,
                             accentEnd = p.accentMint,
                             leadingContent = {

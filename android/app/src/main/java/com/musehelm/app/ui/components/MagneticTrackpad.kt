@@ -38,7 +38,10 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musehelm.app.ui.theme.ExpressiveMotion
@@ -173,6 +176,7 @@ fun MagneticTrackpad(
     onMouseScrollSmooth: (wheelDelta: Int) -> Unit,
     onInteraction: () -> Unit,
     modifier: Modifier = Modifier,
+    showBottomKeys: Boolean = true,
     showExtendedKeys: Boolean = true,
 ) {
     val p = LocalExpressivePalette.current
@@ -282,71 +286,89 @@ fun MagneticTrackpad(
         }
     }
 
-    StudioDeckPanel(
-        modifier = modifier,
-        cornerRadius = 26.dp,
-        contentPadding = PaddingValues(12.dp),
-    ) {
-        // Header: Sliding Cursor <-> Mouse Mode Switcher + Shift / Middle-Click toggle
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    BoxWithConstraints(modifier = modifier) {
+        val compactHeight = maxHeight < 370.dp
+        val narrowWidth = maxWidth < 310.dp
+        val wideLandscapePad = compactHeight && maxWidth >= 420.dp
+        val panelPad = if (compactHeight) 8.dp else 12.dp
+        val headerHeight = if (compactHeight) 32.dp else 40.dp
+        val innerGap = if (compactHeight) 6.dp else 10.dp
+        val primaryKeyHeight = if (compactHeight) 38.dp else 50.dp
+        val extendedKeyHeight = 44.dp
+        val showStackedExtended = showBottomKeys && showExtendedKeys && !compactHeight
+        val showInlineExtended = showBottomKeys && showExtendedKeys && wideLandscapePad
+
+        StudioDeckPanel(
+            modifier = Modifier.fillMaxSize(),
+            cornerRadius = if (compactHeight) 22.dp else 26.dp,
+            contentPadding = PaddingValues(panelPad),
         ) {
-            SlidingCapsuleBar(
-                items = listOf(
-                    CapsuleTabItem("cursor", "文字光标", Icons.Rounded.TextFields),
-                    CapsuleTabItem("mouse", "顺滑鼠标", Icons.Rounded.Mouse),
-                ),
-                selectedId = if (mouseMode) "mouse" else "cursor",
-                onSelect = { id -> onToggleMouse(id == "mouse") },
-                height = 40.dp,
-                accentIndicator = true,
-                indicatorColor = if (mouseMode) p.accentCoral else p.accentPrimary,
-                modifier = Modifier.weight(1f),
+            // Header: Sliding Cursor <-> Mouse Mode Switcher + Shift / Middle-Click toggle
+            Row(
+                modifier = Modifier.fillMaxWidth().height(headerHeight),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 8.dp),
+            ) {
+                SlidingCapsuleBar(
+                    items = listOf(
+                        CapsuleTabItem("cursor", if (narrowWidth) "光标" else "文字光标", Icons.Rounded.TextFields),
+                        CapsuleTabItem("mouse", if (narrowWidth) "鼠标" else "顺滑鼠标", Icons.Rounded.Mouse),
+                    ),
+                    selectedId = if (mouseMode) "mouse" else "cursor",
+                    onSelect = { id -> onToggleMouse(id == "mouse") },
+                    height = headerHeight,
+                    accentIndicator = true,
+                    indicatorColor = if (mouseMode) p.accentCoral else p.accentPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+
+                if (!mouseMode) {
+                    TactileToggleChip(
+                        label = "Shift",
+                        icon = Icons.Rounded.SelectAll,
+                        active = shiftLocked,
+                        activeColor = p.accentSecondary,
+                        minHeight = headerHeight,
+                        horizontalPadding = if (compactHeight) 8.dp else 10.dp,
+                        verticalPadding = if (compactHeight) 3.dp else 6.dp,
+                        onClick = onToggleShift,
+                    )
+                } else {
+                    TactileToggleChip(
+                        label = "中键",
+                        icon = Icons.Rounded.RadioButtonChecked,
+                        active = false,
+                        activeColor = p.accentCoral,
+                        minHeight = headerHeight,
+                        horizontalPadding = if (compactHeight) 8.dp else 10.dp,
+                        verticalPadding = if (compactHeight) 3.dp else 6.dp,
+                        onClick = { onMouseClick("middle", "click") },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(innerGap))
+
+            // Giant Magnetic Dot-Grid Touch Surface
+            val padShape = RoundedCornerShape(if (compactHeight) 18.dp else 22.dp)
+            val isActiveLeftDrag = isDragLocked || isLeftButtonHeld
+            val borderCol by animateColorAsState(
+                targetValue = when {
+                    isActiveLeftDrag -> p.accentMint
+                    mouseMode -> p.padGlowMouse.copy(alpha = 0.55f)
+                    else -> p.padGlowCursor.copy(alpha = 0.42f)
+                },
+                animationSpec = ExpressiveMotion.snappy(),
+                label = "padBorderColor",
             )
 
-            if (!mouseMode) {
-                TactileToggleChip(
-                    label = "Shift",
-                    icon = Icons.Rounded.SelectAll,
-                    active = shiftLocked,
-                    activeColor = p.accentSecondary,
-                    onClick = onToggleShift,
-                )
-            } else {
-                TactileToggleChip(
-                    label = "中键",
-                    icon = Icons.Rounded.RadioButtonChecked,
-                    active = false,
-                    activeColor = p.accentCoral,
-                    onClick = { onMouseClick("middle", "click") },
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Giant Magnetic Dot-Grid Touch Surface
-        val padShape = RoundedCornerShape(22.dp)
-        val isActiveLeftDrag = isDragLocked || isLeftButtonHeld
-        val borderCol by animateColorAsState(
-            targetValue = when {
-                isActiveLeftDrag -> p.accentMint
-                mouseMode -> p.padGlowMouse.copy(alpha = 0.55f)
-                else -> p.padGlowCursor.copy(alpha = 0.42f)
-            },
-            animationSpec = ExpressiveMotion.snappy(),
-            label = "padBorderColor",
-        )
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clip(padShape)
-                .background(p.padSurface)
-                .border(1.5.dp, borderCol, padShape)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(padShape)
+                    .background(p.padSurface)
+                    .border(1.5.dp, borderCol, padShape)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
@@ -713,167 +735,205 @@ fun MagneticTrackpad(
                 )
             }
 
-            // Clean unobtrusive gesture cue anchored softly at bottom-center of pad
-            Text(
-                text = if (mouseMode) {
-                    "单指移动 · 轻点左键 · 双指右键/滚动 · 双击或按住左键拖拽"
+            // Clean frosted gesture cue anchored softly at bottom-center (never collides visually with grid dots)
+            val padHeight = this.maxHeight
+            val padWidth = this.maxWidth
+            if (padHeight >= 112.dp) {
+                val cueText = if (mouseMode) {
+                    if (padWidth < 340.dp) "单指移动 · 轻点左键 · 双指右键/滚动"
+                    else "单指移动 · 轻点左键 · 双指右键/滚动 · 双击按住拖拽"
                 } else {
-                    "单指滑移光标 · 快滑按词跳 · 双指上下滚动"
-                },
-                fontSize = 10.5.sp,
-                color = p.inkMuted.copy(alpha = 0.72f),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 10.dp, start = 12.dp, end = 12.dp),
-                maxLines = 1,
-            )
+                    if (padWidth < 320.dp) "单指滑移光标 · 双指滚动"
+                    else "单指滑移光标 · 快滑按词跳 · 双指上下滚动"
+                }
+                Text(
+                    text = cueText,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    color = p.inkSecondary.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 7.dp, start = 10.dp, end = 10.dp)
+                        .clip(CircleShape)
+                        .background(p.padSurface.copy(alpha = 0.86f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
         }
 
-        Spacer(Modifier.height(10.dp))
+        if (showBottomKeys) {
+            Spacer(Modifier.height(innerGap))
 
-        // Bottom Physical Key Strip (>=48dp touch height, clean 3D keycaps)
-        AnimatedContent(
-            targetState = mouseMode,
-            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
-            label = "padKeysSwitch",
-        ) { isMouse ->
-            if (isMouse) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        MiniTactileKey(
-                            label = "左 键",
-                            icon = Icons.Rounded.TouchApp,
-                            active = isLeftButtonHeld,
-                            accent = if (isLeftButtonHeld) p.accentMint else p.accentCoral,
-                            minHeight = 52.dp,
-                            modifier = Modifier.weight(1.2f),
-                            onClick = {},
-                            onHoldChange = { held ->
-                                latestInteraction()
-                                if (held) {
-                                    timers.doubleClickJob?.cancel()
-                                    executeTapDragActions(tapDragMachine.onModeDisabled(flushPendingTap = false))
-                                    if (!isLeftButtonHeld) {
-                                        isLeftButtonHeld = true
-                                        latestMouseClick("left", "down")
-                                    }
-                                } else {
-                                    if (isLeftButtonHeld) {
-                                        isLeftButtonHeld = false
-                                        latestMouseClick("left", "up")
-                                    }
-                                }
-                            },
-                        )
-                        MiniTactileKey(
-                            label = "右 键",
-                            icon = Icons.Rounded.AdsClick,
-                            accent = p.accentPrimary,
-                            minHeight = 52.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onMouseClick("right", "click") },
-                        )
-                    }
-                    if (showExtendedKeys) {
+            // Bottom Physical Key Strip: collapses into ONE sleek row in landscape so touch surface stays huge!
+            AnimatedContent(
+                targetState = mouseMode,
+                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                label = "padKeysSwitch",
+            ) { isMouse ->
+                if (isMouse) {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().height(primaryKeyHeight),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             MiniTactileKey(
-                                label = "双击",
-                                minHeight = 46.dp,
-                                modifier = Modifier.weight(1f),
-                                onClick = { onMouseClick("left", "double") },
+                                label = "左键",
+                                icon = Icons.Rounded.TouchApp,
+                                active = isLeftButtonHeld,
+                                accent = if (isLeftButtonHeld) p.accentMint else p.accentCoral,
+                                minHeight = primaryKeyHeight,
+                                modifier = Modifier.weight(if (showInlineExtended) 1.45f else 1.2f).fillMaxHeight(),
+                                onClick = {},
+                                onHoldChange = { held ->
+                                    latestInteraction()
+                                    if (held) {
+                                        timers.doubleClickJob?.cancel()
+                                        executeTapDragActions(tapDragMachine.onModeDisabled(flushPendingTap = false))
+                                        if (!isLeftButtonHeld) {
+                                            isLeftButtonHeld = true
+                                            latestMouseClick("left", "down")
+                                        }
+                                    } else {
+                                        if (isLeftButtonHeld) {
+                                            isLeftButtonHeld = false
+                                            latestMouseClick("left", "up")
+                                        }
+                                    }
+                                },
                             )
                             MiniTactileKey(
-                                label = "上滚",
-                                icon = Icons.Rounded.KeyboardArrowUp,
-                                minHeight = 46.dp,
-                                modifier = Modifier.weight(1f),
-                                onClick = { onMouseScroll(3) },
+                                label = "右键",
+                                icon = Icons.Rounded.AdsClick,
+                                accent = p.accentPrimary,
+                                minHeight = primaryKeyHeight,
+                                modifier = Modifier.weight(if (showInlineExtended) 1.15f else 1f).fillMaxHeight(),
+                                onClick = { onMouseClick("right", "click") },
                             )
-                            MiniTactileKey(
-                                label = "下滚",
-                                icon = Icons.Rounded.KeyboardArrowDown,
-                                minHeight = 46.dp,
-                                modifier = Modifier.weight(1f),
-                                onClick = { onMouseScroll(-3) },
-                            )
+                            if (showInlineExtended) {
+                                MiniTactileKey(
+                                    label = "双击",
+                                    minHeight = primaryKeyHeight,
+                                    modifier = Modifier.weight(0.78f).fillMaxHeight(),
+                                    onClick = { onMouseClick("left", "double") },
+                                )
+                                MiniTactileKey(
+                                    label = "上滚",
+                                    icon = Icons.Rounded.KeyboardArrowUp,
+                                    minHeight = primaryKeyHeight,
+                                    modifier = Modifier.weight(0.78f).fillMaxHeight(),
+                                    onClick = { onMouseScroll(3) },
+                                )
+                                MiniTactileKey(
+                                    label = "下滚",
+                                    icon = Icons.Rounded.KeyboardArrowDown,
+                                    minHeight = primaryKeyHeight,
+                                    modifier = Modifier.weight(0.78f).fillMaxHeight(),
+                                    onClick = { onMouseScroll(-3) },
+                                )
+                            }
+                        }
+                        if (showStackedExtended) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(extendedKeyHeight),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                MiniTactileKey(
+                                    label = "双击",
+                                    minHeight = extendedKeyHeight,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = { onMouseClick("left", "double") },
+                                )
+                                MiniTactileKey(
+                                    label = "上滚",
+                                    icon = Icons.Rounded.KeyboardArrowUp,
+                                    minHeight = extendedKeyHeight,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = { onMouseScroll(3) },
+                                )
+                                MiniTactileKey(
+                                    label = "下滚",
+                                    icon = Icons.Rounded.KeyboardArrowDown,
+                                    minHeight = extendedKeyHeight,
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onClick = { onMouseScroll(-3) },
+                                )
+                            }
                         }
                     }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        MiniTactileKey(
-                            label = "",
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            minHeight = 48.dp,
-                            modifier = Modifier.weight(0.9f),
-                            onClick = { onCursorStep("left", false, shiftLocked) },
-                        )
-                        MiniTactileKey(
-                            label = "",
-                            icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                            minHeight = 48.dp,
-                            modifier = Modifier.weight(0.9f),
-                            onClick = { onCursorStep("right", false, shiftLocked) },
-                        )
-                        MiniTactileKey(
-                            label = "退格",
-                            icon = Icons.AutoMirrored.Rounded.Backspace,
-                            minHeight = 48.dp,
-                            modifier = Modifier.weight(1.2f),
-                            onClick = { onCursorKey("backspace") },
-                        )
-                        MiniTactileKey(
-                            label = "删词",
-                            minHeight = 48.dp,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onCursorKey("delete_word") },
-                        )
-                        MiniTactileKey(
-                            label = "回车",
-                            icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                            active = true,
-                            accent = p.accentPrimary,
-                            minHeight = 48.dp,
-                            modifier = Modifier.weight(1.15f),
-                            onClick = { onCursorKey("enter") },
-                        )
-                    }
-                    if (showExtendedKeys) {
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(primaryKeyHeight),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            MiniTactileKey("Home", { onCursorKey("home") }, Modifier.weight(1f), minHeight = 46.dp)
-                            MiniTactileKey("End", { onCursorKey("end") }, Modifier.weight(1f), minHeight = 46.dp)
-                            MiniTactileKey("全选", { onCursorKey("select_all") }, Modifier.weight(1f), minHeight = 46.dp)
                             MiniTactileKey(
-                                label = "撤销",
-                                icon = Icons.AutoMirrored.Rounded.Undo,
-                                minHeight = 46.dp,
-                                modifier = Modifier.weight(1.05f),
-                                onClick = { onCursorKey("undo") },
+                                label = "",
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                minHeight = primaryKeyHeight,
+                                modifier = Modifier.weight(0.85f).fillMaxHeight(),
+                                onClick = { onCursorStep("left", false, shiftLocked) },
                             )
                             MiniTactileKey(
-                                label = "重做",
-                                icon = Icons.AutoMirrored.Rounded.Redo,
-                                minHeight = 46.dp,
-                                modifier = Modifier.weight(1.05f),
-                                onClick = { onCursorKey("redo") },
+                                label = "",
+                                icon = Icons.AutoMirrored.Rounded.ArrowForward,
+                                minHeight = primaryKeyHeight,
+                                modifier = Modifier.weight(0.85f).fillMaxHeight(),
+                                onClick = { onCursorStep("right", false, shiftLocked) },
                             )
+                            MiniTactileKey(
+                                label = "退格",
+                                icon = Icons.AutoMirrored.Rounded.Backspace,
+                                minHeight = primaryKeyHeight,
+                                modifier = Modifier.weight(1.15f).fillMaxHeight(),
+                                onClick = { onCursorKey("backspace") },
+                            )
+                            MiniTactileKey(
+                                label = "删词",
+                                minHeight = primaryKeyHeight,
+                                modifier = Modifier.weight(1.05f).fillMaxHeight(),
+                                onClick = { onCursorKey("delete_word") },
+                            )
+                            MiniTactileKey(
+                                label = "回车",
+                                icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                                active = true,
+                                accent = p.accentPrimary,
+                                minHeight = primaryKeyHeight,
+                                modifier = Modifier.weight(1.15f).fillMaxHeight(),
+                                onClick = { onCursorKey("enter") },
+                            )
+                        }
+                        if (showStackedExtended) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(extendedKeyHeight),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MiniTactileKey("Home", { onCursorKey("home") }, Modifier.weight(1f).fillMaxHeight(), minHeight = extendedKeyHeight)
+                                MiniTactileKey("End", { onCursorKey("end") }, Modifier.weight(1f).fillMaxHeight(), minHeight = extendedKeyHeight)
+                                MiniTactileKey("全选", { onCursorKey("select_all") }, Modifier.weight(1f).fillMaxHeight(), minHeight = extendedKeyHeight)
+                                MiniTactileKey(
+                                    label = "撤销",
+                                    icon = Icons.AutoMirrored.Rounded.Undo,
+                                    minHeight = extendedKeyHeight,
+                                    modifier = Modifier.weight(1.05f).fillMaxHeight(),
+                                    onClick = { onCursorKey("undo") },
+                                )
+                                MiniTactileKey(
+                                    label = "重做",
+                                    icon = Icons.AutoMirrored.Rounded.Redo,
+                                    minHeight = extendedKeyHeight,
+                                    modifier = Modifier.weight(1.05f).fillMaxHeight(),
+                                    onClick = { onCursorKey("redo") },
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
         }
     }
 }
