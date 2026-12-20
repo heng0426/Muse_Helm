@@ -189,12 +189,14 @@ fun SettingsBottomSheet(
     mouseSpeed: Float,
     keepScreenOn: Boolean,
     landscapeCutoutAvoidance: Boolean,
+    landscapeHideStatusBar: Boolean,
     onChangeTheme: (ThemeMode) -> Unit,
     onChangeStandby: (Int) -> Unit,
     onChangeTrackpadStep: (Float) -> Unit,
     onChangeMouseSpeed: (Float) -> Unit,
     onChangeKeepScreenOn: (Boolean) -> Unit,
     onChangeLandscapeCutoutAvoidance: (Boolean) -> Unit,
+    onChangeLandscapeHideStatusBar: (Boolean) -> Unit,
     availableUpdate: AndroidUpdateManifest?,
     updateChecking: Boolean,
     onCheckUpdate: () -> Unit,
@@ -318,6 +320,18 @@ fun SettingsBottomSheet(
                     Text("关闭后横屏画布将铺满屏幕左右边缘", fontSize = 11.5.sp, color = p.inkMuted)
                 }
                 Switch(checked = landscapeCutoutAvoidance, onCheckedChange = onChangeLandscapeCutoutAvoidance)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("横屏隐藏手机状态栏", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.inkPrimary)
+                    Text("开启后横屏隐藏顶部时间与电量栏，可下滑临时查看", fontSize = 11.5.sp, color = p.inkMuted)
+                }
+                Switch(checked = landscapeHideStatusBar, onCheckedChange = onChangeLandscapeHideStatusBar)
             }
 
             Surface(

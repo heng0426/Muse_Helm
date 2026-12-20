@@ -82,6 +82,7 @@ fun DeckScreen(
     val mouseSpeed by vm.mouseSpeed.collectAsState()
     val keepOn by vm.keepScreenOn.collectAsState()
     val avoidCutout by vm.landscapeCutoutAvoidance.collectAsState()
+    val hideStatusBar by vm.landscapeHideStatusBar.collectAsState()
     val inStandby by vm.inStandby.collectAsState()
     val editMode by vm.editMode.collectAsState()
     val voiceHistory by vm.voiceHistory.collectAsState()
@@ -190,7 +191,7 @@ fun DeckScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .then(if (isLandscape && hideStatusBar) Modifier else Modifier.statusBarsPadding())
                     .navigationBarsPadding()
                     .then(
                         if (isLandscape && avoidCutout) {
@@ -202,7 +203,7 @@ fun DeckScreen(
                     .padding(
                         start = if (isLandscape) 14.dp else 12.dp,
                         end = if (isLandscape) 14.dp else 12.dp,
-                        top = if (isLandscape) 4.dp else 6.dp,
+                        top = if (isLandscape && hideStatusBar) 8.dp else if (isLandscape) 4.dp else 6.dp,
                         bottom = 10.dp,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (isLandscape) 7.dp else 8.dp),
@@ -507,7 +508,7 @@ fun DeckScreen(
             exit = slideOutVertically(tween(150)) { -it / 2 } + fadeOut(tween(130)),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
+                .then(if (isLandscape && hideStatusBar) Modifier else Modifier.statusBarsPadding())
                 .padding(top = 52.dp, start = 18.dp, end = 18.dp),
         ) {
             val activeNotice = renderedBanner
@@ -608,12 +609,14 @@ fun DeckScreen(
                 mouseSpeed = mouseSpeed,
                 keepScreenOn = keepOn,
                 landscapeCutoutAvoidance = avoidCutout,
+                landscapeHideStatusBar = hideStatusBar,
                 onChangeTheme = { vm.setThemeMode(it) },
                 onChangeStandby = { vm.setStandbyMinutes(it) },
                 onChangeTrackpadStep = { vm.setTrackpadStepPx(it) },
                 onChangeMouseSpeed = { vm.setMouseSpeed(it) },
                 onChangeKeepScreenOn = { vm.setKeepScreenOn(it) },
                 onChangeLandscapeCutoutAvoidance = { vm.setLandscapeCutoutAvoidance(it) },
+                onChangeLandscapeHideStatusBar = { vm.setLandscapeHideStatusBar(it) },
                 availableUpdate = availableUpdate,
                 updateChecking = updateState is UpdateUiState.Checking,
                 onCheckUpdate = {
