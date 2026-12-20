@@ -1,5 +1,5 @@
 use crate::clipboard::{ClipboardStore, ClipboardSyncState};
-use crate::config::{AppConfig, PairedDevicePublic, PROTOCOL_VERSION};
+use crate::config::{AppConfig, ConnectionTransport, PairedDevicePublic, PROTOCOL_VERSION};
 use crate::layout::{DeviceLayoutSummary, DeviceScreenInfo};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -154,6 +154,9 @@ pub struct ConsoleClientHandle {
     pub device_key: String,
     pub device_name: String,
     pub screen: Option<DeviceScreenInfo>,
+    pub transport: ConnectionTransport,
+    pub peer_ip: String,
+    pub connected_at: i64,
     pub tx: mpsc::UnboundedSender<String>,
 }
 
@@ -313,20 +316,30 @@ impl AppState {
     pub fn public_devices(&self) -> Vec<PairedDevicePublic> {
         let cfg = self.config.read().unwrap();
         let online = self.online_devices.read().unwrap();
+        let clients = self.console_clients.read().unwrap();
         cfg.paired_devices
             .iter()
-            .map(|d| PairedDevicePublic {
-                id: d.id.clone(),
-                client_key: if d.client_key.trim().is_empty() {
-                    format!("dev-{}", d.id)
-                } else {
-                    d.client_key.clone()
-                },
-                name: d.name.clone(),
-                platform: d.platform.clone(),
-                paired_at: d.paired_at.clone(),
-                last_seen_at: d.last_seen_at.clone(),
-                online: online.contains(&d.id),
+            .map(|d| {
+                let active = clients
+                    .values()
+                    .filter(|c| c.device_id == d.id)
+                    .max_by_key(|c| c.connected_at);
+                let is_online = active.is_some() || online.contains(&d.id);
+                PairedDevicePublic {
+                    id: d.id.clone(),
+                    client_key: if d.client_key.trim().is_empty() {
+                        format!("dev-{}", d.id)
+                    } else {
+                        d.client_key.clone()
+                    },
+                    name: d.name.clone(),
+                    platform: d.platform.clone(),
+                    paired_at: d.paired_at.clone(),
+                    last_seen_at: d.last_seen_at.clone(),
+                    online: is_online,
+                    transport: active.map(|c| c.transport.clone()),
+                    peer_ip: active.map(|c| c.peer_ip.clone()),
+                }
             })
             .collect()
     }

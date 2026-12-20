@@ -383,6 +383,16 @@ class MuseHelmClient(
                 put("platform", "android")
                 put("clientKey", clientKeyProvider())
                 put(
+                    "transport",
+                    when (_transportMode.value) {
+                        TransportMode.USB -> "usb"
+                        TransportMode.LAN -> "lan"
+                        TransportMode.TAILSCALE -> "tailscale"
+                        TransportMode.REMOTE_WSS -> "remote"
+                        TransportMode.DISCONNECTED -> "unknown"
+                    },
+                )
+                put(
                     "capabilities",
                     JSONArray(
                         listOf(

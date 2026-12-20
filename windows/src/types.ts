@@ -1,4 +1,5 @@
 export type DevicePlatform = 'android' | 'web';
+export type ConnectionTransport = 'usb' | 'lan' | 'tailscale' | 'remote';
 export type CanvasOrientation = 'portrait' | 'landscape';
 
 export const DEFAULT_TEMPLATE_KEY = '__default__';
@@ -16,6 +17,8 @@ export interface PairedDevice {
   pairedAt: string;
   lastSeenAt: string;
   online?: boolean;
+  transport?: ConnectionTransport | null;
+  peerIp?: string | null;
 }
 
 export interface DeviceScreenInfo {

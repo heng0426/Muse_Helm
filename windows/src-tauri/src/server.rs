@@ -3,7 +3,8 @@ use crate::asr;
 use crate::audio;
 use crate::clipboard;
 use crate::config::{
-    save_config, CustomButton, DevicePlatform, PairedDevice, APP_VERSION, PROTOCOL_VERSION,
+    save_config, ConnectionTransport, CustomButton, DevicePlatform, PairedDevice, APP_VERSION,
+    PROTOCOL_VERSION,
 };
 use crate::discovery::list_local_ips;
 use crate::input;
@@ -171,6 +172,81 @@ fn is_proxied_request(headers: &HeaderMap) -> bool {
 
 fn is_direct_loopback(addr: SocketAddr, headers: &HeaderMap) -> bool {
     addr.ip().is_loopback() && !is_proxied_request(headers)
+}
+
+fn canonical_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(std::net::IpAddr::V4)
+            .unwrap_or(std::net::IpAddr::V6(v6)),
+        other => other,
+    }
+}
+
+fn is_tailscale_ip(ip: std::net::IpAddr) -> bool {
+    match canonical_ip(ip) {
+        std::net::IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 100 && (64..=127).contains(&b)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            segs[0] == 0xfd7a && segs[1] == 0x115c && segs[2] == 0xa1e0
+        }
+    }
+}
+
+fn is_private_lan_ip(ip: std::net::IpAddr) -> bool {
+    match canonical_ip(ip) {
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            let segs = v6.segments();
+            (segs[0] & 0xffc0) == 0xfe80 || (segs[0] & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+fn extract_forwarded_client_ip(headers: &HeaderMap) -> Option<String> {
+    if let Some(v) = headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(first) = v.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(first.to_string());
+        }
+    }
+    if let Some(v) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+fn classify_connection_transport(
+    addr: SocketAddr,
+    headers: &HeaderMap,
+) -> (ConnectionTransport, String) {
+    let ip = canonical_ip(addr.ip());
+    if is_proxied_request(headers) {
+        let peer = extract_forwarded_client_ip(headers).unwrap_or_else(|| ip.to_string());
+        return (ConnectionTransport::Remote, peer);
+    }
+    if ip.is_loopback() {
+        return (ConnectionTransport::Usb, ip.to_string());
+    }
+    if is_tailscale_ip(ip) {
+        return (ConnectionTransport::Tailscale, ip.to_string());
+    }
+    if is_private_lan_ip(ip) {
+        return (ConnectionTransport::Lan, ip.to_string());
+    }
+    (ConnectionTransport::Remote, ip.to_string())
 }
 
 fn resolve_authorized_device(
@@ -653,11 +729,13 @@ struct ConnectedClientMeta {
 }
 
 async fn ws_console_upgrade(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
     Query(q): Query<WsTokenQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
+    let (transport, peer_ip) = classify_connection_transport(addr, &headers);
     let token = extract_bearer_token(&headers)
         .or_else(|| q.token.filter(|s| !s.trim().is_empty()))
         .or_else(|| extract_cookie_token(&headers))
@@ -688,7 +766,15 @@ async fn ws_console_upgrade(
     };
 
     ws.on_upgrade(move |socket| {
-        handle_console_ws(socket, state, device_id, device_key, device_name)
+        handle_console_ws(
+            socket,
+            state,
+            device_id,
+            device_key,
+            device_name,
+            transport,
+            peer_ip,
+        )
     })
     .into_response()
 }
@@ -699,6 +785,8 @@ async fn handle_console_ws(
     device_id: String,
     device_key: String,
     device_name: String,
+    transport: ConnectionTransport,
+    peer_ip: String,
 ) {
     let conn_id = Uuid::new_v4().to_string();
     let (mut ws_tx, mut ws_rx) = socket.split();
@@ -710,6 +798,9 @@ async fn handle_console_ws(
         device_key: device_key.clone(),
         device_name: device_name.clone(),
         screen: None,
+        transport,
+        peer_ip,
+        connected_at: Utc::now().timestamp_millis(),
         tx: direct_tx.clone(),
     });
 
@@ -1094,6 +1185,14 @@ async fn handle_console_json(
                 .get("screen")
                 .and_then(|v| serde_json::from_value::<DeviceScreenInfo>(v.clone()).ok())
                 .filter(|s| s.width_dp > 100.0 && s.height_dp > 100.0 && s.aspect_ratio > 0.4);
+            let incoming_transport = payload
+                .get("transport")
+                .and_then(|v| v.as_str())
+                .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                    "tailscale" => Some(ConnectionTransport::Tailscale),
+                    "remote" | "remote_wss" => Some(ConnectionTransport::Remote),
+                    _ => None,
+                });
 
             if let Some(k) = incoming_key {
                 meta.device_key = k;
@@ -1105,13 +1204,24 @@ async fn handle_console_json(
                 meta.screen = Some(scr);
             }
 
+            let mut transport_changed = false;
             {
                 let mut clients = state.console_clients.write().unwrap();
                 if let Some(c) = clients.get_mut(&meta.conn_id) {
                     c.device_key = meta.device_key.clone();
                     c.device_name = meta.device_name.clone();
                     c.screen = meta.screen.clone();
+                    // Allow client hint to disambiguate local port-forwarders (e.g., tsnet inbound -> 127.0.0.1)
+                    if c.transport == ConnectionTransport::Usb {
+                        if let Some(hint) = incoming_transport {
+                            c.transport = hint;
+                            transport_changed = true;
+                        }
+                    }
                 }
+            }
+            if transport_changed {
+                state.emit_ui_event("devices-updated");
             }
 
             // Persist clientKey / deviceName / screen metadata if changed
@@ -2430,5 +2540,43 @@ mod tests {
             store.delete_entry(&img_id);
         }
         server_task.abort();
+    }
+
+    #[test]
+    fn classifies_connection_transports_accurately() {
+        let empty = HeaderMap::new();
+
+        let (t_usb, ip_usb) =
+            classify_connection_transport("127.0.0.1:51234".parse().unwrap(), &empty);
+        assert_eq!(t_usb, ConnectionTransport::Usb);
+        assert_eq!(ip_usb, "127.0.0.1");
+
+        let (t_lan, ip_lan) =
+            classify_connection_transport("192.168.5.20:43008".parse().unwrap(), &empty);
+        assert_eq!(t_lan, ConnectionTransport::Lan);
+        assert_eq!(ip_lan, "192.168.5.20");
+
+        let (t_ts4, ip_ts4) =
+            classify_connection_transport("100.79.240.109:49100".parse().unwrap(), &empty);
+        assert_eq!(t_ts4, ConnectionTransport::Tailscale);
+        assert_eq!(ip_ts4, "100.79.240.109");
+
+        let (t_ts4_mapped, ip_ts4_mapped) =
+            classify_connection_transport("[::ffff:100.108.6.16]:49100".parse().unwrap(), &empty);
+        assert_eq!(t_ts4_mapped, ConnectionTransport::Tailscale);
+        assert_eq!(ip_ts4_mapped, "100.108.6.16");
+
+        let (t_ts6, _) = classify_connection_transport(
+            "[fd7a:115c:a1e0::a346:740]:49100".parse().unwrap(),
+            &empty,
+        );
+        assert_eq!(t_ts6, ConnectionTransport::Tailscale);
+
+        let mut cf_headers = HeaderMap::new();
+        cf_headers.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.88"));
+        let (t_cf, ip_cf) =
+            classify_connection_transport("127.0.0.1:56638".parse().unwrap(), &cf_headers);
+        assert_eq!(t_cf, ConnectionTransport::Remote);
+        assert_eq!(ip_cf, "203.0.113.88");
     }
 }

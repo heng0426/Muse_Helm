@@ -3,6 +3,7 @@ import {
   BellRing,
   Cpu,
   Globe,
+  Network,
   RefreshCw,
   ShieldAlert,
   Smartphone,
@@ -12,7 +13,49 @@ import {
 } from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import type { AdbTunnelResult, DashboardPayload } from '@/types';
+import type {
+  AdbTunnelResult,
+  ConnectionTransport,
+  DashboardPayload,
+  DevicePlatform,
+} from '@/types';
+
+function renderTransportBadge(
+  transport: ConnectionTransport | null | undefined,
+  platform: DevicePlatform,
+) {
+  if (!transport) return null;
+  switch (transport) {
+    case 'tailscale':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+          <Network className="h-3 w-3" />
+          Tailscale
+        </span>
+      );
+    case 'lan':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+          <Wifi className="h-3 w-3" />
+          局域网
+        </span>
+      );
+    case 'usb':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+          <Usb className="h-3 w-3" />
+          {platform === 'web' ? '本机' : 'USB 隧道'}
+        </span>
+      );
+    case 'remote':
+      return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+          <Globe className="h-3 w-3" />
+          远程反代
+        </span>
+      );
+  }
+}
 
 interface ConnectViewProps {
   data: DashboardPayload;
@@ -103,11 +146,13 @@ export function ConnectView({
           <div className="mt-1.5 font-mono text-[15px] font-semibold tabular-nums">
             {data.endpoints.primaryIp}:{data.endpoints.port}
           </div>
-          {data.endpoints.tailscaleIp && (
-            <div className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
-              Tailscale: {data.endpoints.tailscaleIp}:{data.endpoints.port}
-            </div>
-          )}
+          {data.endpoints.tailscaleIp &&
+            data.endpoints.remoteUrl.replace(/^https?:\/\//i, '') !==
+              `${data.endpoints.tailscaleIp}:${data.endpoints.port}` && (
+              <div className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
+                Tailscale: {data.endpoints.tailscaleIp}:{data.endpoints.port}
+              </div>
+            )}
           {data.endpoints.remoteUrl && (
             <div className="mt-1 truncate font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
               {/^https?:\/\/(100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.|[^/]+\.ts\.net)/i.test(
@@ -258,13 +303,20 @@ export function ConnectView({
                     }`}
                   />
                   <div>
-                    <div className="flex items-center gap-2 text-[13px] font-medium">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
                       <span>{dev.name}</span>
                       <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
                         {dev.platform === 'android' ? 'Android' : 'Web'}
                       </span>
+                      {dev.online && renderTransportBadge(dev.transport, dev.platform)}
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)]">
+                      {dev.online && dev.peerIp ? (
+                        <>
+                          <span className="font-mono text-[var(--text-secondary)]">{dev.peerIp}</span>
+                          <span className="mx-1.5 opacity-50">·</span>
+                        </>
+                      ) : null}
                       最近活跃：{new Date(dev.lastSeenAt).toLocaleString()}
                     </div>
                   </div>

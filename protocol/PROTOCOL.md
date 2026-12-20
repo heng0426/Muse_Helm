@@ -33,7 +33,7 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 ### Client → Server (`type`)
 
 - `ping` `{ clientTs }`
-- `hello` `{ deviceName, platform, clientKey?, capabilities, screen?: { widthDp, heightDp, aspectRatio, orientation } }`
+- `hello` `{ deviceName, platform, clientKey?, transport?, capabilities, screen?: { widthDp, heightDp, aspectRatio, orientation } }`
 - `state.request` `{}`
 - `windows.list` `{}`
 - `window.focus` `{ hwnd: number, processName?: string }`
