@@ -17,10 +17,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,9 +31,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -186,8 +191,20 @@ fun DeckScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .then(
+                        if (isLandscape) {
+                            Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(
+                        start = if (isLandscape) 14.dp else 12.dp,
+                        end = if (isLandscape) 14.dp else 12.dp,
+                        top = if (isLandscape) 4.dp else 6.dp,
+                        bottom = 10.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 7.dp else 8.dp),
             ) {
                 // ---------------- SLIM STUDIO TOP HUD (or Immersive Reveal Handle) ----------------
                 if (hideChrome) {
@@ -216,10 +233,16 @@ fun DeckScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // Connection & Foreground Window Capsule
+                        // Connection & Foreground Window Capsule (compact bounded width in Landscape so all page tabs fit!)
                         Surface(
                             modifier = Modifier
-                                .weight(if (isLandscape) 1.05f else 1f)
+                                .then(
+                                    if (isLandscape) {
+                                        Modifier.widthIn(min = 126.dp, max = 182.dp)
+                                    } else {
+                                        Modifier.weight(1f)
+                                    },
+                                )
                                 .fillMaxHeight()
                                 .clip(CircleShape)
                                 .combinedClickable(
@@ -244,13 +267,13 @@ fun DeckScreen(
                             border = BorderStroke(1.dp, p.deckBorder),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 11.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.5.dp)
                                         .clip(CircleShape)
                                         .background(
                                             when (connState) {
@@ -268,12 +291,13 @@ fun DeckScreen(
                                         ConnectionState.CONNECTING -> "连接中..."
                                         else -> "连接电脑"
                                     },
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                                     color = p.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f, fill = !isLandscape),
                                 )
                                 if (connState == ConnectionState.CONNECTED && rttMs != null) {
                                     Text(
@@ -281,28 +305,61 @@ fun DeckScreen(
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = FontFamily.Monospace,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                                         color = p.accentPrimary,
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(p.pillTrack)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
                                     )
                                 }
                             }
                         }
 
-                        // Landscape Center: Scrollable Page Switcher right inside Top Bar to maximize canvas height!
-                        if (isLandscape && !editMode) {
-                            ScrollablePageBar(
-                                pages = pages,
-                                activePageId = activePage.id,
-                                onSelectPage = { vm.selectPage(it) },
-                                onLongPressBar = { showPageManager = true },
-                                modifier = Modifier.weight(1.4f).fillMaxHeight(),
-                            )
+                        // Landscape Center: Full-width Scrollable Page Switcher, or clear Editing Page Indicator in Edit Mode!
+                        if (isLandscape) {
+                            if (editMode) {
+                                Surface(
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    shape = CircleShape,
+                                    color = p.accentPrimary.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.35f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DashboardCustomize,
+                                            contentDescription = null,
+                                            tint = p.accentPrimary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "编辑「${activePage.name}」· 拖动移动 · 拖右下角缩放",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                            color = p.accentPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            } else {
+                                ScrollablePageBar(
+                                    pages = pages,
+                                    activePageId = activePage.id,
+                                    onSelectPage = { vm.selectPage(it) },
+                                    onLongPressBar = { showPageManager = true },
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                )
+                            }
                         }
 
-                        // Right Action Buttons: Auto-Switch Toggle, Layout Edit Toggle, Standby, Settings
+                        // Right Action Buttons: Auto-Switch Toggle, Layout Edit Toggle (hidden in edit mode since bottom bar has 完成), Standby, Settings
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -313,12 +370,14 @@ fun DeckScreen(
                                 active = snap.autoSwitchPages,
                                 onClick = { vm.setAutoSwitchPages(!snap.autoSwitchPages) },
                             )
-                            TopCircleButton(
-                                icon = if (editMode) Icons.Rounded.Check else Icons.Rounded.DashboardCustomize,
-                                contentDescription = if (editMode) "完成编辑" else "编辑布局",
-                                active = editMode,
-                                onClick = { vm.toggleEditMode() },
-                            )
+                            if (!editMode) {
+                                TopCircleButton(
+                                    icon = Icons.Rounded.DashboardCustomize,
+                                    contentDescription = "编辑布局",
+                                    active = false,
+                                    onClick = { vm.toggleEditMode(true) },
+                                )
+                            }
                             if (activePage.immersive && immersiveChromeRevealed && !editMode) {
                                 TopCircleButton(
                                     icon = Icons.Rounded.KeyboardArrowUp,
@@ -380,12 +439,12 @@ fun DeckScreen(
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = CircleShape,
                         color = p.deckElevated,
-                        border = BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.4f)),
+                        border = BorderStroke(1.dp, p.deckBorder),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             EditBarAction(
                                 icon = Icons.Rounded.AddCircleOutline,
@@ -396,7 +455,7 @@ fun DeckScreen(
                             EditBarAction(
                                 icon = Icons.Rounded.Layers,
                                 label = "页面/同步",
-                                tint = p.accentSecondary,
+                                tint = p.inkPrimary,
                                 onClick = { showPageManager = true },
                             )
                             EditBarAction(
@@ -405,12 +464,25 @@ fun DeckScreen(
                                 tint = p.inkSecondary,
                                 onClick = { vm.resetCurrentPageToFactory(activePage.id) },
                             )
-                            EditBarAction(
-                                icon = Icons.Rounded.CheckCircle,
-                                label = "完成",
-                                tint = p.accentMint,
-                                onClick = { vm.toggleEditMode(false) },
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(p.accentPrimary)
+                                    .clickable { vm.toggleEditMode(false) }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Check, contentDescription = "完成", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "完成",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 } else if (!hideChrome && !isLandscape) {
@@ -663,9 +735,10 @@ fun DeckScreen(
 }
 
 /**
- * Scrollable Page Pill Switcher:
- * - Cleanly supports 5+ pages without squishing labels.
- * - Long-pressing the bar opens Page Manager & Multi-Device Sync directly.
+ * Auto-Scrolling Page Pill Switcher:
+ * - Always keeps the active tab scrolled fully into view (never clipped in half!).
+ * - Renders soft edge fade masks whenever more tabs exist off-screen.
+ * - Long-pressing opens Page Manager & Multi-Device Sync directly.
  */
 @Composable
 private fun ScrollablePageBar(
@@ -676,61 +749,117 @@ private fun ScrollablePageBar(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalExpressivePalette.current
-    Row(
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    val activeIdx = pages.indexOfFirst { it.id == activePageId }
+    val showLeftFade by remember { derivedStateOf { listState.canScrollBackward } }
+    val showRightFade by remember { derivedStateOf { listState.canScrollForward } }
+    val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+
+    LaunchedEffect(activeIdx, pages.size) {
+        if (activeIdx >= 0) {
+            val info = listState.layoutInfo
+            val target = info.visibleItemsInfo.firstOrNull { it.index == activeIdx }
+            val edgeClearPx = with(density) { 26.dp.roundToPx() }
+            val fullyClear = target != null &&
+                target.offset >= edgeClearPx &&
+                (target.offset + target.size) <= (info.viewportEndOffset - edgeClearPx)
+            if (!fullyClear) {
+                val viewport = info.viewportEndOffset - info.viewportStartOffset
+                val itemW = target?.size ?: with(density) { 88.dp.roundToPx() }
+                val centerOffset = if (viewport > 0) -((viewport - itemW) / 2).coerceAtLeast(0) else 0
+                listState.animateScrollToItem(activeIdx, centerOffset)
+            }
+        }
+    }
+
+    Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(p.pillTrack)
-            .border(1.dp, p.deckBorder.copy(alpha = 0.75f), CircleShape)
+            .background(p.deckSurface.copy(alpha = 0.92f))
+            .border(1.dp, p.deckBorder.copy(alpha = 0.55f), CircleShape)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {},
                 onLongClick = onLongPressBar,
-            )
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ),
     ) {
-        pages.forEach { page ->
-            val active = page.id == activePageId
-            val bg by animateColorAsState(
-                targetValue = if (active) p.accentPrimary else Color.Transparent,
-                animationSpec = ExpressiveMotion.snappy(),
-                label = "pageTabBg",
-            )
-            val fg by animateColorAsState(
-                targetValue = if (active) Color.White else p.pillIdleInk,
-                animationSpec = tween(140),
-                label = "pageTabFg",
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(bg)
-                    .combinedClickable(
-                        onClick = { onSelectPage(page.id) },
-                        onLongClick = onLongPressBar,
+        LazyRow(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(pages, key = { it.id }) { page ->
+                val active = page.id == activePageId
+                val bg by animateColorAsState(
+                    targetValue = if (active) p.accentPrimary else Color.Transparent,
+                    animationSpec = ExpressiveMotion.snappy(),
+                    label = "pageTabBg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (active) Color.White else p.pillIdleInk,
+                    animationSpec = tween(140),
+                    label = "pageTabFg",
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(bg)
+                        .combinedClickable(
+                            onClick = { onSelectPage(page.id) },
+                            onLongClick = onLongPressBar,
+                        )
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = semanticIcon(page.icon),
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(14.dp),
                     )
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Icon(
-                    imageVector = semanticIcon(page.icon),
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    text = page.name,
-                    color = fg,
-                    fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                    maxLines = 1,
-                )
+                    Text(
+                        text = page.name,
+                        color = fg,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                        style = tightStyle,
+                        maxLines = 1,
+                    )
+                }
             }
+        }
+
+        if (showLeftFade) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(22.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(p.deckSurface.copy(alpha = 0.96f), Color.Transparent),
+                        ),
+                    ),
+            )
+        }
+        if (showRightFade) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(22.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, p.deckSurface.copy(alpha = 0.96f)),
+                        ),
+                    ),
+            )
         }
     }
 }

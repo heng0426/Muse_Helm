@@ -185,6 +185,7 @@ export function WidgetPreviewCard({
         Boolean(cfg.showHistory) ||
         (orientation === 'portrait' ? widget.h >= 5 : widget.w >= 6 && widget.h >= 4);
       const isCompact = widget.h <= 1 || (orientation === 'portrait' && widget.h <= 2);
+      const showControls = cfg.showControls !== false;
 
       if (isExpanded) {
         const isWide = orientation === 'landscape' && widget.w >= 6;
@@ -246,9 +247,9 @@ export function WidgetPreviewCard({
       if (isCompact) {
         return (
           <div
-            className={`flex h-full w-full flex-col justify-between rounded-[15px] border p-1.5 ${surface}`}
+            className={`flex h-full w-full flex-col justify-between gap-1 rounded-[15px] border p-1.5 ${surface}`}
           >
-            {widget.h >= 2 && (
+            {showControls && widget.h >= 2 && (
               <div className="flex items-center justify-between px-1 text-[8px]">
                 <span className="flex items-center gap-1 font-semibold">
                   <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" />
@@ -275,9 +276,11 @@ export function WidgetPreviewCard({
                   ))}
                 </div>
               </div>
-              <div className={`flex h-full w-7 items-center justify-center rounded-[10px] ${recessed}`}>
-                <Keyboard className="h-3 w-3" />
-              </div>
+              {showControls && (
+                <div className={`flex h-full w-7 items-center justify-center rounded-[10px] ${recessed}`}>
+                  <Keyboard className="h-3 w-3" />
+                </div>
+              )}
             </div>
           </div>
         );
@@ -299,17 +302,19 @@ export function WidgetPreviewCard({
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-1 text-center text-[8px] font-semibold">
-            <span className="rounded-lg bg-indigo-500 py-1 text-white">回车</span>
-            <span className={`rounded-lg py-1 ${recessed}`}>草稿</span>
-          </div>
+          {showControls && (
+            <div className="grid grid-cols-2 gap-1 text-center text-[8px] font-semibold">
+              <span className="rounded-lg bg-indigo-500 py-1 text-white">回车</span>
+              <span className={`rounded-lg py-1 ${recessed}`}>草稿</span>
+            </div>
+          )}
         </div>
       );
     }
 
     case 'trackpad': {
       const isMouse = cfg.defaultMode === 'mouse';
-      const showKeys = cfg.showBottomKeys !== false && widget.h >= 4;
+      const showKeys = cfg.showBottomKeys !== false;
       return (
         <div
           className={`flex h-full w-full flex-col gap-1.5 rounded-[16px] border p-1.5 ${surface}`}
@@ -589,9 +594,11 @@ export function WidgetPreviewCard({
     }
 
     case 'system_hud': {
+      const cpu = Math.min(100, Math.max(0, Math.round(hud.cpuPercent)));
+      const ram = Math.min(100, Math.max(0, Math.round(hud.memoryPercent)));
       return (
         <div
-          className={`flex h-full w-full flex-col justify-center gap-1 rounded-[14px] border px-2.5 py-1.5 ${surface}`}
+          className={`flex h-full w-full flex-col justify-center gap-1.5 rounded-[14px] border px-2.5 py-1.5 ${surface}`}
         >
           <div className="flex items-center justify-between gap-1">
             <span className="flex min-w-0 items-center gap-1 text-[9px] font-bold">
@@ -602,11 +609,27 @@ export function WidgetPreviewCard({
               12ms
             </span>
           </div>
-          <div className="flex items-center gap-2 font-mono text-[8px] opacity-80">
-            <span className="flex items-center gap-0.5">
-              <Cpu className="h-2.5 w-2.5" /> CPU {Math.round(hud.cpuPercent)}%
-            </span>
-            <span>RAM {Math.round(hud.memoryPercent)}%</span>
+          <div className="grid grid-cols-2 gap-1.5 font-mono text-[7.5px]">
+            <div className={`rounded-lg px-1.5 py-1 ${recessed}`}>
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-0.5 opacity-75">
+                  <Cpu className="h-2.5 w-2.5" /> CPU
+                </span>
+                <span className="font-bold">{cpu}%</span>
+              </div>
+              <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+                <div className="h-full rounded-full bg-indigo-500" style={{ width: `${Math.max(4, cpu)}%` }} />
+              </div>
+            </div>
+            <div className={`rounded-lg px-1.5 py-1 ${recessed}`}>
+              <div className="flex items-center justify-between">
+                <span className="opacity-75">RAM</span>
+                <span className="font-bold">{ram}%</span>
+              </div>
+              <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+                <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.max(4, ram)}%` }} />
+              </div>
+            </div>
           </div>
         </div>
       );

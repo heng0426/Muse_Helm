@@ -216,7 +216,7 @@ object GridMath {
                     listOf(
                         w("vc-l-voice", WidgetType.VOICE_PAD, 0, 0, 3, 6, """{"showControls":true}"""),
                         w("vc-l-macros", WidgetType.MACRO_GRID, 3, 0, 5, 6, """{"groupId":"vibe-coding"}"""),
-                        w("vc-l-pad", WidgetType.TRACKPAD, 8, 0, 4, 5, """{"defaultMode":"cursor","showBottomKeys":true}"""),
+                        w("vc-l-pad", WidgetType.TRACKPAD, 8, 0, 4, 5, """{"defaultMode":"cursor","showBottomKeys":false}"""),
                         w("vc-l-cursor", WidgetType.CURSOR_BAR, 8, 5, 4, 1, stdKeys),
                     ),
                 ),
@@ -231,8 +231,8 @@ object GridMath {
                     listOf(
                         w("md-p-player", WidgetType.MEDIA_PLAYER, 0, 0, 4, 4, """{"showSourcePills":true}"""),
                         w("md-p-vol", WidgetType.MASTER_VOLUME, 0, 4, 4, 1),
-                        w("md-p-mixer", WidgetType.APP_MIXER, 0, 5, 4, 3),
-                        w("md-p-macros", WidgetType.MACRO_GRID, 0, 8, 4, 2, """{"groupId":"media-chill","columns":3}"""),
+                        w("md-p-mixer", WidgetType.APP_MIXER, 0, 5, 4, 2),
+                        w("md-p-macros", WidgetType.MACRO_GRID, 0, 7, 4, 3, """{"groupId":"media-chill","columns":3}"""),
                     ),
                 ),
                 landscape = PageCanvas(

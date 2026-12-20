@@ -156,6 +156,8 @@ fun WidgetConfigSheet(
             when (draft.type) {
                 WidgetType.MACRO_GRID -> {
                     val curGroup = draft.cfgString("groupId", macroGroups.firstOrNull()?.id.orEmpty())
+                    val curCols = draft.cfgIntOrNull("columns")
+                    val showHeader = draft.cfgBool("showHeader", false)
                     Text("选择绑定的共享按键组", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.inkSecondary)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         macroGroups.forEach { grp ->
@@ -169,6 +171,31 @@ fun WidgetConfigSheet(
                                 },
                             )
                         }
+                    }
+                    Text("按键列数", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.inkSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(null to "自动", 1 to "1 列", 2 to "2 列", 3 to "3 列", 4 to "4 列").forEach { (col, lbl) ->
+                            TactileToggleChip(
+                                label = lbl,
+                                active = curCols == col,
+                                onClick = {
+                                    draft = draft.withPatchedConfig {
+                                        if (col == null) put("columns", "auto") else put("columns", col)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("显示按键组标题栏", fontSize = 13.5.sp, color = p.inkPrimary)
+                        Switch(
+                            checked = showHeader,
+                            onCheckedChange = { v -> draft = draft.withPatchedConfig { put("showHeader", v) } },
+                        )
                     }
                 }
 
@@ -233,6 +260,7 @@ fun WidgetConfigSheet(
 
                 WidgetType.VOICE_PAD -> {
                     val showHist = draft.cfgBool("showHistory", false)
+                    val showCtrls = draft.cfgBool("showControls", true)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -246,10 +274,24 @@ fun WidgetConfigSheet(
                             },
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("显示回车 / 草稿 / 输入法开关", fontSize = 13.5.sp, color = p.inkPrimary)
+                        Switch(
+                            checked = showCtrls,
+                            onCheckedChange = { v ->
+                                draft = draft.withPatchedConfig { put("showControls", v) }
+                            },
+                        )
+                    }
                 }
 
                 WidgetType.TRACKPAD -> {
                     val isMouse = draft.cfgString("defaultMode", "cursor") == "mouse"
+                    val showBottomKeys = draft.cfgBool("showBottomKeys", true)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TactileToggleChip(
                             label = "默认文字光标",
@@ -260,6 +302,36 @@ fun WidgetConfigSheet(
                             label = "默认顺滑鼠标",
                             active = isMouse,
                             onClick = { draft = draft.withPatchedConfig { put("defaultMode", "mouse") } },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("显示底部实体左/右键条", fontSize = 13.5.sp, color = p.inkPrimary)
+                        Switch(
+                            checked = showBottomKeys,
+                            onCheckedChange = { v ->
+                                draft = draft.withPatchedConfig { put("showBottomKeys", v) }
+                            },
+                        )
+                    }
+                }
+
+                WidgetType.MEDIA_PLAYER -> {
+                    val showPills = draft.cfgBool("showSourcePills", true)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("显示多源媒体切换胶囊", fontSize = 13.5.sp, color = p.inkPrimary)
+                        Switch(
+                            checked = showPills,
+                            onCheckedChange = { v ->
+                                draft = draft.withPatchedConfig { put("showSourcePills", v) }
+                            },
                         )
                     }
                 }
