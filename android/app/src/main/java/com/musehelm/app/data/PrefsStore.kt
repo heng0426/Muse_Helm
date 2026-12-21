@@ -133,6 +133,14 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("clipboard_sync_images", true)
         set(v) = prefs.edit().putBoolean("clipboard_sync_images", v).apply()
 
+    var keepAliveAutoStartConfirmed: Boolean
+        get() = prefs.getBoolean("keep_alive_autostart_confirmed", false)
+        set(v) = prefs.edit().putBoolean("keep_alive_autostart_confirmed", v).apply()
+
+    var keepAliveGuideDismissed: Boolean
+        get() = prefs.getBoolean("keep_alive_guide_dismissed", false)
+        set(v) = prefs.edit().putBoolean("keep_alive_guide_dismissed", v).apply()
+
     fun hasCredentials(): Boolean = token.isNotBlank()
 
     fun clearToken() {

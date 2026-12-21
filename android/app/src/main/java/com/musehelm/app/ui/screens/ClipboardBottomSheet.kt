@@ -3,10 +3,28 @@
 package com.musehelm.app.ui.screens
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,6 +41,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +56,10 @@ import com.musehelm.app.model.ClipboardConfig
 import com.musehelm.app.model.ClipboardEntry
 import com.musehelm.app.model.ClipboardPeerInfo
 import com.musehelm.app.model.FileTransferConfig
+import com.musehelm.app.ui.components.CapsuleTabItem
+import com.musehelm.app.ui.components.CompactCircleIconButton
+import com.musehelm.app.ui.components.SlidingCapsuleBar
+import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -82,13 +106,26 @@ fun ClipboardBottomSheet(
     onShareFile: (FileTransferRow) -> Unit,
     onSaveFileToGallery: (FileTransferRow) -> Unit,
     onLoadFileThumbnail: suspend (String) -> ImageBitmap?,
+    onOpenConnect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
-    var showAdvanced by remember { mutableStateOf(false) }
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var showClipOptions by remember { mutableStateOf(false) }
+    var showFileOptions by remember { mutableStateOf(false) }
     var previewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var confirmClearKind by remember { mutableStateOf<Int?>(null) } // 0 = clipboard, 1 = files
+
+    LaunchedEffect(localEnabled) {
+        if (!localEnabled) showClipOptions = false
+    }
+    LaunchedEffect(fileConfig.enabled, connected) {
+        if (!fileConfig.enabled || !connected) showFileOptions = false
+    }
+
+    val showHeaderOptionsBtn = (activeTab == 0 && localEnabled) || (activeTab == 1 && connected && fileConfig.enabled)
+    val optionsExpanded = if (activeTab == 0) showClipOptions else showFileOptions
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -106,287 +143,178 @@ fun ClipboardBottomSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header row: dual sub-tab switcher + clipboard quick controls
+            // Unified Header: Spring Sliding Dual Tab + Symmetric Options/Switch Controls (zero layout jump)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(p.pillTrack)
-                        .padding(3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    val clipSelected = activeTab == 0
-                    val fileSelected = activeTab == 1
-                    Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (clipSelected) p.deckSurface else Color.Transparent,
-                        modifier = Modifier.clickable { activeTab = 0 },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentPaste,
-                                contentDescription = null,
-                                tint = if (clipSelected) p.accentPrimary else p.inkSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "剪贴板",
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (clipSelected) p.inkPrimary else p.inkSecondary,
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(11.dp),
-                        color = if (fileSelected) p.deckSurface else Color.Transparent,
-                        modifier = Modifier.clickable { activeTab = 1 },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.UploadFile,
-                                contentDescription = null,
-                                tint = if (fileSelected) p.accentPrimary else p.inkSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = if (pendingFileCount > 0) "文件 ($pendingFileCount)" else "文件",
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (fileSelected) p.inkPrimary else p.inkSecondary,
-                            )
-                        }
-                    }
-                }
-                if (activeTab == 0) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        IconButton(onClick = { showAdvanced = !showAdvanced }) {
-                            Icon(
-                                imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
-                                contentDescription = "同步选项",
-                                tint = if (showAdvanced) p.accentPrimary else p.inkSecondary,
-                            )
-                        }
-                        Switch(
-                            checked = localEnabled,
-                            onCheckedChange = onToggleLocalEnabled,
-                        )
-                    }
-                }
-            }
-
-            if (activeTab == 1) {
-                FileTransferTabContent(
-                    connected = connected,
-                    config = fileConfig,
-                    rows = fileRows,
-                    onToggleEnabled = onToggleFileEnabled,
-                    onToggleAutoOffer = onToggleFileAutoOffer,
-                    onChangeThresholdMb = onChangeFileThresholdMb,
-                    onPickAndSendFiles = onPickAndSendFiles,
-                    onAcceptItem = onAcceptFileItem,
-                    onRejectItem = onRejectFileItem,
-                    onCancelItem = onCancelFileItem,
-                    onDeleteItem = onDeleteFileItem,
-                    onClearHistory = onClearFileHistory,
-                    onOpenFile = onOpenFile,
-                    onShareFile = onShareFile,
-                    onSaveToGallery = onSaveFileToGallery,
-                    onLoadThumbnail = onLoadFileThumbnail,
+                SlidingCapsuleBar(
+                    items = listOf(
+                        CapsuleTabItem("clip", "剪贴板", Icons.Rounded.ContentPaste),
+                        CapsuleTabItem("files", "文件", Icons.Rounded.UploadFile, badgeCount = pendingFileCount),
+                    ),
+                    selectedId = if (activeTab == 0) "clip" else "files",
+                    onSelect = { activeTab = if (it == "clip") 0 else 1 },
+                    modifier = Modifier.weight(1f),
+                    height = 40.dp,
                 )
-            } else {
 
-            if (connected && !serverConfig.enabled) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = p.accentCoral.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, p.accentCoral.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth(),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    AnimatedVisibility(
+                        visible = showHeaderOptionsBtn,
+                        enter = expandHorizontally(ExpressiveMotion.snappy()) + fadeIn(tween(150)),
+                        exit = shrinkHorizontally(ExpressiveMotion.snappy()) + fadeOut(tween(120)),
                     ) {
-                        Text(
-                            text = "电脑端剪贴板总开关已暂停",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = p.inkPrimary,
-                        )
-                        FilledTonalButton(
-                            onClick = onEnableServerClipboard,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text("立即开启", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // Primary action bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = onPushPhoneClipboard,
-                    enabled = !busy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Upload,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (busy) "正在同步..." else "推送本机剪贴板",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                if (entries.isNotEmpty() && connected) {
-                    FilledTonalIconButton(
-                        onClick = onClearHistory,
-                        modifier = Modifier.size(46.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = "清空历史",
-                            tint = p.accentDanger,
-                        )
-                    }
-                }
-            }
-
-            if (connected && peers.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = p.deckSurface,
-                    border = BorderStroke(1.dp, p.deckBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        ClipboardRouteRow(
-                            label = "推给",
-                            peers = peers,
-                            enabled = localEnabled && serverConfig.enabled,
-                            isPushRow = true,
-                            onToggle = { peer ->
-                                if (peer.pushTo) onSetPeerRoute(peer.deviceKey, false, null)
-                                else onSetPeerRoute(peer.deviceKey, true, null)
-                            },
-                        )
-                        ClipboardRouteRow(
-                            label = "接收",
-                            peers = peers,
-                            enabled = localEnabled && serverConfig.enabled,
-                            isPushRow = false,
-                            onToggle = { peer ->
-                                if (peer.acceptFrom) onSetPeerRoute(peer.deviceKey, null, false)
-                                else onSetPeerRoute(peer.deviceKey, null, true)
+                        CompactCircleIconButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = if (activeTab == 0) "剪贴板选项" else "传输选项",
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            containerColor = if (optionsExpanded) p.accentPrimary.copy(alpha = 0.16f) else p.pillTrack,
+                            contentColor = if (optionsExpanded) p.accentPrimary else p.inkSecondary,
+                            border = if (optionsExpanded) BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.45f)) else null,
+                            iconRotationDegrees = if (optionsExpanded) 90f else 0f,
+                            onClick = {
+                                if (activeTab == 0) showClipOptions = !showClipOptions
+                                else showFileOptions = !showFileOptions
                             },
                         )
                     }
-                }
-            }
 
-            // Optional granular switches
-            if (showAdvanced) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = p.deckSurface,
-                    border = BorderStroke(1.dp, p.deckBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ClipboardSwitchRow(
-                            title = "自动写入收到的内容",
-                            checked = autoReceive,
-                            enabled = localEnabled,
-                            onCheckedChange = onToggleAutoReceive,
-                        )
-                        ClipboardSwitchRow(
-                            title = "切回前台自动同步本机剪贴板",
-                            checked = autoPushForeground,
-                            enabled = localEnabled,
-                            onCheckedChange = onToggleAutoPushForeground,
-                        )
-                        ClipboardSwitchRow(
-                            title = "同步图片（≤${serverConfig.maxImageMb}MB）",
-                            checked = syncImages,
-                            enabled = localEnabled,
-                            onCheckedChange = onToggleSyncImages,
-                        )
-                    }
-                }
-            }
-
-            // History list
-            if (entries.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (connected) "暂无历史，电脑复制或手机推送后将显示在这里" else "连接电脑后查看跨设备剪贴板历史",
-                        fontSize = 13.sp,
-                        color = p.inkMuted,
+                    Switch(
+                        checked = if (activeTab == 0) localEnabled else fileConfig.enabled,
+                        enabled = if (activeTab == 0) true else connected,
+                        onCheckedChange = { checked ->
+                            if (activeTab == 0) onToggleLocalEnabled(checked)
+                            else onToggleFileEnabled(checked)
+                        },
                     )
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+            }
+
+            // Direction-aware Animated Tab Body
+            AnimatedContent(
+                targetState = activeTab,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                transitionSpec = {
+                    val dir = if (targetState > initialState) 1 else -1
+                    (slideInHorizontally(animationSpec = ExpressiveMotion.pillSlide()) { (it / 6) * dir } +
+                        fadeIn(tween(180)))
+                        .togetherWith(
+                            slideOutHorizontally(animationSpec = tween(150)) { -(it / 6) * dir } +
+                                fadeOut(tween(120)),
+                        )
+                },
+                label = "clipFilesTabSwitch",
+            ) { tab ->
+                Column(
+                    modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp),
                 ) {
-                    items(entries, key = { it.id }) { entry ->
-                        ClipboardEntryCard(
-                            entry = entry,
+                    if (tab == 1) {
+                        FileTransferTabContent(
                             connected = connected,
+                            config = fileConfig,
+                            rows = fileRows,
+                            showOptions = showFileOptions,
+                            onToggleEnabled = onToggleFileEnabled,
+                            onToggleAutoOffer = onToggleFileAutoOffer,
+                            onChangeThresholdMb = onChangeFileThresholdMb,
+                            onPickAndSendFiles = onPickAndSendFiles,
+                            onAcceptItem = onAcceptFileItem,
+                            onRejectItem = onRejectFileItem,
+                            onCancelItem = onCancelFileItem,
+                            onDeleteItem = onDeleteFileItem,
+                            onRequestClearHistory = { confirmClearKind = 1 },
+                            onOpenFile = onOpenFile,
+                            onShareFile = onShareFile,
+                            onSaveToGallery = onSaveFileToGallery,
+                            onLoadThumbnail = onLoadFileThumbnail,
+                            onOpenConnect = onOpenConnect,
+                        )
+                    } else {
+                        ClipboardTabContent(
+                            connected = connected,
+                            serverConfig = serverConfig,
+                            entries = entries,
+                            peers = peers,
+                            localEnabled = localEnabled,
+                            autoReceive = autoReceive,
+                            autoPushForeground = autoPushForeground,
+                            syncImages = syncImages,
+                            busy = busy,
+                            showOptions = showClipOptions,
+                            onToggleLocalEnabled = onToggleLocalEnabled,
+                            onToggleAutoReceive = onToggleAutoReceive,
+                            onToggleAutoPushForeground = onToggleAutoPushForeground,
+                            onToggleSyncImages = onToggleSyncImages,
+                            onSetPeerRoute = onSetPeerRoute,
+                            onEnableServerClipboard = onEnableServerClipboard,
+                            onPushPhoneClipboard = onPushPhoneClipboard,
+                            onCopyToPhone = onCopyToPhone,
+                            onPushEntryToPc = onPushEntryToPc,
+                            onDeleteEntry = onDeleteEntry,
+                            onRequestClearHistory = { confirmClearKind = 0 },
                             onLoadImageFile = onLoadImageFile,
                             onPreviewImage = { previewBitmap = it },
-                            onCopyToPhone = { onCopyToPhone(entry) },
-                            onPushToPc = { onPushEntryToPc(entry) },
-                            onDelete = { onDeleteEntry(entry.id) },
+                            onOpenConnect = onOpenConnect,
                         )
                     }
                 }
             }
-            }
         }
+    }
+
+    // Clear Confirmation Dialog (prevents accidental one-tap wipe)
+    confirmClearKind?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { confirmClearKind = null },
+            containerColor = p.deckElevated,
+            title = {
+                Text(
+                    text = if (kind == 0) "清空剪贴板历史？" else "清空文件传输记录？",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = p.inkPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = if (kind == 0) {
+                        "将清除当前设备可见的跨设备剪贴板历史记录。"
+                    } else {
+                        "仅清除传输列表记录，不会删除已保存到手机的文件。"
+                    },
+                    fontSize = 13.sp,
+                    color = p.inkSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmClearKind = null
+                        if (kind == 0) onClearHistory() else onClearFileHistory()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = p.accentDanger),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("清空", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearKind = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     // Full-screen image lightbox
@@ -399,7 +327,11 @@ fun ClipboardBottomSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.88f))
-                    .clickable { previewBitmap = null }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { previewBitmap = null },
+                    )
                     .padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -417,10 +349,368 @@ fun ClipboardBottomSheet(
 }
 
 @Composable
+private fun ColumnScope.ClipboardTabContent(
+    connected: Boolean,
+    serverConfig: ClipboardConfig,
+    entries: List<ClipboardEntry>,
+    peers: List<ClipboardPeerInfo>,
+    localEnabled: Boolean,
+    autoReceive: Boolean,
+    autoPushForeground: Boolean,
+    syncImages: Boolean,
+    busy: Boolean,
+    showOptions: Boolean,
+    onToggleLocalEnabled: (Boolean) -> Unit,
+    onToggleAutoReceive: (Boolean) -> Unit,
+    onToggleAutoPushForeground: (Boolean) -> Unit,
+    onToggleSyncImages: (Boolean) -> Unit,
+    onSetPeerRoute: (peerKey: String, pushTo: Boolean?, acceptFrom: Boolean?) -> Unit,
+    onEnableServerClipboard: () -> Unit,
+    onPushPhoneClipboard: () -> Unit,
+    onCopyToPhone: (ClipboardEntry) -> Unit,
+    onPushEntryToPc: (ClipboardEntry) -> Unit,
+    onDeleteEntry: (String) -> Unit,
+    onRequestClearHistory: () -> Unit,
+    onLoadImageFile: suspend (ClipboardEntry) -> File?,
+    onPreviewImage: (ImageBitmap) -> Unit,
+    onOpenConnect: () -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    val canSyncNow = connected && localEnabled && serverConfig.enabled
+
+    // Mutually exclusive status banner when sync is unavailable
+    val bannerState = when {
+        !localEnabled -> 1 // Local paused
+        !connected -> 2    // Disconnected
+        !serverConfig.enabled -> 3 // Server paused
+        else -> 0
+    }
+    AnimatedVisibility(
+        visible = bannerState != 0,
+        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
+        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+    ) {
+        when (bannerState) {
+            1 -> SheetStatusBanner(
+                icon = Icons.Rounded.PauseCircleOutline,
+                message = "本机剪贴板同步已暂停",
+                accent = p.inkSecondary,
+                actionLabel = "开启",
+                onAction = { onToggleLocalEnabled(true) },
+            )
+            2 -> SheetStatusBanner(
+                icon = Icons.Rounded.LinkOff,
+                message = "尚未连接到电脑",
+                accent = p.accentCoral,
+                actionLabel = "去连接",
+                onAction = onOpenConnect,
+            )
+            3 -> SheetStatusBanner(
+                icon = Icons.Rounded.DesktopAccessDisabled,
+                message = "电脑端剪贴板总开关已暂停",
+                accent = p.accentCoral,
+                actionLabel = "立即开启",
+                onAction = onEnableServerClipboard,
+            )
+        }
+    }
+
+    // Collapsible granular sync options (auto-hidden whenever localEnabled is false)
+    AnimatedVisibility(
+        visible = localEnabled && showOptions,
+        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
+        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+    ) {
+        val shape = RoundedCornerShape(18.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(p.deckSurface)
+                .border(1.dp, p.deckBorder, shape),
+        ) {
+            ClipboardSwitchRow(
+                title = "自动写入收到的内容",
+                checked = autoReceive,
+                onCheckedChange = onToggleAutoReceive,
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                thickness = 0.8.dp,
+                color = p.deckBorder.copy(alpha = 0.55f),
+            )
+            ClipboardSwitchRow(
+                title = "切回前台自动同步本机剪贴板",
+                checked = autoPushForeground,
+                onCheckedChange = onToggleAutoPushForeground,
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                thickness = 0.8.dp,
+                color = p.deckBorder.copy(alpha = 0.55f),
+            )
+            ClipboardSwitchRow(
+                title = "同步图片（≤${serverConfig.maxImageMb}MB）",
+                checked = syncImages,
+                onCheckedChange = onToggleSyncImages,
+            )
+        }
+    }
+
+    // Primary push action bar: smoothly hidden when clipboard sync is paused or disconnected
+    AnimatedVisibility(
+        visible = canSyncNow,
+        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
+        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = onPushPhoneClipboard,
+                enabled = !busy,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Upload,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (busy) "正在同步..." else "推送本机剪贴板",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            AnimatedVisibility(
+                visible = entries.isNotEmpty(),
+                enter = expandHorizontally(ExpressiveMotion.snappy()) + fadeIn(tween(150)),
+                exit = shrinkHorizontally(ExpressiveMotion.snappy()) + fadeOut(tween(120)),
+            ) {
+                BoundedTonalSquareButton(
+                    icon = Icons.Rounded.DeleteSweep,
+                    contentDescription = "清空历史",
+                    tint = p.accentDanger,
+                    onClick = onRequestClearHistory,
+                )
+            }
+        }
+    }
+
+    // Peer bidirectional routing card: smoothly hidden when clipboard sync is paused or disconnected
+    AnimatedVisibility(
+        visible = canSyncNow && peers.isNotEmpty(),
+        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(190)),
+        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = p.deckSurface,
+            border = BorderStroke(1.dp, p.deckBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ClipboardRouteRow(
+                    label = "推给",
+                    peers = peers,
+                    isPushRow = true,
+                    onToggle = { peer ->
+                        onSetPeerRoute(peer.deviceKey, !peer.pushTo, null)
+                    },
+                )
+                ClipboardRouteRow(
+                    label = "接收",
+                    peers = peers,
+                    isPushRow = false,
+                    onToggle = { peer ->
+                        onSetPeerRoute(peer.deviceKey, null, !peer.acceptFrom)
+                    },
+                )
+            }
+        }
+    }
+
+    // History list or empty state
+    if (entries.isEmpty()) {
+        SheetEmptyState(
+            icon = if (!localEnabled) Icons.Rounded.ContentPasteOff else Icons.Rounded.ContentPaste,
+            message = when {
+                !localEnabled -> "本机剪贴板同步已关闭，开启右上角开关恢复同步"
+                !connected -> "连接电脑后查看跨设备剪贴板历史"
+                !serverConfig.enabled -> "电脑端剪贴板同步已暂停"
+                else -> "暂无历史，电脑复制或手机推送后将显示在这里"
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        )
+    } else {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = 8.dp),
+        ) {
+            items(entries, key = { it.id }) { entry ->
+                ClipboardEntryCard(
+                    entry = entry,
+                    connected = connected,
+                    canRepush = canSyncNow,
+                    onLoadImageFile = onLoadImageFile,
+                    onPreviewImage = onPreviewImage,
+                    onCopyToPhone = { onCopyToPhone(entry) },
+                    onPushToPc = { onPushEntryToPc(entry) },
+                    onDelete = { onDeleteEntry(entry.id) },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SheetStatusBanner(
+    icon: ImageVector,
+    message: String,
+    accent: Color,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val p = LocalExpressivePalette.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = message,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = p.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (actionLabel != null && onAction != null) {
+                FilledTonalButton(
+                    onClick = onAction,
+                    shape = RoundedCornerShape(11.dp),
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text(actionLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BoundedTonalSquareButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalExpressivePalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.93f else 1f,
+        animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
+        label = "tonalSquareScale",
+    )
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        modifier = modifier
+            .size(46.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(p.pillTrack)
+            .border(1.dp, p.deckBorder, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = tint),
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+internal fun SheetEmptyState(
+    icon: ImageVector,
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalExpressivePalette.current
+    Column(
+        modifier = modifier.padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(p.pillTrack),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = p.inkMuted,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Text(
+            text = message,
+            fontSize = 13.sp,
+            color = p.inkMuted,
+            lineHeight = 18.sp,
+        )
+    }
+}
+
+@Composable
 private fun ClipboardRouteRow(
     label: String,
     peers: List<ClipboardPeerInfo>,
-    enabled: Boolean,
     isPushRow: Boolean,
     onToggle: (ClipboardPeerInfo) -> Unit,
 ) {
@@ -442,69 +732,107 @@ private fun ClipboardRouteRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             items(peers, key = { "${if (isPushRow) "p" else "a"}-${it.deviceKey}" }) { peer ->
-                val selected = if (isPushRow) peer.pushTo else peer.acceptFrom
-                val open = if (isPushRow) {
-                    peer.pushTo && peer.peerAcceptsMe
-                } else {
-                    peer.acceptFrom && peer.peerPushesToMe
-                }
-                val waiting = selected && !open
-                val bg = when {
-                    open && isPushRow -> p.accentMint.copy(alpha = 0.16f)
-                    open && !isPushRow -> p.accentPrimary.copy(alpha = 0.14f)
-                    waiting -> p.accentCoral.copy(alpha = 0.14f)
-                    else -> p.pillTrack
-                }
-                val border = when {
-                    open && isPushRow -> p.accentMint.copy(alpha = 0.55f)
-                    open && !isPushRow -> p.accentPrimary.copy(alpha = 0.5f)
-                    waiting -> p.accentCoral.copy(alpha = 0.55f)
-                    else -> p.deckBorder
-                }
-                val fg = when {
-                    open && isPushRow -> p.accentMint
-                    open && !isPushRow -> p.accentPrimary
-                    waiting -> p.accentCoral
-                    else -> p.inkSecondary
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = bg,
-                    border = BorderStroke(1.dp, border),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = enabled) { onToggle(peer) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (peer.online) p.accentMint else p.inkMuted.copy(alpha = 0.5f)),
-                        )
-                        Text(
-                            text = peer.name,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (enabled) fg else p.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (waiting) {
-                            Text(
-                                text = if (isPushRow) "待接收" else "待推送",
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = p.accentCoral,
-                            )
-                        }
-                    }
-                }
+                ClipboardRouteChip(
+                    peer = peer,
+                    isPushRow = isPushRow,
+                    onClick = { onToggle(peer) },
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun ClipboardRouteChip(
+    peer: ClipboardPeerInfo,
+    isPushRow: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
+        label = "routeChipScale",
+    )
+
+    val selected = if (isPushRow) peer.pushTo else peer.acceptFrom
+    val open = if (isPushRow) {
+        peer.pushTo && peer.peerAcceptsMe
+    } else {
+        peer.acceptFrom && peer.peerPushesToMe
+    }
+    val waiting = selected && !open
+
+    val targetBg = when {
+        open && isPushRow -> p.accentMint.copy(alpha = 0.16f)
+        open && !isPushRow -> p.accentPrimary.copy(alpha = 0.14f)
+        waiting -> p.accentCoral.copy(alpha = 0.14f)
+        else -> p.pillTrack
+    }
+    val targetBorder = when {
+        open && isPushRow -> p.accentMint.copy(alpha = 0.55f)
+        open && !isPushRow -> p.accentPrimary.copy(alpha = 0.50f)
+        waiting -> p.accentCoral.copy(alpha = 0.55f)
+        else -> p.deckBorder
+    }
+    val targetFg = when {
+        open && isPushRow -> p.accentMint
+        open && !isPushRow -> p.accentPrimary
+        waiting -> p.accentCoral
+        else -> p.inkSecondary
+    }
+
+    val bg by animateColorAsState(targetBg, ExpressiveMotion.snappy(), label = "routeBg")
+    val borderCol by animateColorAsState(targetBorder, ExpressiveMotion.snappy(), label = "routeBorder")
+    val fg by animateColorAsState(targetFg, tween(140), label = "routeFg")
+    val dotCol by animateColorAsState(
+        targetValue = if (peer.online) p.accentMint else p.inkMuted.copy(alpha = 0.5f),
+        animationSpec = tween(160),
+        label = "routeDot",
+    )
+
+    Row(
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .animateContentSize(ExpressiveMotion.snappy())
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, borderCol, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = targetFg),
+                onClick = onClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotCol),
+        )
+        Text(
+            text = peer.name,
+            fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (waiting) {
+            Text(
+                text = if (isPushRow) "待接收" else "待推送",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = p.accentCoral,
+            )
         }
     }
 }
@@ -513,12 +841,18 @@ private fun ClipboardRouteRow(
 private fun ClipboardSwitchRow(
     title: String,
     checked: Boolean,
-    enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val p = LocalExpressivePalette.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = true, color = p.accentPrimary),
+                onClick = { onCheckedChange(!checked) },
+            )
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -526,11 +860,11 @@ private fun ClipboardSwitchRow(
             text = title,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            color = if (enabled) p.inkPrimary else p.inkMuted,
+            color = p.inkPrimary,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
         )
         Switch(
             checked = checked,
-            enabled = enabled,
             onCheckedChange = onCheckedChange,
         )
     }
@@ -540,11 +874,13 @@ private fun ClipboardSwitchRow(
 private fun ClipboardEntryCard(
     entry: ClipboardEntry,
     connected: Boolean,
+    canRepush: Boolean,
     onLoadImageFile: suspend (ClipboardEntry) -> File?,
     onPreviewImage: (ImageBitmap) -> Unit,
     onCopyToPhone: () -> Unit,
     onPushToPc: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val p = LocalExpressivePalette.current
     var thumbBitmap by remember(entry.id) { mutableStateOf<ImageBitmap?>(null) }
@@ -565,7 +901,7 @@ private fun ClipboardEntryCard(
         shape = RoundedCornerShape(18.dp),
         color = p.deckSurface,
         border = BorderStroke(1.dp, p.deckBorder),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -577,6 +913,7 @@ private fun ClipboardEntryCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -599,21 +936,19 @@ private fun ClipboardEntryCard(
                         text = "· ${formatEntrySize(entry.byteSize)} · ${formatRelativeTime(entry.createdAt)}",
                         fontSize = 11.sp,
                         color = p.inkMuted,
+                        maxLines = 1,
                     )
                 }
 
                 if (connected) {
-                    IconButton(
+                    CompactCircleIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = "删除",
+                        size = 28.dp,
+                        iconSize = 15.dp,
+                        contentColor = p.inkMuted,
                         onClick = onDelete,
-                        modifier = Modifier.size(26.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "删除",
-                            tint = p.inkMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                    )
                 }
             }
 
@@ -628,7 +963,11 @@ private fun ClipboardEntryCard(
                             .fillMaxWidth()
                             .height(148.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { onPreviewImage(bmp) },
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(bounded = true, color = Color.White),
+                                onClick = { onPreviewImage(bmp) },
+                            ),
                     )
                 } else {
                     Box(
@@ -659,12 +998,16 @@ private fun ClipboardEntryCard(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(ExpressiveMotion.snappy()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(
                     onClick = onCopyToPhone,
-                    modifier = Modifier.weight(1f).height(36.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp),
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 ) {
@@ -672,10 +1015,12 @@ private fun ClipboardEntryCard(
                     Spacer(Modifier.width(5.dp))
                     Text("复制到手机", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
-                if (connected) {
+                if (canRepush) {
                     OutlinedButton(
                         onClick = onPushToPc,
-                        modifier = Modifier.weight(1f).height(36.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     ) {
@@ -703,7 +1048,7 @@ private fun decodeThumbnail(file: File): ImageBitmap? {
 
 private fun formatEntrySize(bytes: Int): String {
     return when {
-        bytes < 1024 -> "${bytes} B"
+        bytes < 1024 -> "$bytes B"
         bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }

@@ -95,6 +95,8 @@ fun DeckScreen(
     val keepOn by vm.keepScreenOn.collectAsState()
     val avoidCutout by vm.landscapeCutoutAvoidance.collectAsState()
     val hideStatusBar by vm.landscapeHideStatusBar.collectAsState()
+    val keepAliveAutoStartConfirmed by vm.keepAliveAutoStartConfirmed.collectAsState()
+    val keepAliveGuideDismissed by vm.keepAliveGuideDismissed.collectAsState()
     val inStandby by vm.inStandby.collectAsState()
     val editMode by vm.editMode.collectAsState()
     val voiceHistory by vm.voiceHistory.collectAsState()
@@ -256,19 +258,23 @@ fun DeckScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // Connection & Foreground Window Capsule (compact bounded width in Landscape so all page tabs fit!)
-                        Surface(
+                        // Connection & Foreground Window Capsule (bounded ripple on top of background)
+                        Box(
                             modifier = Modifier
                                 .then(
                                     if (isLandscape) {
-                                        Modifier.widthIn(min = 126.dp, max = 182.dp)
+                                        Modifier.widthIn(min = 126.dp, max = 188.dp)
                                     } else {
                                         Modifier.weight(1f)
                                     },
                                 )
                                 .fillMaxHeight()
                                 .clip(CircleShape)
+                                .background(p.deckSurface)
+                                .border(1.dp, p.deckBorder, CircleShape)
                                 .combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(bounded = true, color = p.accentPrimary),
                                     onClick = {
                                         vm.noteUserInteraction()
                                         vm.haptics.buttonClick()
@@ -285,12 +291,10 @@ fun DeckScreen(
                                         showConnect = true
                                     },
                                 ),
-                            shape = CircleShape,
-                            color = p.deckSurface,
-                            border = BorderStroke(1.dp, p.deckBorder),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -397,10 +401,11 @@ fun DeckScreen(
                             }
                         }
 
-                        // Right Action Buttons: Auto-Switch Toggle, Layout Edit Toggle (hidden in edit mode since bottom bar has 完成), Standby, Settings
+                        // Right Action Buttons: Slimmed down to Clipboard & Settings (+ Immersive collapse when revealed).
+                        // Layout edit, auto-switch pages, and manual standby now live in Settings Quick Actions.
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Box {
                                 TopCircleButton(
@@ -421,23 +426,9 @@ fun DeckScreen(
                                             .padding(top = 3.dp, end = 3.dp)
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(p.accentPrimary),
+                                            .background(p.accentCoral),
                                     )
                                 }
-                            }
-                            TopCircleButton(
-                                icon = if (snap.autoSwitchPages) Icons.Rounded.AutoAwesome else Icons.Rounded.Lock,
-                                contentDescription = if (snap.autoSwitchPages) "自动跟随已开" else "自动跟随已关",
-                                active = snap.autoSwitchPages,
-                                onClick = { vm.setAutoSwitchPages(!snap.autoSwitchPages) },
-                            )
-                            if (!editMode) {
-                                TopCircleButton(
-                                    icon = Icons.Rounded.DashboardCustomize,
-                                    contentDescription = "编辑布局",
-                                    active = false,
-                                    onClick = { vm.toggleEditMode(true) },
-                                )
                             }
                             if (activePage.immersive && immersiveChromeRevealed && !editMode) {
                                 TopCircleButton(
@@ -446,14 +437,6 @@ fun DeckScreen(
                                     onClick = { immersiveChromeRevealed = false },
                                 )
                             }
-                            TopCircleButton(
-                                icon = Icons.Rounded.Bedtime,
-                                contentDescription = "防烧屏待机",
-                                onClick = {
-                                    vm.haptics.buttonClick()
-                                    vm.enterStandbyNow()
-                                },
-                            )
                             Box {
                                 TopCircleButton(
                                     icon = Icons.Rounded.Tune,
@@ -682,6 +665,10 @@ fun DeckScreen(
                 onShareFile = { row -> vm.fileTransfer.shareFile(row) },
                 onSaveFileToGallery = { row -> vm.fileTransfer.saveToGallery(row) },
                 onLoadFileThumbnail = { id -> vm.fileTransfer.fetchThumbnailBitmap(id) },
+                onOpenConnect = {
+                    showClipboard = false
+                    showConnect = true
+                },
                 onDismiss = { showClipboard = false },
             )
         }
@@ -749,6 +736,13 @@ fun DeckScreen(
 
         if (showSettings) {
             SettingsBottomSheet(
+                connectionState = connState,
+                transportMode = transportMode,
+                serverName = snap.serverName.ifBlank { vm.prefs.serverName },
+                rttMs = rttMs,
+                pageCount = pages.size,
+                autoSwitchPages = snap.autoSwitchPages,
+                editMode = editMode,
                 themeMode = themeMode,
                 standbyMinutes = standbyMins,
                 trackpadStepPx = stepPx,
@@ -756,6 +750,15 @@ fun DeckScreen(
                 keepScreenOn = keepOn,
                 landscapeCutoutAvoidance = avoidCutout,
                 landscapeHideStatusBar = hideStatusBar,
+                keepAliveAutoStartConfirmed = keepAliveAutoStartConfirmed,
+                keepAliveGuideDismissed = keepAliveGuideDismissed,
+                onToggleAutoSwitchPages = { vm.setAutoSwitchPages(!snap.autoSwitchPages) },
+                onToggleEditMode = { vm.toggleEditMode(!editMode) },
+                onEnterStandbyNow = {
+                    vm.haptics.buttonClick()
+                    vm.enterStandbyNow()
+                },
+                onOpenConnect = { showConnect = true },
                 onChangeTheme = { vm.setThemeMode(it) },
                 onChangeStandby = { vm.setStandbyMinutes(it) },
                 onChangeTrackpadStep = { vm.setTrackpadStepPx(it) },
@@ -763,6 +766,8 @@ fun DeckScreen(
                 onChangeKeepScreenOn = { vm.setKeepScreenOn(it) },
                 onChangeLandscapeCutoutAvoidance = { vm.setLandscapeCutoutAvoidance(it) },
                 onChangeLandscapeHideStatusBar = { vm.setLandscapeHideStatusBar(it) },
+                onConfirmKeepAliveAutoStart = { vm.markKeepAliveAutoStartConfirmed(true) },
+                onSetKeepAliveGuideDismissed = { vm.setKeepAliveGuideDismissed(it) },
                 availableUpdate = availableUpdate,
                 updateChecking = updateState is UpdateUiState.Checking,
                 onCheckUpdate = {
@@ -1045,26 +1050,39 @@ private fun TopCircleButton(
     tint: Color? = null,
 ) {
     val p = LocalExpressivePalette.current
-    Surface(
+    val bg by animateColorAsState(
+        targetValue = if (active) p.accentPrimary else p.deckSurface,
+        animationSpec = ExpressiveMotion.snappy(),
+        label = "topBtnBg",
+    )
+    val borderCol by animateColorAsState(
+        targetValue = if (active) p.accentPrimary else p.deckBorder,
+        animationSpec = ExpressiveMotion.snappy(),
+        label = "topBtnBorder",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = tint ?: if (active) Color.White else p.inkPrimary,
+        animationSpec = tween(140),
+        label = "topBtnTint",
+    )
+    Box(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, borderCol, CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, color = p.accentPrimary),
+                indication = ripple(bounded = true, color = if (active) Color.White else p.accentPrimary),
                 onClick = onClick,
             ),
-        shape = CircleShape,
-        color = if (active) p.accentPrimary else p.deckSurface,
-        border = BorderStroke(1.dp, if (active) p.accentPrimary else p.deckBorder),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = tint ?: if (active) Color.White else p.inkPrimary,
-                modifier = Modifier.size(18.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
