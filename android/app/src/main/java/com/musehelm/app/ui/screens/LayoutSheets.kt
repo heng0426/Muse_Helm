@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.musehelm.app.PendingNewPcSync
 import com.musehelm.app.model.*
 import com.musehelm.app.ui.canvas.GridMath
+import com.musehelm.app.ui.components.CompactCircleIconButton
 import com.musehelm.app.ui.components.TactileToggleChip
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 import org.json.JSONArray
@@ -66,10 +67,9 @@ fun WidgetPickerSheet(
                     val (defW, defH) = GridMath.defaultSize(type, isLandscape)
                     val (minW, minH) = GridMath.minSize(type, isLandscape)
                     Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(enabled = canFit) { onPick(type) },
+                        onClick = { onPick(type) },
+                        enabled = canFit,
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = if (canFit) p.deckRecessed else p.deckRecessed.copy(alpha = 0.45f),
                         border = BorderStroke(1.dp, p.deckBorder),
@@ -490,13 +490,11 @@ fun PageManagerAndSyncSheet(
                 snap.pages.forEachIndexed { idx, page ->
                     val isCurrent = page.id == snap.activePageId
                     Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                onSelectPage(page.id)
-                                onDismiss()
-                            },
+                        onClick = {
+                            onSelectPage(page.id)
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         color = if (isCurrent) p.accentPrimary.copy(alpha = 0.14f) else p.deckRecessed,
                         border = BorderStroke(
@@ -526,40 +524,46 @@ fun PageManagerAndSyncSheet(
                                     color = p.inkMuted,
                                 )
                             }
-                            IconButton(
+                            CompactCircleIconButton(
+                                icon = Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "上移",
                                 enabled = idx > 0,
+                                size = 32.dp,
+                                iconSize = 18.dp,
+                                contentColor = p.inkSecondary,
                                 onClick = {
                                     val next = snap.pages.toMutableList()
                                     val moved = next.removeAt(idx)
                                     next.add(idx - 1, moved)
                                     onCommitPages(next, snap.activePageId)
                                 },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "上移", tint = p.inkSecondary)
-                            }
-                            IconButton(
+                            )
+                            CompactCircleIconButton(
+                                icon = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "下移",
                                 enabled = idx < snap.pages.lastIndex,
+                                size = 32.dp,
+                                iconSize = 18.dp,
+                                contentColor = p.inkSecondary,
                                 onClick = {
                                     val next = snap.pages.toMutableList()
                                     val moved = next.removeAt(idx)
                                     next.add(idx + 1, moved)
                                     onCommitPages(next, snap.activePageId)
                                 },
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "下移", tint = p.inkSecondary)
-                            }
+                            )
                             if (snap.pages.size > 1) {
-                                IconButton(
+                                CompactCircleIconButton(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "删除",
+                                    size = 32.dp,
+                                    iconSize = 18.dp,
+                                    contentColor = p.accentDanger,
                                     onClick = {
                                         val next = snap.pages.filterNot { it.id == page.id }
                                         onCommitPages(next, if (isCurrent) next.first().id else snap.activePageId)
                                     },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = p.accentDanger)
-                                }
+                                )
                             }
                         }
                     }
@@ -721,10 +725,8 @@ private fun SelectableOptionRow(
 ) {
     val p = LocalExpressivePalette.current
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = if (selected) p.accentPrimary.copy(alpha = 0.16f) else p.deckSurface,
         border = BorderStroke(1.dp, if (selected) p.accentPrimary else p.deckBorder),

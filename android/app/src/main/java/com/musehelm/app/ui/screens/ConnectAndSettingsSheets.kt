@@ -399,7 +399,6 @@ fun SettingsBottomSheet(
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Header
             Row(
@@ -430,6 +429,8 @@ fun SettingsBottomSheet(
                     )
                 }
             }
+
+            Spacer(Modifier.height(14.dp))
 
             // Quick Actions Bar (relocated from top HUD for a clean main screen & 2-tap reachability)
             Row(
@@ -468,17 +469,19 @@ fun SettingsBottomSheet(
                 )
             }
 
-            // Conditional Keep-Alive Setup Card (auto-collapses once configured or dismissed)
+            // Conditional Keep-Alive Setup Card: padding INSIDE AnimatedVisibility so closing never snaps 14dp!
             AnimatedVisibility(
                 visible = !keepAliveComplete,
-                enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
-                exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(160)),
+                enter = expandVertically(ExpressiveMotion.layoutSmooth()) + fadeIn(tween(180)),
+                exit = shrinkVertically(ExpressiveMotion.layoutExit()) + fadeOut(tween(140)),
             ) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = p.deckSurface,
                     border = BorderStroke(1.dp, p.accentSecondary.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -556,6 +559,8 @@ fun SettingsBottomSheet(
                 }
             }
 
+            Spacer(Modifier.height(14.dp))
+
             // Group 1: 连接与布局
             SettingsSectionGroup(title = "连接与布局") {
                 val connected = connectionState == ConnectionState.CONNECTED
@@ -606,6 +611,8 @@ fun SettingsBottomSheet(
                 )
             }
 
+            Spacer(Modifier.height(14.dp))
+
             // Group 2: 外观与显示
             SettingsSectionGroup(title = "外观与显示") {
                 Column(
@@ -649,6 +656,8 @@ fun SettingsBottomSheet(
                     onCheckedChange = onChangeLandscapeHideStatusBar,
                 )
             }
+
+            Spacer(Modifier.height(14.dp))
 
             // Group 3: 触控与手感
             SettingsSectionGroup(title = "触控与手感") {
@@ -695,6 +704,8 @@ fun SettingsBottomSheet(
                 }
             }
 
+            Spacer(Modifier.height(14.dp))
+
             // Group 4: 屏幕与防烧屏
             SettingsSectionGroup(title = "屏幕与防烧屏") {
                 SettingsSwitchRow(
@@ -730,6 +741,8 @@ fun SettingsBottomSheet(
                     )
                 }
             }
+
+            Spacer(Modifier.height(14.dp))
 
             // Group 5: 系统与更新
             SettingsSectionGroup(title = "系统与更新") {
@@ -793,14 +806,14 @@ fun SettingsBottomSheet(
                 // Quiet expandable entry once the top Keep-Alive setup card is dismissed/completed
                 AnimatedVisibility(
                     visible = keepAliveComplete,
-                    enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
-                    exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+                    enter = expandVertically(ExpressiveMotion.layoutSmooth()) + fadeIn(tween(180)),
+                    exit = shrinkVertically(ExpressiveMotion.layoutExit()) + fadeOut(tween(140)),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         SettingsDivider()
                         val chevronRot by animateFloatAsState(
                             targetValue = if (expandKeepAliveDetails) 180f else 0f,
-                            animationSpec = ExpressiveMotion.snappy(),
+                            animationSpec = ExpressiveMotion.layoutSmooth(200),
                             label = "keepAliveChevron",
                         )
                         Row(
@@ -843,8 +856,8 @@ fun SettingsBottomSheet(
                         }
                         AnimatedVisibility(
                             visible = expandKeepAliveDetails,
-                            enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(160)),
-                            exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(140)),
+                            enter = expandVertically(ExpressiveMotion.layoutSmooth(190)) + fadeIn(tween(150)),
+                            exit = shrinkVertically(ExpressiveMotion.layoutExit(150)) + fadeOut(tween(120)),
                         ) {
                             Row(
                                 modifier = Modifier
@@ -892,12 +905,12 @@ private fun SettingsQuickActionTile(
     )
     val bg by animateColorAsState(
         targetValue = if (active) accent else p.deckSurface,
-        animationSpec = ExpressiveMotion.snappy(),
+        animationSpec = tween(160),
         label = "quickTileBg",
     )
     val borderCol by animateColorAsState(
         targetValue = if (active) accent else p.deckBorder,
-        animationSpec = ExpressiveMotion.snappy(),
+        animationSpec = tween(160),
         label = "quickTileBorder",
     )
     val fg by animateColorAsState(
@@ -959,7 +972,7 @@ private fun KeepAliveActionPill(
     val shape = RoundedCornerShape(13.dp)
     val bg by animateColorAsState(
         targetValue = if (ready) p.accentMint.copy(alpha = 0.14f) else p.pillTrack,
-        animationSpec = ExpressiveMotion.snappy(),
+        animationSpec = tween(160),
         label = "kaBg",
     )
     val fg by animateColorAsState(
@@ -969,7 +982,7 @@ private fun KeepAliveActionPill(
     )
     val borderCol by animateColorAsState(
         targetValue = if (ready) p.accentMint.copy(alpha = 0.42f) else p.deckBorder,
-        animationSpec = ExpressiveMotion.snappy(),
+        animationSpec = tween(160),
         label = "kaBorder",
     )
     Row(

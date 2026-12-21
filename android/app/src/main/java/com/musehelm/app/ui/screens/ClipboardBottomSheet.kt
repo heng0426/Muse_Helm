@@ -5,14 +5,20 @@ package com.musehelm.app.ui.screens
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
@@ -29,9 +35,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -141,15 +150,14 @@ fun ClipboardBottomSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Unified Header: Spring Sliding Dual Tab + Symmetric Options/Switch Controls (zero layout jump)
+            // Unified Header: Fixed-width SlidingCapsuleBar on left & pinned Switch on right (0px shift when Tune toggles)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(42.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 SlidingCapsuleBar(
                     items = listOf(
@@ -158,33 +166,32 @@ fun ClipboardBottomSheet(
                     ),
                     selectedId = if (activeTab == 0) "clip" else "files",
                     onSelect = { activeTab = if (it == "clip") 0 else 1 },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.width(196.dp),
                     height = 40.dp,
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     AnimatedVisibility(
                         visible = showHeaderOptionsBtn,
-                        enter = expandHorizontally(ExpressiveMotion.snappy()) + fadeIn(tween(150)),
-                        exit = shrinkHorizontally(ExpressiveMotion.snappy()) + fadeOut(tween(120)),
+                        enter = fadeIn(tween(160)) + scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.84f),
+                        exit = fadeOut(tween(120)) + scaleOut(tween(140, easing = FastOutSlowInEasing), targetScale = 0.84f),
                     ) {
-                        CompactCircleIconButton(
-                            icon = Icons.Rounded.Tune,
-                            contentDescription = if (activeTab == 0) "剪贴板选项" else "传输选项",
-                            size = 36.dp,
-                            iconSize = 18.dp,
-                            containerColor = if (optionsExpanded) p.accentPrimary.copy(alpha = 0.16f) else p.pillTrack,
-                            contentColor = if (optionsExpanded) p.accentPrimary else p.inkSecondary,
-                            border = if (optionsExpanded) BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.45f)) else null,
-                            iconRotationDegrees = if (optionsExpanded) 90f else 0f,
-                            onClick = {
-                                if (activeTab == 0) showClipOptions = !showClipOptions
-                                else showFileOptions = !showFileOptions
-                            },
-                        )
+                        Box(modifier = Modifier.padding(end = 6.dp)) {
+                            CompactCircleIconButton(
+                                icon = Icons.Rounded.Tune,
+                                contentDescription = if (activeTab == 0) "剪贴板设置" else "传输设置",
+                                size = 36.dp,
+                                iconSize = 18.dp,
+                                containerColor = if (optionsExpanded) p.accentPrimary.copy(alpha = 0.16f) else p.pillTrack,
+                                contentColor = if (optionsExpanded) p.accentPrimary else p.inkSecondary,
+                                border = if (optionsExpanded) BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.45f)) else null,
+                                iconRotationDegrees = if (optionsExpanded) 90f else 0f,
+                                onClick = {
+                                    if (activeTab == 0) showClipOptions = !showClipOptions
+                                    else showFileOptions = !showFileOptions
+                                },
+                            )
+                        }
                     }
 
                     Switch(
@@ -198,7 +205,9 @@ fun ClipboardBottomSheet(
                 }
             }
 
-            // Direction-aware Animated Tab Body
+            Spacer(Modifier.height(12.dp))
+
+            // Smooth non-overshooting horizontal crossfade between tabs
             AnimatedContent(
                 targetState = activeTab,
                 modifier = Modifier
@@ -206,26 +215,23 @@ fun ClipboardBottomSheet(
                     .weight(1f),
                 transitionSpec = {
                     val dir = if (targetState > initialState) 1 else -1
-                    (slideInHorizontally(animationSpec = ExpressiveMotion.pillSlide()) { (it / 6) * dir } +
-                        fadeIn(tween(180)))
+                    (slideInHorizontally(ExpressiveMotion.layoutSmooth(200)) { (it / 12) * dir } +
+                        fadeIn(tween(170)))
                         .togetherWith(
-                            slideOutHorizontally(animationSpec = tween(150)) { -(it / 6) * dir } +
-                                fadeOut(tween(120)),
+                            slideOutHorizontally(ExpressiveMotion.layoutExit(150)) { -(it / 12) * dir } +
+                                fadeOut(tween(110)),
                         )
+                        .using(SizeTransform(clip = false))
                 },
                 label = "clipFilesTabSwitch",
             ) { tab ->
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                     if (tab == 1) {
                         FileTransferTabContent(
                             connected = connected,
                             config = fileConfig,
                             rows = fileRows,
                             showOptions = showFileOptions,
-                            onToggleEnabled = onToggleFileEnabled,
                             onToggleAutoOffer = onToggleFileAutoOffer,
                             onChangeThresholdMb = onChangeFileThresholdMb,
                             onPickAndSendFiles = onPickAndSendFiles,
@@ -252,7 +258,6 @@ fun ClipboardBottomSheet(
                             syncImages = syncImages,
                             busy = busy,
                             showOptions = showClipOptions,
-                            onToggleLocalEnabled = onToggleLocalEnabled,
                             onToggleAutoReceive = onToggleAutoReceive,
                             onToggleAutoPushForeground = onToggleAutoPushForeground,
                             onToggleSyncImages = onToggleSyncImages,
@@ -273,7 +278,7 @@ fun ClipboardBottomSheet(
         }
     }
 
-    // Clear Confirmation Dialog (prevents accidental one-tap wipe)
+    // Clear Confirmation Dialog
     confirmClearKind?.let { kind ->
         AlertDialog(
             onDismissRequest = { confirmClearKind = null },
@@ -360,7 +365,6 @@ private fun ColumnScope.ClipboardTabContent(
     syncImages: Boolean,
     busy: Boolean,
     showOptions: Boolean,
-    onToggleLocalEnabled: (Boolean) -> Unit,
     onToggleAutoReceive: (Boolean) -> Unit,
     onToggleAutoPushForeground: (Boolean) -> Unit,
     onToggleSyncImages: (Boolean) -> Unit,
@@ -378,173 +382,172 @@ private fun ColumnScope.ClipboardTabContent(
     val p = LocalExpressivePalette.current
     val canSyncNow = connected && localEnabled && serverConfig.enabled
 
-    // Mutually exclusive status banner when sync is unavailable
-    val bannerState = when {
-        !localEnabled -> 1 // Local paused
-        !connected -> 2    // Disconnected
-        !serverConfig.enabled -> 3 // Server paused
+    // Collapsible Clipboard Settings Drawer (includes bidirectional push/receive routes; padding inside AnimatedVisibility)
+    AnimatedVisibility(
+        visible = localEnabled && showOptions,
+        enter = expandVertically(ExpressiveMotion.layoutSmooth(220)) + fadeIn(tween(160)),
+        exit = shrinkVertically(ExpressiveMotion.layoutExit(170)) + fadeOut(tween(120)),
+    ) {
+        val shape = RoundedCornerShape(18.dp)
+        Box(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 270.dp)
+                    .clip(shape)
+                    .background(p.deckSurface)
+                    .border(1.dp, p.deckBorder, shape)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                ClipboardSwitchRow(
+                    title = "自动写入收到的内容",
+                    checked = autoReceive,
+                    onCheckedChange = onToggleAutoReceive,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.8.dp,
+                    color = p.deckBorder.copy(alpha = 0.55f),
+                )
+                ClipboardSwitchRow(
+                    title = "切回前台自动同步本机剪贴板",
+                    checked = autoPushForeground,
+                    onCheckedChange = onToggleAutoPushForeground,
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.8.dp,
+                    color = p.deckBorder.copy(alpha = 0.55f),
+                )
+                ClipboardSwitchRow(
+                    title = "同步图片（≤${serverConfig.maxImageMb}MB）",
+                    checked = syncImages,
+                    onCheckedChange = onToggleSyncImages,
+                )
+
+                if (canSyncNow && peers.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        thickness = 0.8.dp,
+                        color = p.deckBorder.copy(alpha = 0.55f),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ClipboardRouteRow(
+                            label = "推给",
+                            peers = peers,
+                            isPushRow = true,
+                            onToggle = { peer ->
+                                onSetPeerRoute(peer.deviceKey, !peer.pushTo, null)
+                            },
+                        )
+                        ClipboardRouteRow(
+                            label = "接收",
+                            peers = peers,
+                            isPushRow = false,
+                            onToggle = { peer ->
+                                onSetPeerRoute(peer.deviceKey, null, !peer.acceptFrom)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Unified fixed-height (46dp) top slot: toggling switch crossfades cleanly in-place with ZERO vertical jump
+    val topBarMode = when {
+        !localEnabled -> 1
+        !connected -> 2
+        !serverConfig.enabled -> 3
         else -> 0
     }
-    AnimatedVisibility(
-        visible = bannerState != 0,
-        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
-        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
-    ) {
-        when (bannerState) {
-            1 -> SheetStatusBanner(
+    AnimatedContent(
+        targetState = topBarMode,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp),
+        transitionSpec = {
+            fadeIn(tween(170)) togetherWith fadeOut(tween(120)) using SizeTransform(clip = false)
+        },
+        label = "clipTopBarMode",
+    ) { mode ->
+        when (mode) {
+            0 -> {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = onPushPhoneClipboard,
+                        enabled = !busy,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Upload,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (busy) "正在同步..." else "推送本机剪贴板",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = entries.isNotEmpty(),
+                        enter = expandHorizontally(ExpressiveMotion.layoutSmooth(190)) + fadeIn(tween(150)),
+                        exit = shrinkHorizontally(ExpressiveMotion.layoutExit(150)) + fadeOut(tween(110)),
+                    ) {
+                        Box(modifier = Modifier.padding(start = 8.dp)) {
+                            BoundedTonalSquareButton(
+                                icon = Icons.Rounded.DeleteSweep,
+                                contentDescription = "清空历史",
+                                tint = p.accentDanger,
+                                onClick = onRequestClearHistory,
+                            )
+                        }
+                    }
+                }
+            }
+            1 -> SheetStatusBar(
                 icon = Icons.Rounded.PauseCircleOutline,
                 message = "本机剪贴板同步已暂停",
                 accent = p.inkSecondary,
-                actionLabel = "开启",
-                onAction = { onToggleLocalEnabled(true) },
             )
-            2 -> SheetStatusBanner(
+            2 -> SheetStatusBar(
                 icon = Icons.Rounded.LinkOff,
                 message = "尚未连接到电脑",
                 accent = p.accentCoral,
-                actionLabel = "去连接",
-                onAction = onOpenConnect,
+                trailingHint = "去连接",
+                onClick = onOpenConnect,
             )
-            3 -> SheetStatusBanner(
+            else -> SheetStatusBar(
                 icon = Icons.Rounded.DesktopAccessDisabled,
-                message = "电脑端剪贴板总开关已暂停",
+                message = "电脑端剪贴板已暂停",
                 accent = p.accentCoral,
-                actionLabel = "立即开启",
+                actionLabel = "开启",
                 onAction = onEnableServerClipboard,
             )
         }
     }
 
-    // Collapsible granular sync options (auto-hidden whenever localEnabled is false)
-    AnimatedVisibility(
-        visible = localEnabled && showOptions,
-        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
-        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
-    ) {
-        val shape = RoundedCornerShape(18.dp)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(p.deckSurface)
-                .border(1.dp, p.deckBorder, shape),
-        ) {
-            ClipboardSwitchRow(
-                title = "自动写入收到的内容",
-                checked = autoReceive,
-                onCheckedChange = onToggleAutoReceive,
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp),
-                thickness = 0.8.dp,
-                color = p.deckBorder.copy(alpha = 0.55f),
-            )
-            ClipboardSwitchRow(
-                title = "切回前台自动同步本机剪贴板",
-                checked = autoPushForeground,
-                onCheckedChange = onToggleAutoPushForeground,
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp),
-                thickness = 0.8.dp,
-                color = p.deckBorder.copy(alpha = 0.55f),
-            )
-            ClipboardSwitchRow(
-                title = "同步图片（≤${serverConfig.maxImageMb}MB）",
-                checked = syncImages,
-                onCheckedChange = onToggleSyncImages,
-            )
-        }
-    }
-
-    // Primary push action bar: smoothly hidden when clipboard sync is paused or disconnected
-    AnimatedVisibility(
-        visible = canSyncNow,
-        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
-        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Button(
-                onClick = onPushPhoneClipboard,
-                enabled = !busy,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Upload,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (busy) "正在同步..." else "推送本机剪贴板",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            AnimatedVisibility(
-                visible = entries.isNotEmpty(),
-                enter = expandHorizontally(ExpressiveMotion.snappy()) + fadeIn(tween(150)),
-                exit = shrinkHorizontally(ExpressiveMotion.snappy()) + fadeOut(tween(120)),
-            ) {
-                BoundedTonalSquareButton(
-                    icon = Icons.Rounded.DeleteSweep,
-                    contentDescription = "清空历史",
-                    tint = p.accentDanger,
-                    onClick = onRequestClearHistory,
-                )
-            }
-        }
-    }
-
-    // Peer bidirectional routing card: smoothly hidden when clipboard sync is paused or disconnected
-    AnimatedVisibility(
-        visible = canSyncNow && peers.isNotEmpty(),
-        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(190)),
-        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = p.deckSurface,
-            border = BorderStroke(1.dp, p.deckBorder),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ClipboardRouteRow(
-                    label = "推给",
-                    peers = peers,
-                    isPushRow = true,
-                    onToggle = { peer ->
-                        onSetPeerRoute(peer.deviceKey, !peer.pushTo, null)
-                    },
-                )
-                ClipboardRouteRow(
-                    label = "接收",
-                    peers = peers,
-                    isPushRow = false,
-                    onToggle = { peer ->
-                        onSetPeerRoute(peer.deviceKey, null, !peer.acceptFrom)
-                    },
-                )
-            }
-        }
-    }
+    Spacer(Modifier.height(10.dp))
 
     // History list or empty state
     if (entries.isEmpty()) {
         SheetEmptyState(
             icon = if (!localEnabled) Icons.Rounded.ContentPasteOff else Icons.Rounded.ContentPaste,
             message = when {
-                !localEnabled -> "本机剪贴板同步已关闭，开启右上角开关恢复同步"
+                !localEnabled -> "本机剪贴板同步已暂停"
                 !connected -> "连接电脑后查看跨设备剪贴板历史"
                 !serverConfig.enabled -> "电脑端剪贴板同步已暂停"
                 else -> "暂无历史，电脑复制或手机推送后将显示在这里"
@@ -571,7 +574,14 @@ private fun ColumnScope.ClipboardTabContent(
                     onCopyToPhone = { onCopyToPhone(entry) },
                     onPushToPc = { onPushEntryToPc(entry) },
                     onDelete = { onDeleteEntry(entry.id) },
-                    modifier = Modifier.animateItem(),
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(180),
+                        placementSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        fadeOutSpec = tween(140),
+                    ),
                 )
             }
         }
@@ -579,24 +589,24 @@ private fun ColumnScope.ClipboardTabContent(
 }
 
 @Composable
-internal fun SheetStatusBanner(
+internal fun SheetStatusBar(
     icon: ImageVector,
     message: String,
     accent: Color,
+    trailingHint: String? = null,
+    onClick: (() -> Unit)? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
     val p = LocalExpressivePalette.current
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = accent.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.30f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val shape = RoundedCornerShape(16.dp)
+    val bg = accent.copy(alpha = 0.11f)
+    val borderCol = accent.copy(alpha = 0.28f)
+    val contentRow: @Composable () -> Unit = {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .fillMaxSize()
+                .padding(horizontal = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -608,24 +618,61 @@ internal fun SheetStatusBanner(
             )
             Text(
                 text = message,
-                fontSize = 12.5.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = p.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (actionLabel != null && onAction != null) {
+            if (trailingHint != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = trailingHint,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else if (actionLabel != null && onAction != null) {
                 FilledTonalButton(
                     onClick = onAction,
                     shape = RoundedCornerShape(11.dp),
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp),
                 ) {
                     Text(actionLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
+    }
+
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            shape = shape,
+            color = bg,
+            border = BorderStroke(1.dp, borderCol),
+            modifier = Modifier.fillMaxSize(),
+            content = contentRow,
+        )
+    } else {
+        Surface(
+            shape = shape,
+            color = bg,
+            border = BorderStroke(1.dp, borderCol),
+            modifier = Modifier.fillMaxSize(),
+            content = contentRow,
+        )
     }
 }
 
@@ -784,8 +831,8 @@ private fun ClipboardRouteChip(
         else -> p.inkSecondary
     }
 
-    val bg by animateColorAsState(targetBg, ExpressiveMotion.snappy(), label = "routeBg")
-    val borderCol by animateColorAsState(targetBorder, ExpressiveMotion.snappy(), label = "routeBorder")
+    val bg by animateColorAsState(targetBg, tween(160), label = "routeBg")
+    val borderCol by animateColorAsState(targetBorder, tween(160), label = "routeBorder")
     val fg by animateColorAsState(targetFg, tween(140), label = "routeFg")
     val dotCol by animateColorAsState(
         targetValue = if (peer.online) p.accentMint else p.inkMuted.copy(alpha = 0.5f),
@@ -799,7 +846,7 @@ private fun ClipboardRouteChip(
                 scaleX = scale
                 scaleY = scale
             }
-            .animateContentSize(ExpressiveMotion.snappy())
+            .animateContentSize(ExpressiveMotion.layoutSmooth(180))
             .clip(CircleShape)
             .background(bg)
             .border(1.dp, borderCol, CircleShape)
@@ -998,10 +1045,8 @@ private fun ClipboardEntryCard(
             }
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(ExpressiveMotion.snappy()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilledTonalButton(
                     onClick = onCopyToPhone,
@@ -1013,20 +1058,25 @@ private fun ClipboardEntryCard(
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("复制到手机", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("复制到手机", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
-                if (canRepush) {
-                    OutlinedButton(
-                        onClick = onPushToPc,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    ) {
-                        Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("重推同步", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                AnimatedVisibility(
+                    visible = canRepush,
+                    enter = expandHorizontally(ExpressiveMotion.layoutSmooth(190)) + fadeIn(tween(150)),
+                    exit = shrinkHorizontally(ExpressiveMotion.layoutExit(150)) + fadeOut(tween(110)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = onPushToPc,
+                            modifier = Modifier.height(36.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("重推同步", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
                     }
                 }
             }

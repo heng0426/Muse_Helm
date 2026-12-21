@@ -743,7 +743,7 @@ fun SlidingCapsuleBar(
     val resolvedIndicatorBg by animateColorAsState(
         targetValue = (indicatorColor ?: if (accentIndicator) p.accentPrimary else p.pillIndicator)
             .let { if (enabled) it else it.copy(alpha = 0.5f) },
-        animationSpec = ExpressiveMotion.snappy(),
+        animationSpec = tween(160),
         label = "capsuleIndicatorColor",
     )
 
@@ -904,7 +904,7 @@ fun CompactCircleIconButton(
     )
     val animatedRotation by animateFloatAsState(
         targetValue = iconRotationDegrees,
-        animationSpec = ExpressiveMotion.snappy(),
+        animationSpec = ExpressiveMotion.layoutSmooth(200),
         label = "compactIconRot",
     )
 

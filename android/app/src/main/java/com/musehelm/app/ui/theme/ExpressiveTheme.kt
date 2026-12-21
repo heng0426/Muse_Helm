@@ -1,7 +1,10 @@
 package com.musehelm.app.ui.theme
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -256,8 +259,19 @@ object ExpressiveMotion {
     )
 
     fun <T> pillSlide() = spring<T>(
-        dampingRatio = 0.74f,
-        stiffness = 500f,
+        dampingRatio = 0.90f,
+        stiffness = 520f,
+    )
+
+    /** Non-overshooting smooth curve for layout expand/shrink and size transitions (zero negative-clamp stall). */
+    fun <T> layoutSmooth(durationMs: Int = 210): TweenSpec<T> = tween(
+        durationMillis = durationMs,
+        easing = FastOutSlowInEasing,
+    )
+
+    fun <T> layoutExit(durationMs: Int = 170): TweenSpec<T> = tween(
+        durationMillis = durationMs,
+        easing = FastOutSlowInEasing,
     )
 
     fun <T> morph() = spring<T>(
