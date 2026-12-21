@@ -38,6 +38,7 @@ interface SettingsViewProps {
     minimizeToTray: boolean;
     allowLanWebhook: boolean;
     adbPath: string;
+    autoUsbTunnel: boolean;
     remoteUrl: string;
     blockRemotePairing: boolean;
     proxy: ProxyConfig;
@@ -64,6 +65,7 @@ export function SettingsView({
   const [minimizeToTray, setMinimizeToTray] = useState(config.minimizeToTray);
   const [allowLanWebhook, setAllowLanWebhook] = useState(config.allowLanWebhook);
   const [adbPath, setAdbPath] = useState(config.adbPath);
+  const [autoUsbTunnel, setAutoUsbTunnel] = useState(config.autoUsbTunnel ?? true);
   const [remoteUrl, setRemoteUrl] = useState(config.remoteUrl ?? '');
   const [blockRemotePairing, setBlockRemotePairing] = useState(
     config.blockRemotePairing ?? true,
@@ -82,6 +84,7 @@ export function SettingsView({
     minimizeToTray: config.minimizeToTray,
     allowLanWebhook: config.allowLanWebhook,
     adbPath: config.adbPath,
+    autoUsbTunnel: config.autoUsbTunnel ?? true,
     remoteUrl: config.remoteUrl ?? '',
     blockRemotePairing: config.blockRemotePairing ?? true,
     proxyMode: config.proxy?.mode ?? 'system',
@@ -103,6 +106,7 @@ export function SettingsView({
     setMinimizeToTray(config.minimizeToTray);
     setAllowLanWebhook(config.allowLanWebhook);
     setAdbPath(config.adbPath);
+    setAutoUsbTunnel(config.autoUsbTunnel ?? true);
     setRemoteUrl(config.remoteUrl ?? '');
     setBlockRemotePairing(config.blockRemotePairing ?? true);
     setProxyMode(config.proxy?.mode ?? 'system');
@@ -168,6 +172,7 @@ export function SettingsView({
         minimizeToTray,
         allowLanWebhook,
         adbPath,
+        autoUsbTunnel,
         remoteUrl: remoteUrl.trim(),
         blockRemotePairing,
         proxy: {
@@ -306,7 +311,7 @@ export function SettingsView({
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-4 pt-1">
+        <div className="grid grid-cols-3 gap-4 pt-1">
           <Switch
             size="sm"
             color="#007AFF"
@@ -322,6 +327,14 @@ export function SettingsView({
             onChange={setMinimizeToTray}
             label="点关闭隐藏至托盘"
             description="保持后台无线连接不断开"
+          />
+          <Switch
+            size="sm"
+            color="#10B981"
+            checked={autoUsbTunnel}
+            onChange={setAutoUsbTunnel}
+            label="插线自动 USB 隧道"
+            description="自动映射并通知手机切 USB"
           />
         </div>
       </div>

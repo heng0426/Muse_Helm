@@ -42,6 +42,8 @@ export interface PairedDevice {
   id: string;
   clientKey: string;
   name: string;
+  modelName?: string;
+  customName?: string | null;
   platform: DevicePlatform;
   pairedAt: string;
   lastSeenAt: string;
@@ -270,6 +272,22 @@ export interface NotifyPayload {
 
 export type ClipboardEntryKind = "text" | "image";
 
+export interface ClipboardNodeRoute {
+  pushTargets: string[];
+  acceptSources: string[];
+}
+
+export interface ClipboardPeerInfo {
+  deviceKey: string;
+  name: string;
+  platform: "pc" | DevicePlatform;
+  online: boolean;
+  pushTo: boolean;
+  acceptFrom: boolean;
+  peerAcceptsMe: boolean;
+  peerPushesToMe: boolean;
+}
+
 export interface ClipboardConfig {
   enabled: boolean;
   autoPushPc: boolean;
@@ -277,6 +295,7 @@ export interface ClipboardConfig {
   syncImages: boolean;
   maxImageMb: number;
   maxHistory: number;
+  routes?: Record<string, ClipboardNodeRoute>;
 }
 
 export interface ClipboardEntry {
@@ -285,6 +304,7 @@ export interface ClipboardEntry {
   sha256: string;
   sourceDeviceKey: string;
   sourceDeviceName: string;
+  deliveredTo: string[];
   createdAt: number;
   byteSize: number;
   text?: string | null;
@@ -298,6 +318,7 @@ export interface ClipboardEntry {
 export interface ClipboardSyncState {
   config: ClipboardConfig;
   entries: ClipboardEntry[];
+  peers: ClipboardPeerInfo[];
 }
 
 // ---------------- File Transfer (files.v1) ----------------

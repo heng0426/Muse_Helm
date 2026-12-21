@@ -99,12 +99,65 @@ fn revoke_device(
     state: State<'_, Arc<AppState>>,
     device_id: String,
 ) -> Result<Vec<PairedDevicePublic>, String> {
-    {
+    let removed_key = {
         let mut cfg = state.config.write().unwrap();
+        let key = cfg
+            .paired_devices
+            .iter()
+            .find(|d| d.id == device_id)
+            .map(|d| d.effective_key());
         cfg.paired_devices.retain(|d| d.id != device_id);
+        if let Some(ref k) = key {
+            clipboard::remove_device_from_routes(&mut cfg, k);
+        }
         save_config(&cfg)?;
-    }
+        key
+    };
     state.online_devices.write().unwrap().remove(&device_id);
+    if let Some(k) = removed_key {
+        state.replace_stale_connections(&k, "");
+    }
+    clipboard::broadcast_clipboard_state(&state);
+    Ok(state.public_devices())
+}
+
+#[tauri::command]
+fn rename_paired_device(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+    custom_name: Option<String>,
+) -> Result<Vec<PairedDevicePublic>, String> {
+    let (updated_key, display_name) = {
+        let mut cfg = state.config.write().unwrap();
+        let dev = cfg
+            .paired_devices
+            .iter_mut()
+            .find(|d| d.id == device_id)
+            .ok_or_else(|| "找不到该配对设备".to_string())?;
+        let cleaned = custom_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        dev.custom_name = cleaned;
+        let display = dev.effective_display_name();
+        dev.name = display.clone();
+        let key = dev.effective_key();
+        if let Some(prof) = cfg.device_layouts.get_mut(&key) {
+            prof.device_name = display.clone();
+        }
+        save_config(&cfg)?;
+        (key, display)
+    };
+    {
+        let mut clients = state.console_clients.write().unwrap();
+        for c in clients.values_mut() {
+            if c.device_key == updated_key {
+                c.device_name = display_name.clone();
+            }
+        }
+    }
+    state.emit_ui_event("devices-updated");
+    state.emit_ui_event("layout-updated");
+    clipboard::broadcast_clipboard_state(&state);
     Ok(state.public_devices())
 }
 
@@ -366,10 +419,30 @@ fn save_clipboard_config(
     let max_history = clipboard_cfg.max_history;
     {
         let mut cfg = state.config.write().unwrap();
+        // Preserve authoritative server-side routing table when UI updates toggle fields.
+        let kept_routes = cfg.clipboard.routes.clone();
+        clipboard_cfg.routes = kept_routes;
         cfg.clipboard = clipboard_cfg;
+        clipboard::ensure_clipboard_routes(&mut cfg);
         save_config(&cfg)?;
     }
     state.clipboard.lock().unwrap().trim_to(max_history);
+    clipboard::broadcast_clipboard_state(&state);
+    Ok(state.clipboard_sync_state())
+}
+
+#[tauri::command]
+fn clipboard_set_route(
+    state: State<'_, Arc<AppState>>,
+    peer_key: String,
+    push_to: Option<bool>,
+    accept_from: Option<bool>,
+) -> Result<ClipboardSyncState, String> {
+    {
+        let mut cfg = state.config.write().unwrap();
+        clipboard::set_node_route(&mut cfg, PC_SOURCE_DEVICE_KEY, &peer_key, push_to, accept_from)?;
+        save_config(&cfg)?;
+    }
     clipboard::broadcast_clipboard_state(&state);
     Ok(state.clipboard_sync_state())
 }
@@ -398,7 +471,12 @@ async fn clipboard_apply_entry(
 
 #[tauri::command]
 fn clipboard_delete_entry(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
-    if state.clipboard.lock().unwrap().delete_entry(&id) {
+    if state
+        .clipboard
+        .lock()
+        .unwrap()
+        .delete_entry_for_viewer(&id, PC_SOURCE_DEVICE_KEY)
+    {
         clipboard::broadcast_clipboard_state(&state);
     }
     Ok(())
@@ -406,8 +484,14 @@ fn clipboard_delete_entry(state: State<'_, Arc<AppState>>, id: String) -> Result
 
 #[tauri::command]
 fn clipboard_clear_history(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    state.clipboard.lock().unwrap().clear();
-    clipboard::broadcast_clipboard_state(&state);
+    if state
+        .clipboard
+        .lock()
+        .unwrap()
+        .clear_for_viewer(PC_SOURCE_DEVICE_KEY)
+    {
+        clipboard::broadcast_clipboard_state(&state);
+    }
     Ok(())
 }
 
@@ -422,6 +506,9 @@ async fn clipboard_get_image_data_url(
             .get(&id)
             .ok_or_else(|| "找不到该剪贴板图片条目".to_string())?
     };
+    if !clipboard::entry_visible_to(&entry, PC_SOURCE_DEVICE_KEY) {
+        return Err("无权查看该剪贴板图片".to_string());
+    }
     tauri::async_runtime::spawn_blocking(move || clipboard::load_entry_data_url(&entry))
         .await
         .map_err(|e| format!("读取图片预览失败: {e}"))?
@@ -592,6 +679,7 @@ fn save_general_settings(
     minimize_to_tray: bool,
     allow_lan_webhook: bool,
     adb_path: String,
+    auto_usb_tunnel: Option<bool>,
     remote_url: String,
     block_remote_pairing: bool,
     proxy: ProxyConfig,
@@ -612,23 +700,35 @@ fn save_general_settings(
             url: proxy.url.trim().to_string(),
         },
     };
-    {
+    let server_name_changed = {
         let mut cfg = state.config.write().unwrap();
-        cfg.server_name = if server_name.trim().is_empty() {
+        let next_name = if server_name.trim().is_empty() {
             cfg.server_name.clone()
         } else {
             server_name.trim().to_string()
         };
+        let name_changed = next_name != cfg.server_name;
+        cfg.server_name = next_name;
         cfg.port = safe_port;
         cfg.theme = theme;
         cfg.autostart = autostart;
         cfg.minimize_to_tray = minimize_to_tray;
         cfg.allow_lan_webhook = allow_lan_webhook;
         cfg.adb_path = adb_path.trim().to_string();
+        if let Some(auto_usb) = auto_usb_tunnel {
+            cfg.auto_usb_tunnel = auto_usb;
+        }
         cfg.remote_url = normalized_remote_url;
         cfg.block_remote_pairing = block_remote_pairing;
         cfg.proxy = normalized_proxy;
         save_config(&cfg)?;
+        name_changed
+    };
+    if server_name_changed {
+        clipboard::broadcast_clipboard_state(&state);
+        state.notify_all_devices_snapshot();
+        state.emit_ui_event("devices-updated");
+        state.emit_ui_event("layout-updated");
     }
 
     let autolaunch = app.autolaunch();
@@ -646,7 +746,12 @@ fn trigger_adb_tunnel(state: State<'_, Arc<AppState>>) -> AdbTunnelResult {
         let cfg = state.config.read().unwrap();
         (cfg.adb_path.clone(), cfg.port)
     };
-    enable_adb_reverse(&adb_path, port)
+    let res = enable_adb_reverse(&adb_path, port);
+    if res.ok {
+        let hint = discovery::network_endpoints_hint_payload(&state, true);
+        state.broadcast_event("network.hint", hint);
+    }
+    res
 }
 
 #[tauri::command]
@@ -870,6 +975,7 @@ pub fn run() {
             scan_system_proxy,
             rotate_pair_code,
             revoke_device,
+            rename_paired_device,
             get_layout_templates,
             save_device_layout,
             save_macro_groups,
@@ -882,6 +988,7 @@ pub fn run() {
             cancel_hotkey_recording,
             save_asr_config,
             save_clipboard_config,
+            clipboard_set_route,
             clipboard_push_current,
             clipboard_apply_entry,
             clipboard_delete_entry,

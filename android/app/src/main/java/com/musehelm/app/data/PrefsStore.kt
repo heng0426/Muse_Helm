@@ -36,6 +36,47 @@ class PrefsStore(context: Context) {
         get() = prefs.getString("server_name", "") ?: ""
         set(v) = prefs.edit().putString("server_name", v).apply()
 
+    var serverId: String
+        get() = prefs.getString("server_id", "") ?: ""
+        set(v) = prefs.edit().putString("server_id", v.trim()).apply()
+
+    var serverTailscaleIp: String
+        get() = prefs.getString("server_tailscale_ip", "") ?: ""
+        set(v) = prefs.edit().putString("server_tailscale_ip", v.trim()).apply()
+
+    var lanHosts: List<String>
+        get() {
+            val raw = prefs.getString("lan_hosts", "") ?: ""
+            return raw.split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }
+        set(v) {
+            val clean = v.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            prefs.edit().putString("lan_hosts", clean.joinToString(",")).apply()
+        }
+
+    fun recordLanHosts(candidates: Collection<String>) {
+        val valid = candidates
+            .map { it.trim() }
+            .filter { com.musehelm.app.network.EndpointResolver.isLanHost(it) }
+            .distinct()
+        if (valid.isEmpty()) return
+        val merged = (valid + lanHosts).distinct().take(8)
+        lanHosts = merged
+        if (!com.musehelm.app.network.EndpointResolver.isLanHost(host)) {
+            host = valid.first()
+        }
+    }
+
+    fun allLanHosts(): List<String> {
+        return (listOf(host) + lanHosts)
+            .map { it.trim() }
+            .filter { com.musehelm.app.network.EndpointResolver.isLanHost(it) }
+            .distinct()
+    }
+
     var themeMode: ThemeMode
         get() = when (prefs.getString("theme_mode", "LIGHT")) {
             "DARK" -> ThemeMode.DARK
@@ -92,7 +133,7 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("clipboard_sync_images", true)
         set(v) = prefs.edit().putBoolean("clipboard_sync_images", v).apply()
 
-    fun hasCredentials(): Boolean = (host.isNotBlank() || remoteUrl.isNotBlank()) && token.isNotBlank()
+    fun hasCredentials(): Boolean = token.isNotBlank()
 
     fun clearToken() {
         prefs.edit().remove("token").apply()

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   Clipboard,
   Copy,
   FileText,
@@ -22,6 +24,10 @@ import type { ClipboardConfig, ClipboardEntry, ClipboardSyncState } from '@/type
 interface ClipboardViewProps {
   clipboard: ClipboardSyncState;
   onSaveConfig: (next: ClipboardConfig) => Promise<void>;
+  onSetRoute: (
+    peerKey: string,
+    patch: { pushTo?: boolean; acceptFrom?: boolean },
+  ) => Promise<void>;
   onPushCurrent: () => Promise<void>;
   onApplyEntry: (id: string) => Promise<void>;
   onDeleteEntry: (id: string) => Promise<void>;
@@ -47,6 +53,7 @@ function formatTime(ts: number): string {
 export function ClipboardView({
   clipboard,
   onSaveConfig,
+  onSetRoute,
   onPushCurrent,
   onApplyEntry,
   onDeleteEntry,
@@ -56,10 +63,32 @@ export function ClipboardView({
   const [query, setQuery] = useState('');
   const [pushing, setPushing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [routeBusyKey, setRouteBusyKey] = useState<string | null>(null);
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const cfg = clipboard.config;
+  const peers = clipboard.peers ?? [];
+  const peerNameByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    peers.forEach((p) => map.set(p.deviceKey, p.name));
+    return map;
+  }, [peers]);
+
+  const toggleRoute = async (
+    peerKey: string,
+    patch: { pushTo?: boolean; acceptFrom?: boolean },
+  ) => {
+    const tag = `${peerKey}:${patch.pushTo !== undefined ? 'p' : 'a'}`;
+    setRouteBusyKey(tag);
+    try {
+      await onSetRoute(peerKey, patch);
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setRouteBusyKey(null);
+    }
+  };
 
   // Lazily load PNG data URLs for image items via Tauri IPC
   useEffect(() => {
@@ -229,6 +258,104 @@ export function ClipboardView({
             label={`同步图片（≤${cfg.maxImageMb}MB）`}
           />
         </div>
+
+        {peers.length > 0 && (
+          <div className="space-y-2.5 border-t border-[var(--hairline)] pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex w-16 shrink-0 items-center gap-1 text-[12px] font-medium text-[var(--text-muted)]">
+                <ArrowUpRight className="h-3.5 w-3.5 text-emerald-500" />
+                推给
+              </span>
+              {peers.map((peer) => {
+                const open = peer.pushTo && peer.peerAcceptsMe;
+                const waiting = peer.pushTo && !peer.peerAcceptsMe;
+                const busy = routeBusyKey === `${peer.deviceKey}:p`;
+                return (
+                  <button
+                    key={`push-${peer.deviceKey}`}
+                    type="button"
+                    disabled={!cfg.enabled || busy}
+                    onClick={() => void toggleRoute(peer.deviceKey, { pushTo: !peer.pushTo })}
+                    title={
+                      open
+                        ? '已互通'
+                        : waiting
+                          ? '等待对方开启接收此电脑'
+                          : '点击开启推送到该设备'
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition disabled:opacity-50 ${
+                      open
+                        ? 'border-emerald-500/45 bg-emerald-500/14 text-emerald-700 dark:text-emerald-300'
+                        : waiting
+                          ? 'border-dashed border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-[var(--hairline)] bg-black/[0.025] text-[var(--text-muted)] hover:border-[var(--accent)]/40 dark:bg-white/[0.03]'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        peer.online ? 'bg-emerald-500' : 'bg-slate-400/70'
+                      }`}
+                    />
+                    <span className={peer.online ? '' : 'opacity-75'}>{peer.name}</span>
+                    {waiting && (
+                      <span className="rounded bg-amber-500/15 px-1 py-0.2 text-[10px]">
+                        待接收
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex w-16 shrink-0 items-center gap-1 text-[12px] font-medium text-[var(--text-muted)]">
+                <ArrowDownLeft className="h-3.5 w-3.5 text-sky-500" />
+                接收
+              </span>
+              {peers.map((peer) => {
+                const open = peer.acceptFrom && peer.peerPushesToMe;
+                const waiting = peer.acceptFrom && !peer.peerPushesToMe;
+                const busy = routeBusyKey === `${peer.deviceKey}:a`;
+                return (
+                  <button
+                    key={`accept-${peer.deviceKey}`}
+                    type="button"
+                    disabled={!cfg.enabled || busy}
+                    onClick={() =>
+                      void toggleRoute(peer.deviceKey, { acceptFrom: !peer.acceptFrom })
+                    }
+                    title={
+                      open
+                        ? '已互通'
+                        : waiting
+                          ? '对方尚未开启推送给此电脑'
+                          : '点击开启接收该设备'
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition disabled:opacity-50 ${
+                      open
+                        ? 'border-sky-500/45 bg-sky-500/14 text-sky-700 dark:text-sky-300'
+                        : waiting
+                          ? 'border-dashed border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-[var(--hairline)] bg-black/[0.025] text-[var(--text-muted)] hover:border-[var(--accent)]/40 dark:bg-white/[0.03]'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        peer.online ? 'bg-emerald-500' : 'bg-slate-400/70'
+                      }`}
+                    />
+                    <span className={peer.online ? '' : 'opacity-75'}>{peer.name}</span>
+                    {waiting && (
+                      <span className="rounded bg-amber-500/15 px-1 py-0.2 text-[10px]">
+                        待推送
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* History List */}
@@ -296,6 +423,14 @@ export function ClipboardView({
                         )}
                         {entry.sourceDeviceName}
                       </span>
+                      {isPc && (entry.deliveredTo ?? []).length > 0 && (
+                        <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-emerald-700 dark:text-emerald-300">
+                          →{' '}
+                          {(entry.deliveredTo ?? [])
+                            .map((k) => peerNameByKey.get(k) ?? k)
+                            .join('、')}
+                        </span>
+                      )}
                       <span className="rounded-full bg-black/5 px-2 py-0.5 font-mono dark:bg-white/10">
                         {entry.kind === 'image'
                           ? `${entry.width ?? '?'}×${entry.height ?? '?'} PNG`

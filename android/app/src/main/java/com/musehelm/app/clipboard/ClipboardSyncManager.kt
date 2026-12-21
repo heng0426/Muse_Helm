@@ -110,11 +110,9 @@ class ClipboardSyncManager(
     }
 
     fun setLocalEnabled(enabled: Boolean) {
+        // Local per-phone toggle only — never disable the PC global clipboard switch for other devices.
         prefs.clipboardSyncEnabled = enabled
         _localEnabled.value = enabled
-        if (client.connectionState.value == ConnectionState.CONNECTED) {
-            client.setClipboardConfig(enabled = enabled)
-        }
     }
 
     fun setAutoReceive(enabled: Boolean) {
@@ -174,7 +172,8 @@ class ClipboardSyncManager(
         val ok = applyEntryToLocalClipboard(entry, notifyUser = false)
         if (ok) {
             haptics.buttonClick()
-            val label = if (entry.kind == "image") "已同步电脑图片到剪贴板" else "已同步电脑剪贴板"
+            val from = entry.sourceDeviceName.ifBlank { "设备" }
+            val label = if (entry.kind == "image") "已同步来自 $from 的图片" else "已同步来自 $from 的剪贴板"
             _feedback.tryEmit(ClipboardFeedback(label, isError = false))
         }
     }
@@ -301,25 +300,31 @@ class ClipboardSyncManager(
 
         if (manual) _busy.value = true
         return try {
-            // Fast path: inline WS JSON when connected and <= 64KB
             if (client.connectionState.value == ConnectionState.CONNECTED && bytes.size <= 64 * 1024) {
                 lastPushedSha256 = hash
                 client.pushClipboardText(text, apply = true)
                 if (manual) {
+                    val peerCount = client.snapshot.value.clipboard.peers.count { it.pushTo && it.peerAcceptsMe }
+                    val msg = if (peerCount == 0) "已记录，当前无已互通的接收设备" else "已推送文本至 $peerCount 台互通设备"
                     haptics.buttonClick()
-                    _feedback.tryEmit(ClipboardFeedback("已推送文本到电脑剪贴板"))
+                    _feedback.tryEmit(ClipboardFeedback(msg))
                 }
-                Result.success("已推送文本到电脑剪贴板")
+                Result.success("已推送文本")
             } else {
-                // HTTP path (works even when MainActivity / WS is not running, with LAN -> CF fallback)
+                // HTTP path (works even when MainActivity / WS is not running, with full priority fallback)
                 val entry = postTextOverHttp(text)
                 lastPushedSha256 = hash
                 client.injectClipboardEntryLocally(entry)
                 if (manual) {
+                    val msg = if (entry.deliveredTo.isEmpty()) {
+                        "已记录，当前无已互通的接收设备"
+                    } else {
+                        "已推送文本至 ${entry.deliveredTo.size} 台互通设备"
+                    }
                     haptics.buttonClick()
-                    _feedback.tryEmit(ClipboardFeedback("已推送文本到电脑剪贴板"))
+                    _feedback.tryEmit(ClipboardFeedback(msg))
                 }
-                Result.success("已推送文本到电脑剪贴板")
+                Result.success("已推送文本")
             }
         } catch (t: Throwable) {
             val msg = t.message ?: "推送文本失败"
@@ -352,10 +357,15 @@ class ClipboardSyncManager(
             withContext(Dispatchers.IO) { saveCachedImage(entry.id, pngBytes) }
             client.injectClipboardEntryLocally(entry)
             if (manual) {
+                val msg = if (entry.deliveredTo.isEmpty()) {
+                    "已记录图片，当前无已互通的接收设备"
+                } else {
+                    "已推送图片至 ${entry.deliveredTo.size} 台互通设备"
+                }
                 haptics.buttonClick()
-                _feedback.tryEmit(ClipboardFeedback("已推送图片到电脑剪贴板"))
+                _feedback.tryEmit(ClipboardFeedback(msg))
             }
-            Result.success("已推送图片到电脑剪贴板")
+            Result.success("已推送图片")
         } catch (t: Throwable) {
             val msg = t.message ?: "推送图片失败"
             if (manual) _feedback.tryEmit(ClipboardFeedback(msg, isError = true))

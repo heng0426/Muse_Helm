@@ -316,3 +316,96 @@ pub fn enable_adb_reverse(adb_path: &str, port: u16) -> AdbTunnelResult {
         }
     }
 }
+
+pub fn network_endpoints_hint_payload(state: &AppState, usb_ready: bool) -> serde_json::Value {
+    let (lan_ips, tailscale_ip) = list_local_ips();
+    let cfg = state.config.read().unwrap();
+    serde_json::json!({
+        "serverId": cfg.server_id,
+        "serverName": cfg.server_name,
+        "port": cfg.port,
+        "lanIps": lan_ips,
+        "tailscaleIp": tailscale_ip,
+        "remoteUrl": cfg.remote_url,
+        "usbReady": usb_ready,
+    })
+}
+
+fn adb_tcp_send_cmd(stream: &mut std::net::TcpStream, cmd: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let wire = format!("{:04x}{cmd}", cmd.len());
+    stream
+        .write_all(wire.as_bytes())
+        .map_err(|e| format!("ADB write failed: {e}"))?;
+    let mut status = [0u8; 4];
+    stream
+        .read_exact(&mut status)
+        .map_err(|e| format!("ADB status read failed: {e}"))?;
+    if &status == b"OKAY" {
+        Ok(())
+    } else {
+        let mut len_buf = [0u8; 4];
+        let msg = if stream.read_exact(&mut len_buf).is_ok() {
+            if let Ok(len) = usize::from_str_radix(std::str::from_utf8(&len_buf).unwrap_or("0"), 16) {
+                let mut err_buf = vec![0u8; len.min(512)];
+                let _ = stream.read_exact(&mut err_buf);
+                String::from_utf8_lossy(&err_buf).to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        Err(if msg.is_empty() {
+            "ADB command rejected".to_string()
+        } else {
+            msg
+        })
+    }
+}
+
+/// Polls local ADB server (`127.0.0.1:5037`) over raw TCP with zero subprocess spawn.
+/// Returns `None` if ADB server is not running.
+pub fn list_adb_devices_tcp(timeout: std::time::Duration) -> Option<Vec<String>> {
+    use std::io::Read;
+    let addr: std::net::SocketAddr = "127.0.0.1:5037".parse().ok()?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    adb_tcp_send_cmd(&mut stream, "host:devices").ok()?;
+    let mut len_buf = [0u8; 4];
+    stream.read_exact(&mut len_buf).ok()?;
+    let len = usize::from_str_radix(std::str::from_utf8(&len_buf).ok()?, 16).ok()?;
+    let mut body = vec![0u8; len.min(64 * 1024)];
+    stream.read_exact(&mut body).ok()?;
+    let text = String::from_utf8_lossy(&body);
+    let serials = text
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let serial = parts.next()?;
+            let status = parts.next()?;
+            if status == "device" {
+                Some(serial.to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+    Some(serials)
+}
+
+pub fn enable_adb_reverse_for_serial_tcp(
+    serial: &str,
+    port: u16,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let addr: std::net::SocketAddr = "127.0.0.1:5037".parse().map_err(|e| format!("{e}"))?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| format!("ADB server unreachable: {e}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    adb_tcp_send_cmd(&mut stream, &format!("host:transport:{serial}"))?;
+    adb_tcp_send_cmd(&mut stream, &format!("reverse:forward:tcp:{port};tcp:{port}"))?;
+    Ok(())
+}

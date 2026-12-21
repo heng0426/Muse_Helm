@@ -21,6 +21,34 @@ data class ServerEndpoint(
 }
 
 object EndpointResolver {
+    fun isLoopbackHost(host: String): Boolean {
+        val clean = host.trim().trim('[', ']').lowercase()
+        return clean == "127.0.0.1" || clean == "localhost" || clean == "::1"
+    }
+
+    fun isLanHost(raw: String): Boolean {
+        val clean = raw.trim().trimEnd('/')
+        if (clean.isBlank() || clean.contains("://")) return false
+        if (isLoopbackHost(clean) || isTailscaleHost(clean)) return false
+        return isIpLiteral(clean)
+    }
+
+    fun transportRank(mode: TransportMode): Int = when (mode) {
+        TransportMode.USB -> 0
+        TransportMode.LAN -> 1
+        TransportMode.TAILSCALE -> 2
+        TransportMode.REMOTE_WSS -> 3
+        TransportMode.DISCONNECTED -> 99
+    }
+
+    fun transportDisplayName(mode: TransportMode): String = when (mode) {
+        TransportMode.USB -> "USB 直连"
+        TransportMode.LAN -> "局域网 Wi-Fi"
+        TransportMode.TAILSCALE -> "Tailscale"
+        TransportMode.REMOTE_WSS -> "远程反代"
+        TransportMode.DISCONNECTED -> "未连接"
+    }
+
     fun isTailscaleHost(host: String): Boolean {
         val clean = host.trim().trim('[', ']').lowercase()
         if (clean.isEmpty()) return false
@@ -154,31 +182,61 @@ object EndpointResolver {
     }
 
     /**
-     * Build ordered connection plan.
-     * - On Wi-Fi / unknown networks (`preferRemote = false`): USB/LAN first, then Tailscale / Remote fallback.
-     * - On pure cellular (`preferRemote = true`): USB (if configured) first, then Tailscale / Remote, LAN last.
+     * Build ordered connection plan strictly respecting:
+     *   USB (127.0.0.1:port) > Wi-Fi LAN > Tailscale > Remote WSS.
+     * On pure cellular (`preferRemote = true`), unreachable LAN IPs are skipped.
      */
     fun buildPlan(
-        host: String,
+        host: String = "",
         port: Int,
-        remoteUrl: String,
+        remoteUrl: String = "",
+        lanHosts: List<String> = emptyList(),
+        tailscaleIp: String = "",
+        includeUsb: Boolean = true,
         preferRemote: Boolean = false,
     ): List<ServerEndpoint> {
-        val list = mutableListOf<ServerEndpoint>()
-        resolveHostEndpoint(host, port)?.let { list.add(it) }
-        resolveRemoteEndpoint(remoteUrl, defaultPort = port)?.let { remote ->
-            if (list.none { it.httpBaseUrl.equals(remote.httpBaseUrl, ignoreCase = true) }) {
-                list.add(remote)
+        val cleanPort = port.coerceIn(1, 65535)
+        val usb = mutableListOf<ServerEndpoint>()
+        val lan = mutableListOf<ServerEndpoint>()
+        val tailscale = mutableListOf<ServerEndpoint>()
+        val remote = mutableListOf<ServerEndpoint>()
+        val seen = mutableSetOf<String>()
+
+        fun addEndpoint(ep: ServerEndpoint?) {
+            if (ep == null) return
+            val key = ep.httpBaseUrl.lowercase()
+            if (!seen.add(key)) return
+            when (ep.transport) {
+                TransportMode.USB -> usb.add(ep)
+                TransportMode.LAN -> lan.add(ep)
+                TransportMode.TAILSCALE -> tailscale.add(ep)
+                TransportMode.REMOTE_WSS -> remote.add(ep)
+                TransportMode.DISCONNECTED -> Unit
             }
         }
-        if (preferRemote && list.size > 1) {
-            val usb = list.filter { it.transport == TransportMode.USB }
-            val remote = list.filter { it.transport == TransportMode.TAILSCALE || it.transport == TransportMode.REMOTE_WSS }
-            val lan = list.filter { it.transport == TransportMode.LAN }
-            if (remote.isNotEmpty()) {
-                return usb + remote + lan
-            }
+
+        if (includeUsb) {
+            addEndpoint(resolveHostEndpoint("127.0.0.1", cleanPort))
         }
-        return list
+        // Keep primary host and remembered LAN candidates in tier-2 order
+        lanHosts.forEach { h ->
+            val trimmed = h.trim()
+            if (trimmed.isNotBlank()) addEndpoint(resolveHostEndpoint(trimmed, cleanPort))
+        }
+        if (host.isNotBlank()) {
+            addEndpoint(resolveHostEndpoint(host, cleanPort))
+        }
+        if (remoteUrl.isNotBlank()) {
+            addEndpoint(resolveRemoteEndpoint(remoteUrl, defaultPort = cleanPort))
+        }
+        if (tailscaleIp.isNotBlank()) {
+            addEndpoint(resolveHostEndpoint(tailscaleIp.trim(), cleanPort))
+        }
+
+        return if (preferRemote) {
+            usb + tailscale + remote
+        } else {
+            usb + lan + tailscale + remote
+        }
     }
 }

@@ -122,6 +122,8 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
             "media.browser_ext_v1",
             "notify.webhook_v1",
             "clipboard.v1",
+            "clipboard.routing_v1",
+            "network.hint_v1",
             "files.v1",
             "remote.wss_v1"
         ]
@@ -278,12 +280,7 @@ fn resolve_authorized_device(
         .iter()
         .find(|d| d.token == candidate)
         .map(|d| {
-            let key = if d.client_key.trim().is_empty() {
-                format!("dev-{}", d.id)
-            } else {
-                d.client_key.clone()
-            };
-            (d.id.clone(), key, d.name.clone())
+            (d.id.clone(), d.effective_key(), d.effective_display_name())
         })
 }
 
@@ -300,10 +297,12 @@ async fn api_clipboard_history(
     Query(q): Query<WsTokenQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
+    let Some((_dev_id, device_key, _device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
         return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
-    }
-    Json(state.clipboard_sync_state()).into_response()
+    };
+    Json(state.clipboard_sync_state_for_viewer(&device_key)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -416,9 +415,11 @@ async fn api_clipboard_get_blob(
     Query(q): Query<WsTokenQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
+    let Some((_dev_id, device_key, _device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
         return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
-    }
+    };
     let entry = {
         let store = state.clipboard.lock().unwrap();
         store.get(&id)
@@ -426,6 +427,9 @@ async fn api_clipboard_get_blob(
     let Some(entry) = entry else {
         return (StatusCode::NOT_FOUND, "剪贴板条目不存在或已清理").into_response();
     };
+    if !clipboard::entry_visible_to(&entry, &device_key) {
+        return (StatusCode::FORBIDDEN, "无权访问该剪贴板内容").into_response();
+    }
     let mime = entry.mime_type.clone();
     let bytes = match tokio::task::spawn_blocking(move || clipboard::load_entry_bytes(&entry))
         .await
@@ -920,14 +924,16 @@ fn upsert_paired_device(
             .iter()
             .position(|d| d.client_key == clean_key)
             .or_else(|| {
-                devices
-                    .iter()
-                    .position(|d| d.platform == platform && d.name == clean_name)
+                devices.iter().position(|d| {
+                    d.platform == platform
+                        && (d.effective_model_name() == clean_name || d.name == clean_name)
+                })
             })
     } else {
-        devices
-            .iter()
-            .position(|d| d.platform == platform && d.name == clean_name)
+        devices.iter().position(|d| {
+            d.platform == platform
+                && (d.effective_model_name() == clean_name || d.name == clean_name)
+        })
     };
 
     let kept_id = if let Some(idx) = matched_idx {
@@ -935,7 +941,8 @@ fn upsert_paired_device(
         if !clean_key.is_empty() {
             entry.client_key = clean_key.clone();
         }
-        entry.name = clean_name.clone();
+        entry.model_name = clean_name.clone();
+        entry.name = entry.effective_display_name();
         entry.token = new_token.clone();
         entry.last_seen_at = now.to_string();
         entry.id.clone()
@@ -945,6 +952,8 @@ fn upsert_paired_device(
             id: id.clone(),
             client_key: clean_key.clone(),
             name: clean_name.clone(),
+            model_name: clean_name.clone(),
+            custom_name: None,
             platform: platform.clone(),
             token: new_token.clone(),
             paired_at: now.to_string(),
@@ -956,7 +965,8 @@ fn upsert_paired_device(
     devices.retain(|d| {
         d.id == kept_id
             || !((!clean_key.is_empty() && d.client_key == clean_key)
-                || (d.platform == platform && d.name == clean_name))
+                || (d.platform == platform
+                    && (d.effective_model_name() == clean_name || d.name == clean_name)))
     });
 
     (kept_id, new_token)
@@ -1022,12 +1032,21 @@ async fn api_pair_exchange(
             req.platform,
             &now,
         );
+        let is_first = cfg.paired_devices.len() == 1;
+        let effective_key = cfg
+            .paired_devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.effective_key())
+            .unwrap_or_else(|| format!("dev-{id}"));
+        clipboard::init_route_for_new_device(&mut cfg, &effective_key, is_first);
         let _ = save_config(&cfg);
         (id, token, cfg.server_name.clone())
     };
 
     state.rotate_pairing();
     state.emit_ui_event("devices-updated");
+    clipboard::broadcast_clipboard_state(&state);
 
     let mut resp_headers = HeaderMap::new();
     let cookie = format!(
@@ -1147,12 +1166,7 @@ async fn ws_console_upgrade(
             .find(|d| d.token == token)
             .map(|d| {
                 d.last_seen_at = Utc::now().to_rfc3339();
-                let key = if d.client_key.trim().is_empty() {
-                    format!("dev-{}", d.id)
-                } else {
-                    d.client_key.clone()
-                };
-                (d.id.clone(), key, d.name.clone())
+                (d.id.clone(), d.effective_key(), d.effective_display_name())
             });
         if found.is_some() {
             let _ = save_config(&cfg);
@@ -1190,6 +1204,7 @@ async fn handle_console_ws(
     let conn_id = Uuid::new_v4().to_string();
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<String>();
+    let (close_tx, mut close_rx) = tokio::sync::watch::channel(false);
 
     state.register_console_client(ConsoleClientHandle {
         conn_id: conn_id.clone(),
@@ -1201,6 +1216,7 @@ async fn handle_console_ws(
         peer_ip,
         connected_at: Utc::now().timestamp_millis(),
         tx: direct_tx.clone(),
+        close_tx,
     });
 
     // Immediately push personalized state snapshot for this device
@@ -1228,7 +1244,19 @@ async fn handle_console_ws(
     let mut voice_sessions: HashMap<u32, ActiveVoiceSession> = HashMap::new();
     let mut held_mouse_buttons: HashSet<String> = HashSet::new();
 
-    while let Some(Ok(frame)) = ws_rx.next().await {
+    loop {
+        let frame_opt = tokio::select! {
+            res = close_rx.changed() => {
+                if res.is_ok() && *close_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            next = ws_rx.next() => next,
+        };
+        let Some(Ok(frame)) = frame_opt else {
+            break;
+        };
         match frame {
             Message::Text(txt) => {
                 handle_console_json(
@@ -1280,6 +1308,7 @@ async fn handle_console_ws(
     }
     send_task.abort();
     state.unregister_console_client(&conn_id);
+    clipboard::broadcast_clipboard_state(&state);
 }
 
 fn send_direct(tx: &mpsc::UnboundedSender<String>, event_type: &str, payload: serde_json::Value) {
@@ -1596,34 +1625,11 @@ async fn handle_console_json(
             if let Some(k) = incoming_key {
                 meta.device_key = k;
             }
-            if let Some(n) = incoming_name {
-                meta.device_name = n;
-            }
             if let Some(scr) = incoming_screen.clone() {
                 meta.screen = Some(scr);
             }
 
-            let mut transport_changed = false;
-            {
-                let mut clients = state.console_clients.write().unwrap();
-                if let Some(c) = clients.get_mut(&meta.conn_id) {
-                    c.device_key = meta.device_key.clone();
-                    c.device_name = meta.device_name.clone();
-                    c.screen = meta.screen.clone();
-                    // Allow client hint to disambiguate local port-forwarders (e.g., tsnet inbound -> 127.0.0.1)
-                    if c.transport == ConnectionTransport::Usb {
-                        if let Some(hint) = incoming_transport {
-                            c.transport = hint;
-                            transport_changed = true;
-                        }
-                    }
-                }
-            }
-            if transport_changed {
-                state.emit_ui_event("devices-updated");
-            }
-
-            // Persist clientKey / deviceName / screen metadata if changed
+            // Persist clientKey / modelName / screen metadata while preserving any Windows custom_name
             {
                 let mut cfg = state.config.write().unwrap();
                 let mut dirty = false;
@@ -1632,10 +1638,20 @@ async fn handle_console_json(
                         dev.client_key = meta.device_key.clone();
                         dirty = true;
                     }
-                    if dev.name != meta.device_name {
-                        dev.name = meta.device_name.clone();
+                    if let Some(ref model) = incoming_name {
+                        if dev.model_name != *model {
+                            dev.model_name = model.clone();
+                            dirty = true;
+                        }
+                    }
+                    let effective_name = dev.effective_display_name();
+                    if dev.name != effective_name {
+                        dev.name = effective_name.clone();
                         dirty = true;
                     }
+                    meta.device_name = effective_name;
+                } else if let Some(n) = incoming_name.clone() {
+                    meta.device_name = n;
                 }
                 if let Some(prof) = cfg.device_layouts.get_mut(&meta.device_key) {
                     if prof.device_name != meta.device_name {
@@ -1649,12 +1665,33 @@ async fn handle_console_json(
                         }
                     }
                 }
+                if clipboard::ensure_clipboard_routes(&mut cfg) {
+                    dirty = true;
+                }
                 if dirty {
                     let _ = save_config(&cfg);
                 }
             }
 
+            {
+                let mut clients = state.console_clients.write().unwrap();
+                if let Some(c) = clients.get_mut(&meta.conn_id) {
+                    c.device_key = meta.device_key.clone();
+                    c.device_name = meta.device_name.clone();
+                    c.screen = meta.screen.clone();
+                    // Allow client hint to disambiguate local port-forwarders (e.g., tsnet inbound -> 127.0.0.1)
+                    if c.transport == ConnectionTransport::Usb {
+                        if let Some(hint) = incoming_transport {
+                            c.transport = hint;
+                        }
+                    }
+                }
+            }
+
+            // Tear down any superseded zombie socket for the same deviceKey (e.g. after Wi-Fi/USB upgrade)
+            state.replace_stale_connections(&meta.device_key, &meta.conn_id);
             state.emit_ui_event("devices-updated");
+            clipboard::broadcast_clipboard_state(state);
             send_direct(
                 tx,
                 "state.snapshot",
@@ -2388,15 +2425,57 @@ async fn handle_console_json(
         "clipboard.delete" => {
             let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
             if !id.is_empty() {
-                let changed = state.clipboard.lock().unwrap().delete_entry(id);
+                let changed = state
+                    .clipboard
+                    .lock()
+                    .unwrap()
+                    .delete_entry_for_viewer(id, &meta.device_key);
                 if changed {
                     clipboard::broadcast_clipboard_state(state);
                 }
             }
         }
         "clipboard.clear" => {
-            state.clipboard.lock().unwrap().clear();
-            clipboard::broadcast_clipboard_state(state);
+            if state
+                .clipboard
+                .lock()
+                .unwrap()
+                .clear_for_viewer(&meta.device_key)
+            {
+                clipboard::broadcast_clipboard_state(state);
+            }
+        }
+        "clipboard.set_route" => {
+            let peer_key = payload
+                .get("peerKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let push_to = payload.get("pushTo").and_then(|v| v.as_bool());
+            let accept_from = payload.get("acceptFrom").and_then(|v| v.as_bool());
+            let res = {
+                let mut cfg = state.config.write().unwrap();
+                let r = clipboard::set_node_route(
+                    &mut cfg,
+                    &meta.device_key,
+                    &peer_key,
+                    push_to,
+                    accept_from,
+                );
+                if r.is_ok() {
+                    let _ = save_config(&cfg);
+                }
+                r
+            };
+            match res {
+                Ok(()) => clipboard::broadcast_clipboard_state(state),
+                Err(msg) => send_direct(
+                    tx,
+                    "error",
+                    serde_json::json!({ "code": "CLIPBOARD_ROUTE_ERROR", "message": msg }),
+                ),
+            }
         }
         "clipboard.set_config" => {
             let max_history = {
@@ -2717,6 +2796,8 @@ mod tests {
                 id: "old-1".to_string(),
                 client_key: String::new(),
                 name: "Web 浏览器 (Linux)".to_string(),
+                model_name: "Web 浏览器 (Linux)".to_string(),
+                custom_name: None,
                 platform: DevicePlatform::Web,
                 token: "tok-1".to_string(),
                 paired_at: "t0".to_string(),
@@ -2726,6 +2807,8 @@ mod tests {
                 id: "old-2".to_string(),
                 client_key: String::new(),
                 name: "Web 浏览器 (Linux)".to_string(),
+                model_name: "Web 浏览器 (Linux)".to_string(),
+                custom_name: None,
                 platform: DevicePlatform::Web,
                 token: "tok-2".to_string(),
                 paired_at: "t1".to_string(),
@@ -2765,6 +2848,8 @@ mod tests {
             id: "dev-1".to_string(),
             client_key: "and-test".to_string(),
             name: "Xiaomi 11".to_string(),
+            model_name: "Xiaomi 11".to_string(),
+            custom_name: None,
             platform: DevicePlatform::Android,
             token: "secret-token-123".to_string(),
             paired_at: "2026-12-18T00:00:00Z".to_string(),
@@ -2865,11 +2950,25 @@ mod tests {
             id: "dev-clip-1".to_string(),
             client_key: "and-clip-test".to_string(),
             name: "Xiaomi 11".to_string(),
+            model_name: "Xiaomi 11".to_string(),
+            custom_name: None,
             platform: DevicePlatform::Android,
             token: "clip-secret-token".to_string(),
             paired_at: "2026-12-20T00:00:00Z".to_string(),
             last_seen_at: "2026-12-20T00:00:00Z".to_string(),
         });
+        cfg.paired_devices.push(PairedDevice {
+            id: "dev-clip-2".to_string(),
+            client_key: "and-clip-other".to_string(),
+            name: "Other Phone".to_string(),
+            model_name: "Other Phone".to_string(),
+            custom_name: None,
+            platform: DevicePlatform::Android,
+            token: "clip-other-token".to_string(),
+            paired_at: "2026-12-20T00:00:00Z".to_string(),
+            last_seen_at: "2026-12-20T00:00:00Z".to_string(),
+        });
+        clipboard::ensure_clipboard_routes(&mut cfg);
         let state = AppState::new(cfg);
         let pair_code = state.pairing.read().unwrap().code.clone();
 
@@ -2934,6 +3033,30 @@ mod tests {
             .unwrap();
         assert_eq!(fetched_blob.status(), StatusCode::OK);
         assert_eq!(fetched_blob.bytes().await.unwrap().as_ref(), png_bytes.as_slice());
+
+        // Second phone without push->accept channel must NOT see history item or download blob
+        let other_hist: serde_json::Value = client
+            .get(format!("http://{addr}/api/clipboard/history"))
+            .header("Authorization", "Bearer clip-other-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(other_hist["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["id"].as_str() != Some(img_id.as_str())));
+
+        let other_blob = client
+            .get(format!("http://{addr}/api/clipboard/blob/{img_id}"))
+            .header("Authorization", "Bearer clip-other-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(other_blob.status(), StatusCode::FORBIDDEN);
 
         // 4. Cloudflare Tunnel proxy headers must block pairing and loopback-only webhook
         let proxied_pair = client
@@ -3037,6 +3160,8 @@ mod tests {
             id: "dev-ft".to_string(),
             client_key: "and-ft-test".to_string(),
             name: "Xiaomi 11".to_string(),
+            model_name: "Xiaomi 11".to_string(),
+            custom_name: None,
             platform: DevicePlatform::Android,
             token: "ft-token-xyz".to_string(),
             paired_at: "2026-12-21T00:00:00Z".to_string(),

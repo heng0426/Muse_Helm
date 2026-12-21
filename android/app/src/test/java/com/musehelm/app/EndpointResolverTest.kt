@@ -15,14 +15,17 @@ class EndpointResolverTest {
             port = 28910,
             remoteUrl = "https://helm.example.com/",
         )
-        assertEquals(2, plan.size)
-        assertEquals("http://192.168.1.25:28910", plan[0].httpBaseUrl)
-        assertEquals("ws://192.168.1.25:28910", plan[0].wsBaseUrl)
-        assertEquals(TransportMode.LAN, plan[0].transport)
+        assertEquals(3, plan.size)
+        assertEquals(TransportMode.USB, plan[0].transport)
+        assertEquals("http://127.0.0.1:28910", plan[0].httpBaseUrl)
 
-        assertEquals("https://helm.example.com", plan[1].httpBaseUrl)
-        assertEquals("wss://helm.example.com", plan[1].wsBaseUrl)
-        assertEquals(TransportMode.REMOTE_WSS, plan[1].transport)
+        assertEquals("http://192.168.1.25:28910", plan[1].httpBaseUrl)
+        assertEquals("ws://192.168.1.25:28910", plan[1].wsBaseUrl)
+        assertEquals(TransportMode.LAN, plan[1].transport)
+
+        assertEquals("https://helm.example.com", plan[2].httpBaseUrl)
+        assertEquals("wss://helm.example.com", plan[2].wsBaseUrl)
+        assertEquals(TransportMode.REMOTE_WSS, plan[2].transport)
     }
 
     @Test
@@ -45,9 +48,10 @@ class EndpointResolverTest {
             remoteUrl = "100.116.7.63",
             preferRemote = false,
         )
-        assertEquals(TransportMode.LAN, wifiPlan[0].transport)
-        assertEquals(TransportMode.TAILSCALE, wifiPlan[1].transport)
-        assertEquals("ws://100.116.7.63:28910", wifiPlan[1].wsBaseUrl)
+        assertEquals(TransportMode.USB, wifiPlan[0].transport)
+        assertEquals(TransportMode.LAN, wifiPlan[1].transport)
+        assertEquals(TransportMode.TAILSCALE, wifiPlan[2].transport)
+        assertEquals("ws://100.116.7.63:28910", wifiPlan[2].wsBaseUrl)
 
         val cellularPlan = EndpointResolver.buildPlan(
             host = "192.168.5.39",
@@ -55,17 +59,20 @@ class EndpointResolverTest {
             remoteUrl = "100.116.7.63",
             preferRemote = true,
         )
-        assertEquals(TransportMode.TAILSCALE, cellularPlan[0].transport)
-        assertEquals(TransportMode.LAN, cellularPlan[1].transport)
+        assertEquals(TransportMode.USB, cellularPlan[0].transport)
+        assertEquals(TransportMode.TAILSCALE, cellularPlan[1].transport)
+        assertEquals(2, cellularPlan.size)
 
         val usbPlan = EndpointResolver.buildPlan(
             host = "127.0.0.1",
             port = 28910,
+            lanHosts = listOf("192.168.5.39"),
             remoteUrl = "100.116.7.63",
-            preferRemote = true,
+            preferRemote = false,
         )
         assertEquals(TransportMode.USB, usbPlan[0].transport)
-        assertEquals(TransportMode.TAILSCALE, usbPlan[1].transport)
+        assertEquals(TransportMode.LAN, usbPlan[1].transport)
+        assertEquals(TransportMode.TAILSCALE, usbPlan[2].transport)
     }
 
     @Test

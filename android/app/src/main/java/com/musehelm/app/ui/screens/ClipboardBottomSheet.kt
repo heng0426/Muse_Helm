@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +34,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.musehelm.app.files.FileTransferRow
 import com.musehelm.app.model.ClipboardConfig
 import com.musehelm.app.model.ClipboardEntry
+import com.musehelm.app.model.ClipboardPeerInfo
 import com.musehelm.app.model.FileTransferConfig
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +48,7 @@ fun ClipboardBottomSheet(
     connected: Boolean,
     serverConfig: ClipboardConfig,
     entries: List<ClipboardEntry>,
+    peers: List<ClipboardPeerInfo>,
     localEnabled: Boolean,
     autoReceive: Boolean,
     autoPushForeground: Boolean,
@@ -58,6 +61,7 @@ fun ClipboardBottomSheet(
     onToggleAutoReceive: (Boolean) -> Unit,
     onToggleAutoPushForeground: (Boolean) -> Unit,
     onToggleSyncImages: (Boolean) -> Unit,
+    onSetPeerRoute: (peerKey: String, pushTo: Boolean?, acceptFrom: Boolean?) -> Unit,
     onEnableServerClipboard: () -> Unit,
     onPushPhoneClipboard: () -> Unit,
     onCopyToPhone: (ClipboardEntry) -> Unit,
@@ -258,7 +262,7 @@ fun ClipboardBottomSheet(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (busy) "正在同步..." else "推送手机剪贴板到电脑",
+                        text = if (busy) "正在同步..." else "推送本机剪贴板",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -277,6 +281,41 @@ fun ClipboardBottomSheet(
                 }
             }
 
+            if (connected && peers.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = p.deckSurface,
+                    border = BorderStroke(1.dp, p.deckBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        ClipboardRouteRow(
+                            label = "推给",
+                            peers = peers,
+                            enabled = localEnabled && serverConfig.enabled,
+                            isPushRow = true,
+                            onToggle = { peer ->
+                                if (peer.pushTo) onSetPeerRoute(peer.deviceKey, false, null)
+                                else onSetPeerRoute(peer.deviceKey, true, null)
+                            },
+                        )
+                        ClipboardRouteRow(
+                            label = "接收",
+                            peers = peers,
+                            enabled = localEnabled && serverConfig.enabled,
+                            isPushRow = false,
+                            onToggle = { peer ->
+                                if (peer.acceptFrom) onSetPeerRoute(peer.deviceKey, null, false)
+                                else onSetPeerRoute(peer.deviceKey, null, true)
+                            },
+                        )
+                    }
+                }
+            }
+
             // Optional granular switches
             if (showAdvanced) {
                 Surface(
@@ -290,7 +329,7 @@ fun ClipboardBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ClipboardSwitchRow(
-                            title = "自动写入电脑发来的内容",
+                            title = "自动写入收到的内容",
                             checked = autoReceive,
                             enabled = localEnabled,
                             onCheckedChange = onToggleAutoReceive,
@@ -372,6 +411,99 @@ fun ClipboardBottomSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp)),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipboardRouteRow(
+    label: String,
+    peers: List<ClipboardPeerInfo>,
+    enabled: Boolean,
+    isPushRow: Boolean,
+    onToggle: (ClipboardPeerInfo) -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = p.inkMuted,
+            modifier = Modifier.width(28.dp),
+        )
+        LazyRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(peers, key = { "${if (isPushRow) "p" else "a"}-${it.deviceKey}" }) { peer ->
+                val selected = if (isPushRow) peer.pushTo else peer.acceptFrom
+                val open = if (isPushRow) {
+                    peer.pushTo && peer.peerAcceptsMe
+                } else {
+                    peer.acceptFrom && peer.peerPushesToMe
+                }
+                val waiting = selected && !open
+                val bg = when {
+                    open && isPushRow -> p.accentMint.copy(alpha = 0.16f)
+                    open && !isPushRow -> p.accentPrimary.copy(alpha = 0.14f)
+                    waiting -> p.accentCoral.copy(alpha = 0.14f)
+                    else -> p.pillTrack
+                }
+                val border = when {
+                    open && isPushRow -> p.accentMint.copy(alpha = 0.55f)
+                    open && !isPushRow -> p.accentPrimary.copy(alpha = 0.5f)
+                    waiting -> p.accentCoral.copy(alpha = 0.55f)
+                    else -> p.deckBorder
+                }
+                val fg = when {
+                    open && isPushRow -> p.accentMint
+                    open && !isPushRow -> p.accentPrimary
+                    waiting -> p.accentCoral
+                    else -> p.inkSecondary
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = bg,
+                    border = BorderStroke(1.dp, border),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = enabled) { onToggle(peer) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (peer.online) p.accentMint else p.inkMuted.copy(alpha = 0.5f)),
+                        )
+                        Text(
+                            text = peer.name,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (enabled) fg else p.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (waiting) {
+                            Text(
+                                text = if (isPushRow) "待接收" else "待推送",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.accentCoral,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -547,9 +679,9 @@ private fun ClipboardEntryCard(
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     ) {
-                        Icon(Icons.Rounded.Computer, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("写入电脑", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("重推同步", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

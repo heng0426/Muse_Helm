@@ -1,12 +1,12 @@
-use crate::clipboard::{ClipboardStore, ClipboardSyncState};
+use crate::clipboard::{ClipboardStore, ClipboardSyncState, PC_SOURCE_DEVICE_KEY};
 use crate::file_transfer::{FileTransferState, FileTransferStore, PreparedFileSend};
 use crate::config::{AppConfig, ConnectionTransport, PairedDevicePublic, PROTOCOL_VERSION};
 use crate::layout::{DeviceLayoutSummary, DeviceScreenInfo};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,6 +159,7 @@ pub struct ConsoleClientHandle {
     pub peer_ip: String,
     pub connected_at: i64,
     pub tx: mpsc::UnboundedSender<String>,
+    pub close_tx: watch::Sender<bool>,
 }
 
 pub struct AppState {
@@ -266,6 +267,24 @@ impl AppState {
         }
     }
 
+    pub fn replace_stale_connections(&self, device_key: &str, keep_conn_id: &str) {
+        let stale: Vec<ConsoleClientHandle> = {
+            let mut clients = self.console_clients.write().unwrap();
+            let stale_ids: Vec<String> = clients
+                .iter()
+                .filter(|(id, c)| c.device_key == device_key && id.as_str() != keep_conn_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            stale_ids
+                .into_iter()
+                .filter_map(|id| clients.remove(&id))
+                .collect()
+        };
+        for handle in stale {
+            let _ = handle.close_tx.send(true);
+        }
+    }
+
     pub fn online_device_keys(&self) -> Vec<String> {
         let clients = self.console_clients.read().unwrap();
         let mut set = HashSet::new();
@@ -333,12 +352,10 @@ impl AppState {
                 let is_online = active.is_some() || online.contains(&d.id);
                 PairedDevicePublic {
                     id: d.id.clone(),
-                    client_key: if d.client_key.trim().is_empty() {
-                        format!("dev-{}", d.id)
-                    } else {
-                        d.client_key.clone()
-                    },
-                    name: d.name.clone(),
+                    client_key: d.effective_key(),
+                    name: d.effective_display_name(),
+                    model_name: d.effective_model_name().to_string(),
+                    custom_name: d.custom_name.clone(),
                     platform: d.platform.clone(),
                     paired_at: d.paired_at.clone(),
                     last_seen_at: d.last_seen_at.clone(),
@@ -366,13 +383,21 @@ impl AppState {
         cfg.device_layouts
             .values()
             .filter(|p| exclude_device_key.map(|ex| ex != p.device_key).unwrap_or(true))
-            .map(|p| DeviceLayoutSummary {
-                device_key: p.device_key.clone(),
-                device_name: p.device_name.clone(),
-                page_count: p.pages.len(),
-                updated_at: p.updated_at.clone(),
-                online: online_keys.contains(&p.device_key),
-                screen: p.screen.clone(),
+            .map(|p| {
+                let display_name = cfg
+                    .paired_devices
+                    .iter()
+                    .find(|d| d.effective_key() == p.device_key)
+                    .map(|d| d.effective_display_name())
+                    .unwrap_or_else(|| p.device_name.clone());
+                DeviceLayoutSummary {
+                    device_key: p.device_key.clone(),
+                    device_name: display_name,
+                    page_count: p.pages.len(),
+                    updated_at: p.updated_at.clone(),
+                    online: online_keys.contains(&p.device_key),
+                    screen: p.screen.clone(),
+                }
             })
             .collect()
     }
@@ -442,11 +467,28 @@ impl AppState {
     }
 
     pub fn clipboard_sync_state(&self) -> ClipboardSyncState {
-        let cfg = self.config.read().unwrap().clipboard.clone();
-        let entries = self.clipboard.lock().unwrap().snapshot_entries();
+        self.clipboard_sync_state_for_viewer(PC_SOURCE_DEVICE_KEY)
+    }
+
+    pub fn clipboard_sync_state_for_viewer(&self, viewer_key: &str) -> ClipboardSyncState {
+        let online_keys: HashSet<String> = self.online_device_keys().into_iter().collect();
+        let (mut cfg, peers) = {
+            let app_cfg = self.config.read().unwrap();
+            let peers = crate::clipboard::build_peer_infos(&app_cfg, &online_keys, viewer_key);
+            (app_cfg.clipboard.clone(), peers)
+        };
+        if viewer_key != PC_SOURCE_DEVICE_KEY {
+            cfg.routes = BTreeMap::new();
+        }
+        let entries = self
+            .clipboard
+            .lock()
+            .unwrap()
+            .snapshot_entries_for_viewer(viewer_key);
         ClipboardSyncState {
             config: cfg,
             entries,
+            peers,
         }
     }
 
@@ -455,15 +497,13 @@ impl AppState {
     }
 
     pub fn snapshot_payload_for_device(&self, device_key: &str) -> serde_json::Value {
+        let clipboard_state = self.clipboard_sync_state_for_viewer(device_key);
+        let (lan_ips, tailscale_ip) = crate::discovery::list_local_ips();
         let cfg = self.config.read().unwrap();
         let volume = self.volume.read().unwrap().clone();
         let media = self.media.read().unwrap().clone();
         let hud = self.hud.read().unwrap().clone();
         let voice = self.voice_summary();
-        let clipboard_state = ClipboardSyncState {
-            config: cfg.clipboard.clone(),
-            entries: self.clipboard.lock().unwrap().snapshot_entries(),
-        };
         let file_transfer_state = FileTransferState {
             config: cfg.file_transfer.clone(),
             items: self
@@ -509,6 +549,8 @@ impl AppState {
             "activePageId": active_page_id,
             "autoSwitchPages": auto_switch,
             "availableDeviceLayouts": summaries,
+            "lanIps": lan_ips,
+            "tailscaleIp": tailscale_ip,
             "volume": volume,
             "media": media,
             "voice": voice,

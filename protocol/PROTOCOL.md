@@ -19,10 +19,10 @@
 | `POST` | `/api/notify` | Direct Loopback `127.0.0.1` (non-proxied), or Bearer token if LAN enabled | Push wake/vibrate alert to connected consoles |
 | `GET` | `/api/android/update` | Device Token | Query LAN/Remote OTA Android update manifest |
 | `GET` | `/api/android/apk` | Device Token | Stream verified APK for OTA update |
-| `GET` | `/api/clipboard/history` | Device Token | Fetch clipboard sync configuration and recent history metadata |
-| `POST` | `/api/clipboard/text` | Device Token | Push text clipboard item over HTTP (used by background share/tile/notification relay) |
+| `GET` | `/api/clipboard/history` | Device Token | Fetch clipboard sync configuration, peer routing roster, and history visible to caller |
+| `POST` | `/api/clipboard/text` | Device Token | Push text clipboard item over HTTP (delivered only over open push → accept routes) |
 | `POST` | `/api/clipboard/blob` | Device Token | Upload image (`image/png`) or large text (`text/plain`) clipboard payload over HTTP |
-| `GET` | `/api/clipboard/blob/{id}` | Device Token | Download raw image/text blob for a clipboard history item |
+| `GET` | `/api/clipboard/blob/{id}` | Device Token | Download raw image/text blob (strictly authorized to source or delivered recipients) |
 | `GET` | `/api/files/state` | Device Token | Fetch file transfer configuration and recent items metadata (scoped per device) |
 | `GET` | `/api/files/item/{id}` | Device Token | Stream a PC-to-phone file with HTTP `Range` (`206 Partial Content`), `Accept-Ranges: bytes`, and `ETag` |
 | `GET` | `/api/files/item/{id}/thumb` | Device Token | Lazy-generated ≤256px PNG thumbnail for image file offers |
@@ -70,6 +70,7 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 - `clipboard.delete` `{ id: string }`
 - `clipboard.clear` `{}`
 - `clipboard.set_config` `{ enabled?: boolean, autoPushPc?: boolean, autoApplyRemote?: boolean, syncImages?: boolean, maxImageMb?: number, maxHistory?: number }`
+- `clipboard.set_route` `{ peerKey: string, pushTo?: boolean, acceptFrom?: boolean }` (updates caller's own push/accept permissions; channel `A → B` is open only when `A.pushTo(B) && B.acceptFrom(A)`)
 - `files.set_config` `{ enabled?: boolean, autoOfferClipboardFiles?: boolean, autoReceiveMaxMb?: number }`
 - `files.delete` `{ id: string }`
 - `files.clear` `{}`
@@ -81,14 +82,15 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 ### Server → Client (`type`)
 
 - `pong` `{ clientTs, serverTs }`
-- `state.snapshot` `{ serverId, serverName, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, volume, media, voice, hud, clipboard, fileTransfer, androidUpdate }`
+- `state.snapshot` `{ serverId, serverName, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, lanIps, tailscaleIp, volume, media, voice, hud, clipboard, fileTransfer, androidUpdate }`
+- `network.hint` `{ serverId, serverName, port, lanIps, tailscaleIp, remoteUrl, usbReady }`
 - `layout.updated` `{ serverId, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, reason, followPreviewPageId? }`
 - `windows.list` `{ windows: SwitchableWindow[] }`
 - `volume.updated` `{ volume }`
 - `media.updated` `{ media }`
 - `hud.stats` `{ hud }`
 - `clipboard.item` `{ entry: ClipboardEntry, apply: boolean }`
-- `clipboard.state` `{ config: ClipboardConfig, entries: ClipboardEntry[] }`
+- `clipboard.state` `{ config: ClipboardConfig, entries: ClipboardEntry[], peers: ClipboardPeerInfo[] }`
 - `files.offer` `{ batchId, mode: "copy_offer"|"drag_push", items: FileTransferItem[], batchSizeBytes }`
 - `files.state` `{ config: FileTransferConfig, items: FileTransferItem[], sendToInstalled: boolean, effectiveDownloadDir: string }`
 - `voice.status` `{ sessionId, state: "listening"|"recognizing"|"cancelled"|"error", message? }`

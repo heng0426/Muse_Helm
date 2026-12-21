@@ -28,8 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 import com.musehelm.app.BuildConfig
+import com.musehelm.app.model.ConnectionState
 import com.musehelm.app.model.DiscoveredHost
 import com.musehelm.app.model.ThemeMode
+import com.musehelm.app.model.TransportMode
+import com.musehelm.app.network.EndpointResolver
 import com.musehelm.app.ui.components.CapsuleTabItem
 import com.musehelm.app.ui.components.ChunkyCapsuleFader
 import com.musehelm.app.ui.components.SlidingCapsuleBar
@@ -42,10 +45,15 @@ fun ConnectBottomSheet(
     initialPort: Int,
     initialRemoteUrl: String,
     hasPairedToken: Boolean,
+    connectionState: ConnectionState,
+    transportMode: TransportMode,
+    activeEndpointLabel: String?,
+    rttMs: Long?,
     discovered: List<DiscoveredHost>,
     scanning: Boolean,
     pairingBusy: Boolean,
     errorText: String?,
+    onOptimizeLink: () -> Unit,
     onScanLan: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onPair: (host: String, port: Int, code: String, remoteUrl: String) -> Unit,
@@ -83,6 +91,97 @@ fun ConnectBottomSheet(
                 fontWeight = FontWeight.Bold,
                 color = p.inkPrimary,
             )
+
+            if (hasPairedToken) {
+                val connected = connectionState == ConnectionState.CONNECTED
+                val linkIcon = when (transportMode) {
+                    TransportMode.USB -> Icons.Rounded.Usb
+                    TransportMode.LAN -> Icons.Rounded.Wifi
+                    TransportMode.TAILSCALE -> Icons.Rounded.Hub
+                    TransportMode.REMOTE_WSS -> Icons.Rounded.CloudDone
+                    TransportMode.DISCONNECTED -> Icons.Rounded.LinkOff
+                }
+                val linkColor = when {
+                    !connected -> p.accentCoral
+                    transportMode == TransportMode.USB -> p.accentPrimary
+                    transportMode == TransportMode.LAN || transportMode == TransportMode.TAILSCALE -> p.accentMint
+                    else -> p.accentCoral
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = p.deckSurface,
+                    border = BorderStroke(1.dp, if (connected) linkColor.copy(alpha = 0.45f) else p.deckBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = linkIcon,
+                                contentDescription = null,
+                                tint = linkColor,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (connected) {
+                                            EndpointResolver.transportDisplayName(transportMode)
+                                        } else if (connectionState == ConnectionState.RECONNECTING ||
+                                            connectionState == ConnectionState.CONNECTING
+                                        ) {
+                                            "正在重连..."
+                                        } else {
+                                            "当前未连接"
+                                        },
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.inkPrimary,
+                                    )
+                                    if (connected && rttMs != null) {
+                                        Text(
+                                            text = "${rttMs}ms",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = linkColor,
+                                        )
+                                    }
+                                }
+                                if (connected && !activeEndpointLabel.isNullOrBlank()) {
+                                    Text(
+                                        text = activeEndpointLabel,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = p.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = onOptimizeLink,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text("优选链路", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
