@@ -189,6 +189,61 @@ export interface ClipboardSyncState {
   entries: ClipboardEntry[];
 }
 
+export type FileTransferDirection = 'pc_to_phone' | 'phone_to_pc';
+export type FileTransferMode = 'copy_offer' | 'drag_push' | 'phone_upload';
+export type FileTransferItemStatus =
+  | 'pending'
+  | 'queued'
+  | 'completed'
+  | 'rejected'
+  | 'expired'
+  | 'failed';
+
+export interface FileTransferConfig {
+  enabled: boolean;
+  autoOfferClipboardFiles: boolean;
+  autoReceiveMaxMb: number;
+  downloadDir: string;
+  maxHistory: number;
+}
+
+export interface FileTransferItem {
+  id: string;
+  batchId: string;
+  direction: FileTransferDirection;
+  mode: FileTransferMode;
+  fileName: string;
+  sizeBytes: number;
+  mimeType: string;
+  sha256?: string | null;
+  hasThumbnail: boolean;
+  targetDeviceKeys: string[];
+  sourceDeviceKey: string;
+  sourceDeviceName: string;
+  createdAt: number;
+  expiresAt: number;
+  status: FileTransferItemStatus;
+  batchSizeBytes: number;
+  batchCount: number;
+  batchIndex: number;
+  error?: string | null;
+}
+
+export interface FileTransferState {
+  config: FileTransferConfig;
+  items: FileTransferItem[];
+  sendToInstalled: boolean;
+  effectiveDownloadDir: string;
+}
+
+export interface PreparedFileSend {
+  batchId: string;
+  items: FileTransferItem[];
+  batchSizeBytes: number;
+  skippedFolders: number;
+  skippedMissing: number;
+}
+
 export interface AppConfig {
   version: number;
   serverId: string;
@@ -204,6 +259,7 @@ export interface AppConfig {
   blockRemotePairing: boolean;
   proxy: ProxyConfig;
   clipboard: ClipboardConfig;
+  fileTransfer: FileTransferConfig;
   pairedDevices: PairedDevice[];
   macroGroups: MacroGroup[];
   defaultDeviceLayout: DeviceLayoutTemplate;
@@ -310,6 +366,7 @@ export interface DashboardPayload {
   media: MediaState;
   hud: HudStats;
   clipboard: ClipboardSyncState;
+  fileTransfer: FileTransferState;
   localModelReady: boolean;
   modelProgress: ModelInstallProgress;
   selfElevated: boolean;

@@ -4,6 +4,7 @@ mod audio;
 mod clipboard;
 mod config;
 mod discovery;
+mod file_transfer;
 mod input;
 mod layout;
 mod media;
@@ -15,8 +16,9 @@ mod watcher;
 use crate::clipboard::{ClipboardEntry, ClipboardSyncState, PC_SOURCE_DEVICE_KEY};
 use crate::config::{
     config_root_dir, load_config, normalize_remote_url, save_config, AppConfig, AsrConfig,
-    ClipboardConfig, PairedDevicePublic, ProxyConfig, ProxyMode, APP_VERSION,
+    ClipboardConfig, FileTransferConfig, PairedDevicePublic, ProxyConfig, ProxyMode, APP_VERSION,
 };
+use crate::file_transfer::{FileTransferState, PreparedFileSend};
 use crate::discovery::{build_network_endpoints, enable_adb_reverse, AdbTunnelResult, NetworkEndpoints};
 use crate::input::{RunningAppInfo, SwitchableWindowInfo};
 use crate::layout::{
@@ -47,6 +49,7 @@ struct DashboardPayload {
     media: MediaState,
     hud: HudStats,
     clipboard: ClipboardSyncState,
+    file_transfer: FileTransferState,
     local_model_ready: bool,
     model_progress: ModelInstallProgress,
     self_elevated: bool,
@@ -68,6 +71,7 @@ fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> DashboardPayload {
         media: state.media.read().unwrap().clone(),
         hud: state.hud.read().unwrap().clone(),
         clipboard: state.clipboard_sync_state(),
+        file_transfer: state.file_transfer_state_for_device(None),
         model_progress: state.model_progress.read().unwrap().clone(),
         self_elevated: input::is_self_elevated(),
         system_proxy: proxy::detect_system_proxy(),
@@ -424,6 +428,160 @@ async fn clipboard_get_image_data_url(
 }
 
 #[tauri::command]
+fn save_file_transfer_config(
+    state: State<'_, Arc<AppState>>,
+    mut file_transfer_cfg: FileTransferConfig,
+) -> Result<FileTransferState, String> {
+    file_transfer_cfg.auto_receive_max_mb = file_transfer_cfg.auto_receive_max_mb.clamp(1, 4096);
+    file_transfer_cfg.max_history = file_transfer_cfg.max_history.clamp(5, 100);
+    file_transfer_cfg.download_dir = file_transfer_cfg.download_dir.trim().to_string();
+    let max_history = file_transfer_cfg.max_history;
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.file_transfer = file_transfer_cfg;
+        save_config(&cfg)?;
+    }
+    state.file_transfer.lock().unwrap().trim_to(max_history);
+    file_transfer::broadcast_file_transfer_state(&state);
+    Ok(state.file_transfer_state_for_device(None))
+}
+
+#[tauri::command]
+fn file_transfer_prepare_send(
+    state: State<'_, Arc<AppState>>,
+    paths: Vec<String>,
+) -> Result<PreparedFileSend, String> {
+    let path_bufs: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+    file_transfer::prepare_drag_send(&state, path_bufs)
+}
+
+#[tauri::command]
+fn file_transfer_dispatch_batch(
+    state: State<'_, Arc<AppState>>,
+    batch_id: String,
+    target_device_keys: Vec<String>,
+) -> Result<(), String> {
+    file_transfer::dispatch_batch(&state, &batch_id, target_device_keys)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn file_transfer_take_pending_send(state: State<'_, Arc<AppState>>) -> Option<PreparedFileSend> {
+    state.pending_send_batch.lock().unwrap().take()
+}
+
+#[tauri::command]
+async fn file_transfer_choose_files(app: AppHandle) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_files(move |files| {
+        let list = files
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|fp| fp.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<Vec<_>>();
+        let _ = tx.send(list);
+    });
+    rx.await.map_err(|_| "文件选择已取消".to_string())
+}
+
+#[tauri::command]
+async fn file_transfer_choose_download_dir(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().pick_folder(move |folder| {
+        let selected = folder
+            .and_then(|fp| fp.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string());
+        let _ = tx.send(selected);
+    });
+    rx.await.map_err(|_| "目录选择已取消".to_string())
+}
+
+#[tauri::command]
+fn file_transfer_open_item(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = file_transfer::local_path_for_item(&state, &id)?;
+    app.opener()
+        .open_path(path.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("打开文件失败: {e}"))
+}
+
+#[tauri::command]
+fn file_transfer_reveal_item(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let path = file_transfer::local_path_for_item(&state, &id)?;
+    file_transfer::reveal_path_in_explorer(&path)
+}
+
+#[tauri::command]
+fn file_transfer_open_download_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let cfg = state.config.read().unwrap().file_transfer.clone();
+    let dir = file_transfer::effective_download_dir(&cfg);
+    let _ = std::fs::create_dir_all(&dir);
+    file_transfer::reveal_path_in_explorer(&dir)
+}
+
+#[tauri::command]
+fn file_transfer_delete_item(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    if state.file_transfer.lock().unwrap().delete_item(&id) {
+        file_transfer::broadcast_file_transfer_state(&state);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn file_transfer_clear_history(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.file_transfer.lock().unwrap().clear();
+    file_transfer::broadcast_file_transfer_state(&state);
+    Ok(())
+}
+
+#[tauri::command]
+fn file_transfer_toggle_sendto(state: State<'_, Arc<AppState>>, install: bool) -> Result<bool, String> {
+    let installed = file_transfer::set_sendto_installed(install)?;
+    file_transfer::broadcast_file_transfer_state(&state);
+    Ok(installed)
+}
+
+fn parse_send_file_args(args: &[String]) -> Vec<std::path::PathBuf> {
+    let Some(idx) = args.iter().position(|a| a == "--send-file") else {
+        return Vec::new();
+    };
+    args[idx + 1..]
+        .iter()
+        .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+fn handle_send_file_cli_paths(app: &AppHandle, paths: Vec<std::path::PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    let state = app.state::<Arc<AppState>>();
+    match file_transfer::prepare_drag_send(&state, paths) {
+        Ok(prepared) => {
+            let online_keys = state.online_device_keys();
+            if online_keys.len() == 1 {
+                let _ = file_transfer::dispatch_batch(&state, &prepared.batch_id, online_keys);
+                let _ = app.emit("send-files-dispatched", &prepared);
+            } else {
+                *state.pending_send_batch.lock().unwrap() = Some(prepared);
+                let _ = app.emit("send-files-requested", ());
+            }
+        }
+        Err(msg) => {
+            let _ = app.emit("send-files-error", msg);
+        }
+    }
+}
+
+#[tauri::command]
 fn save_general_settings(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -609,11 +767,17 @@ pub fn run() {
     let app_state = AppState::new(cfg);
 
     let state_for_setup = Arc::clone(&app_state);
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let start_args: Vec<String> = std::env::args().collect();
+    let start_minimized = start_args.iter().any(|a| a == "--minimized");
+    let startup_send_files = parse_send_file_args(&start_args);
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let send_paths = parse_send_file_args(&args);
             show_main_window(app);
+            if !send_paths.is_empty() {
+                handle_send_file_cli_paths(app, send_paths);
+            }
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
@@ -629,6 +793,15 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 while let Ok(evt_name) = rx_for_ui.recv().await {
                     let _ = app_handle_for_events.emit(&evt_name, ());
+                    if evt_name == "file-received" {
+                        use tauri_plugin_notification::NotificationExt;
+                        let _ = app_handle_for_events
+                            .notification()
+                            .builder()
+                            .title("Muse Helm 收到手机文件")
+                            .body("文件已保存至默认接收目录，打开「剪贴板·文件」即可查看。")
+                            .show();
+                    }
                 }
             });
 
@@ -670,8 +843,11 @@ pub fn run() {
             }
             let _ = tray_builder.build(app)?;
 
-            if !start_minimized {
+            if !start_minimized || !startup_send_files.is_empty() {
                 show_main_window(app.handle());
+            }
+            if !startup_send_files.is_empty() {
+                handle_send_file_cli_paths(app.handle(), startup_send_files);
             }
             Ok(())
         })
@@ -711,6 +887,18 @@ pub fn run() {
             clipboard_delete_entry,
             clipboard_clear_history,
             clipboard_get_image_data_url,
+            save_file_transfer_config,
+            file_transfer_prepare_send,
+            file_transfer_dispatch_batch,
+            file_transfer_take_pending_send,
+            file_transfer_choose_files,
+            file_transfer_choose_download_dir,
+            file_transfer_open_item,
+            file_transfer_reveal_item,
+            file_transfer_open_download_dir,
+            file_transfer_delete_item,
+            file_transfer_clear_history,
+            file_transfer_toggle_sendto,
             save_general_settings,
             trigger_adb_tunnel,
             start_local_model_install,

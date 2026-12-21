@@ -30,8 +30,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.musehelm.app.files.FileTransferRow
 import com.musehelm.app.model.ClipboardConfig
 import com.musehelm.app.model.ClipboardEntry
+import com.musehelm.app.model.FileTransferConfig
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,6 +42,7 @@ import java.util.Locale
 
 @Composable
 fun ClipboardBottomSheet(
+    initialTab: Int = 0, // 0 = 剪贴板, 1 = 文件
     connected: Boolean,
     serverConfig: ClipboardConfig,
     entries: List<ClipboardEntry>,
@@ -48,6 +51,9 @@ fun ClipboardBottomSheet(
     autoPushForeground: Boolean,
     syncImages: Boolean,
     busy: Boolean,
+    fileConfig: FileTransferConfig,
+    fileRows: List<FileTransferRow>,
+    pendingFileCount: Int,
     onToggleLocalEnabled: (Boolean) -> Unit,
     onToggleAutoReceive: (Boolean) -> Unit,
     onToggleAutoPushForeground: (Boolean) -> Unit,
@@ -59,10 +65,24 @@ fun ClipboardBottomSheet(
     onDeleteEntry: (String) -> Unit,
     onClearHistory: () -> Unit,
     onLoadImageFile: suspend (ClipboardEntry) -> File?,
+    onToggleFileEnabled: (Boolean) -> Unit,
+    onToggleFileAutoOffer: (Boolean) -> Unit,
+    onChangeFileThresholdMb: (Int) -> Unit,
+    onPickAndSendFiles: (List<android.net.Uri>) -> Unit,
+    onAcceptFileItem: (String) -> Unit,
+    onRejectFileItem: (String) -> Unit,
+    onCancelFileItem: (String) -> Unit,
+    onDeleteFileItem: (String) -> Unit,
+    onClearFileHistory: () -> Unit,
+    onOpenFile: (FileTransferRow) -> Unit,
+    onShareFile: (FileTransferRow) -> Unit,
+    onSaveFileToGallery: (FileTransferRow) -> Unit,
+    onLoadFileThumbnail: suspend (String) -> ImageBitmap?,
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var showAdvanced by remember { mutableStateOf(false) }
     var previewBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
 
@@ -82,46 +102,111 @@ fun ClipboardBottomSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header row: title + master switch
+            // Header row: dual sub-tab switcher + clipboard quick controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(p.pillTrack)
+                        .padding(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentPaste,
-                        contentDescription = null,
-                        tint = p.accentPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = "剪贴板同步",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = p.inkPrimary,
-                    )
+                    val clipSelected = activeTab == 0
+                    val fileSelected = activeTab == 1
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (clipSelected) p.deckSurface else Color.Transparent,
+                        modifier = Modifier.clickable { activeTab = 0 },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentPaste,
+                                contentDescription = null,
+                                tint = if (clipSelected) p.accentPrimary else p.inkSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "剪贴板",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (clipSelected) p.inkPrimary else p.inkSecondary,
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (fileSelected) p.deckSurface else Color.Transparent,
+                        modifier = Modifier.clickable { activeTab = 1 },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.UploadFile,
+                                contentDescription = null,
+                                tint = if (fileSelected) p.accentPrimary else p.inkSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (pendingFileCount > 0) "文件 ($pendingFileCount)" else "文件",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (fileSelected) p.inkPrimary else p.inkSecondary,
+                            )
+                        }
+                    }
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    IconButton(onClick = { showAdvanced = !showAdvanced }) {
-                        Icon(
-                            imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
-                            contentDescription = "同步选项",
-                            tint = if (showAdvanced) p.accentPrimary else p.inkSecondary,
+                if (activeTab == 0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        IconButton(onClick = { showAdvanced = !showAdvanced }) {
+                            Icon(
+                                imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                                contentDescription = "同步选项",
+                                tint = if (showAdvanced) p.accentPrimary else p.inkSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = localEnabled,
+                            onCheckedChange = onToggleLocalEnabled,
                         )
                     }
-                    Switch(
-                        checked = localEnabled,
-                        onCheckedChange = onToggleLocalEnabled,
-                    )
                 }
             }
+
+            if (activeTab == 1) {
+                FileTransferTabContent(
+                    connected = connected,
+                    config = fileConfig,
+                    rows = fileRows,
+                    onToggleEnabled = onToggleFileEnabled,
+                    onToggleAutoOffer = onToggleFileAutoOffer,
+                    onChangeThresholdMb = onChangeFileThresholdMb,
+                    onPickAndSendFiles = onPickAndSendFiles,
+                    onAcceptItem = onAcceptFileItem,
+                    onRejectItem = onRejectFileItem,
+                    onCancelItem = onCancelFileItem,
+                    onDeleteItem = onDeleteFileItem,
+                    onClearHistory = onClearFileHistory,
+                    onOpenFile = onOpenFile,
+                    onShareFile = onShareFile,
+                    onSaveToGallery = onSaveFileToGallery,
+                    onLoadThumbnail = onLoadFileThumbnail,
+                )
+            } else {
 
             if (connected && !serverConfig.enabled) {
                 Surface(
@@ -260,6 +345,7 @@ fun ClipboardBottomSheet(
                         )
                     }
                 }
+            }
             }
         }
     }

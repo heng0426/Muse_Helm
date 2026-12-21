@@ -2,6 +2,7 @@ use crate::android_update::{self, AndroidUpdateManifest};
 use crate::asr;
 use crate::audio;
 use crate::clipboard;
+use crate::file_transfer;
 use crate::config::{
     save_config, ConnectionTransport, CustomButton, DevicePlatform, PairedDevice, APP_VERSION,
     PROTOCOL_VERSION,
@@ -37,7 +38,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -63,6 +64,14 @@ fn build_http_router(state: Arc<AppState>) -> Router {
             post(api_clipboard_post_blob).layer(DefaultBodyLimit::max(28 * 1024 * 1024)),
         )
         .route("/api/clipboard/blob/{id}", get(api_clipboard_get_blob))
+        .route("/api/files/state", get(api_files_state))
+        .route("/api/files/item/{id}", get(api_files_get_item))
+        .route("/api/files/item/{id}/thumb", get(api_files_get_thumb))
+        .route("/api/files/item/{id}/ack", post(api_files_ack_item))
+        .route(
+            "/api/files/upload",
+            post(api_files_upload).layer(DefaultBodyLimit::disable()),
+        )
         .route("/ws/console", get(ws_console_upgrade))
         .route("/ws/extension", get(ws_extension_upgrade))
         .with_state(state)
@@ -113,6 +122,7 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
             "media.browser_ext_v1",
             "notify.webhook_v1",
             "clipboard.v1",
+            "files.v1",
             "remote.wss_v1"
         ]
     }))
@@ -434,6 +444,395 @@ async fn api_clipboard_get_blob(
         HeaderValue::from_static("private, max-age=3600"),
     );
     (StatusCode::OK, resp_headers, Body::from(bytes)).into_response()
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+async fn api_files_state(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let Some((_dev_id, device_key, _device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    };
+    Json(file_transfer::build_state_payload(&state, Some(&device_key))).into_response()
+}
+
+async fn api_files_get_item(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let Some((_dev_id, device_key, _device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    };
+    if !state.config.read().unwrap().file_transfer.enabled {
+        return (StatusCode::FORBIDDEN, "电脑端已关闭文件传输").into_response();
+    }
+
+    let (rec, path, etag) = match file_transfer::validate_downloadable_item(&state, &id, &device_key)
+    {
+        Ok(v) => v,
+        Err((status, msg)) => return (status, msg).into_response(),
+    };
+
+    let total = rec.item.size_bytes;
+    let range_hdr = headers
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let range_opt = if range_hdr.is_empty() {
+        None
+    } else {
+        match file_transfer::parse_http_range(range_hdr, total) {
+            Ok(opt) => opt,
+            Err(()) => {
+                let mut rh = HeaderMap::new();
+                if let Ok(hv) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                    rh.insert("content-range", hv);
+                }
+                return (StatusCode::RANGE_NOT_SATISFIABLE, rh, "请求的字节范围无效").into_response();
+            }
+        }
+    };
+
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => {
+            state
+                .file_transfer
+                .lock()
+                .unwrap()
+                .mark_item_expired(&id, "原文件无法读取，可能已被移动或占用");
+            file_transfer::broadcast_file_transfer_state(&state);
+            return (StatusCode::GONE, "原文件无法读取，可能已被移动或占用").into_response();
+        }
+    };
+
+    let (status, start, len) = match range_opt {
+        Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e.saturating_sub(s) + 1),
+        None => (StatusCode::OK, 0, total),
+    };
+
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "定位文件读取偏移失败").into_response();
+    }
+
+    let chunk_stream = stream::try_unfold((file, len), |(mut f, mut rem)| async move {
+        if rem == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        let to_read = (rem.min(64 * 1024)) as usize;
+        let mut buf = vec![0u8; to_read];
+        let n = f.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.truncate(n);
+        rem = rem.saturating_sub(n as u64);
+        Ok(Some((Bytes::from(buf), (f, rem))))
+    });
+
+    let mut resp_headers = HeaderMap::new();
+    let mime = if rec.item.mime_type.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        rec.item.mime_type.as_str()
+    };
+    if let Ok(ct) = HeaderValue::from_str(mime) {
+        resp_headers.insert(CONTENT_TYPE, ct);
+    }
+    resp_headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
+    resp_headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(hv) = HeaderValue::from_str(&etag) {
+        resp_headers.insert("etag", hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&total.to_string()) {
+        resp_headers.insert("x-muse-size", hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
+        resp_headers.insert(CONTENT_LENGTH, hv);
+    }
+    if let Some((s, e)) = range_opt {
+        if let Ok(hv) = HeaderValue::from_str(&format!("bytes {s}-{e}/{total}")) {
+            resp_headers.insert("content-range", hv);
+        }
+    }
+    let ascii_fallback: String = rec
+        .item
+        .file_name
+        .chars()
+        .map(|c| if c.is_ascii() && c != '"' && c != '\\' { c } else { '_' })
+        .collect();
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{ascii_fallback}\"")) {
+        resp_headers.insert(CONTENT_DISPOSITION, disp);
+    }
+
+    (status, resp_headers, Body::from_stream(chunk_stream)).into_response()
+}
+
+async fn api_files_get_thumb(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let Some((_dev_id, device_key, _device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    };
+    let st = Arc::clone(&state);
+    let res = tokio::task::spawn_blocking(move || {
+        file_transfer::get_or_generate_thumbnail_png(&st, &id, &device_key)
+    })
+    .await
+    .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, format!("缩略图任务失败: {e}"))));
+
+    match res {
+        Ok(bytes) => {
+            let mut rh = HeaderMap::new();
+            rh.insert(CONTENT_TYPE, HeaderValue::from_static("image/png"));
+            rh.insert(
+                CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=1800"),
+            );
+            (StatusCode::OK, rh, Body::from(bytes)).into_response()
+        }
+        Err((status, msg)) => (status, msg).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileAckReq {
+    status: file_transfer::FileTransferItemStatus,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+async fn api_files_ack_item(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<FileAckReq>,
+) -> impl IntoResponse {
+    let Some((_dev_id, device_key, _device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    };
+    let changed = state
+        .file_transfer
+        .lock()
+        .unwrap()
+        .ack_item(&id, &device_key, req.status, req.error);
+    if changed {
+        file_transfer::broadcast_file_transfer_state(&state);
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn api_files_upload(
+    headers: HeaderMap,
+    Query(q): Query<WsTokenQuery>,
+    State(state): State<Arc<AppState>>,
+    body: Body,
+) -> impl IntoResponse {
+    use sha2::{Digest, Sha256};
+
+    let Some((_dev_id, device_key, device_name)) =
+        resolve_authorized_device(&headers, q.token.as_deref(), &state)
+    else {
+        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+    };
+    let ft_cfg = state.config.read().unwrap().file_transfer.clone();
+    if !ft_cfg.enabled {
+        return (StatusCode::FORBIDDEN, "电脑端已关闭文件传输").into_response();
+    }
+
+    let raw_name = headers
+        .get("x-muse-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_utf8)
+        .unwrap_or_else(|| "received_file".to_string());
+    let clean_name = file_transfer::sanitize_file_name(&raw_name);
+    let expected_size = headers
+        .get("x-muse-file-size")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let expected_sha = headers
+        .get("x-muse-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64);
+    let batch_id = headers
+        .get("x-muse-batch-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let batch_count = headers
+        .get("x-muse-batch-count")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let batch_index = headers
+        .get("x-muse-batch-index")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mime_type = headers
+        .get("x-muse-mime")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()))
+        .unwrap_or("application/octet-stream")
+        .split(';')
+        .next()
+        .unwrap_or("application/octet-stream")
+        .trim()
+        .to_string();
+
+    let dest_dir = file_transfer::effective_download_dir(&ft_cfg);
+    if let Err(e) = tokio::fs::create_dir_all(&dest_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("创建接收目录失败: {e}"),
+        )
+            .into_response();
+    }
+
+    let part_path = dest_dir.join(format!(".muse_upload_{}.part", Uuid::new_v4().simple()));
+    let mut part_file = match tokio::fs::File::create(&part_path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("创建临时文件失败: {e}"),
+            )
+                .into_response();
+        }
+    };
+
+    let mut data_stream = body.into_data_stream();
+    let mut hasher = Sha256::new();
+    let mut received: u64 = 0;
+
+    while let Some(chunk_res) = data_stream.next().await {
+        let Ok(chunk) = chunk_res else {
+            drop(part_file);
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return (StatusCode::BAD_REQUEST, "文件上传流中断").into_response();
+        };
+        if let Err(e) = part_file.write_all(&chunk).await {
+            drop(part_file);
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("写入文件失败: {e}"),
+            )
+                .into_response();
+        }
+        hasher.update(&chunk);
+        received = received.saturating_add(chunk.len() as u64);
+    }
+
+    if let Err(e) = part_file.flush().await {
+        drop(part_file);
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("刷新文件缓冲失败: {e}"),
+        )
+            .into_response();
+    }
+    drop(part_file);
+
+    if let Some(exp) = expected_size {
+        if received != exp {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("文件大小校验失败（预期 {exp}，实际 {received}）"),
+            )
+                .into_response();
+        }
+    }
+
+    let actual_sha: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if let Some(ref exp_sha) = expected_sha {
+        if &actual_sha != exp_sha {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return (StatusCode::BAD_REQUEST, "文件 SHA-256 校验失败").into_response();
+        }
+    }
+
+    let final_path = file_transfer::unique_dest_path(&dest_dir, &clean_name);
+    let final_name = final_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&clean_name)
+        .to_string();
+    if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
+        let _ = tokio::fs::remove_file(&part_path).await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("保存文件失败: {e}"),
+        )
+            .into_response();
+    }
+
+    let item = file_transfer::record_received_upload(
+        &state,
+        batch_id,
+        batch_count,
+        batch_index,
+        final_path,
+        final_name,
+        received,
+        mime_type,
+        actual_sha,
+        device_key,
+        device_name,
+    );
+    (StatusCode::OK, Json(item)).into_response()
 }
 
 async fn api_android_update(
@@ -1261,6 +1660,7 @@ async fn handle_console_json(
                 "state.snapshot",
                 state.snapshot_payload_for_device(&meta.device_key),
             );
+            file_transfer::flush_queued_batches_for_device(state, &meta.device_key);
         }
         "state.request" => {
             send_direct(
@@ -2025,6 +2425,40 @@ async fn handle_console_json(
             state.clipboard.lock().unwrap().trim_to(max_history);
             clipboard::broadcast_clipboard_state(state);
         }
+        "files.set_config" => {
+            let max_history = {
+                let mut cfg = state.config.write().unwrap();
+                if let Some(v) = payload.get("enabled").and_then(|v| v.as_bool()) {
+                    cfg.file_transfer.enabled = v;
+                }
+                if let Some(v) = payload
+                    .get("autoOfferClipboardFiles")
+                    .and_then(|v| v.as_bool())
+                {
+                    cfg.file_transfer.auto_offer_clipboard_files = v;
+                }
+                if let Some(v) = payload.get("autoReceiveMaxMb").and_then(|v| v.as_u64()) {
+                    cfg.file_transfer.auto_receive_max_mb = (v as u32).clamp(1, 4096);
+                }
+                let _ = save_config(&cfg);
+                cfg.file_transfer.max_history
+            };
+            state.file_transfer.lock().unwrap().trim_to(max_history);
+            file_transfer::broadcast_file_transfer_state(state);
+        }
+        "files.delete" => {
+            let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if !id.is_empty() {
+                let changed = state.file_transfer.lock().unwrap().delete_item(id);
+                if changed {
+                    file_transfer::broadcast_file_transfer_state(state);
+                }
+            }
+        }
+        "files.clear" => {
+            state.file_transfer.lock().unwrap().clear();
+            file_transfer::broadcast_file_transfer_state(state);
+        }
         _ => {}
     }
 }
@@ -2578,5 +3012,158 @@ mod tests {
             classify_connection_transport("127.0.0.1:56638".parse().unwrap(), &cf_headers);
         assert_eq!(t_cf, ConnectionTransport::Remote);
         assert_eq!(ip_cf, "203.0.113.88");
+    }
+
+    #[tokio::test]
+    async fn file_transfer_endpoints_support_auth_range_stale_check_and_streaming_upload() {
+        use sha2::{Digest, Sha256};
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("muse_helm_ft_srv_{}", Uuid::new_v4().simple()));
+        let dl_dir = tmp_dir.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let src_path = tmp_dir.join("sample.bin");
+        let content: Vec<u8> = (0..120_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src_path, &content).unwrap();
+        let expected_sha: String = Sha256::digest(&content)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.file_transfer.enabled = true;
+        cfg.file_transfer.download_dir = dl_dir.to_string_lossy().to_string();
+        cfg.paired_devices.push(PairedDevice {
+            id: "dev-ft".to_string(),
+            client_key: "and-ft-test".to_string(),
+            name: "Xiaomi 11".to_string(),
+            platform: DevicePlatform::Android,
+            token: "ft-token-xyz".to_string(),
+            paired_at: "2026-12-21T00:00:00Z".to_string(),
+            last_seen_at: "2026-12-21T00:00:00Z".to_string(),
+        });
+        let state = AppState::new(cfg);
+
+        // Register a PC -> Phone offer referencing sample.bin
+        let prepared = file_transfer::prepare_drag_send(&state, vec![src_path.clone()])
+            .expect("prepare drag send");
+        let offer_id = prepared.items[0].id.clone();
+
+        let app = build_http_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Unauthorized download must fail with 401
+        let unauth = client
+            .get(format!("http://{addr}/api/files/item/{offer_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. Full download returns 200 and matching bytes
+        let full = client
+            .get(format!("http://{addr}/api/files/item/{offer_id}"))
+            .header("Authorization", "Bearer ft-token-xyz")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        assert_eq!(
+            full.headers()
+                .get("accept-ranges")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        let full_bytes = full.bytes().await.unwrap();
+        assert_eq!(full_bytes.as_ref(), content.as_slice());
+
+        // 3. Range request returns 206 Partial Content with exact slice
+        let partial = client
+            .get(format!("http://{addr}/api/files/item/{offer_id}"))
+            .header("Authorization", "Bearer ft-token-xyz")
+            .header("Range", "bytes=1000-2999")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            partial
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 1000-2999/120000")
+        );
+        assert_eq!(partial.bytes().await.unwrap().as_ref(), &content[1000..3000]);
+
+        // 4. Unsatisfiable range returns 416
+        let bad_range = client
+            .get(format!("http://{addr}/api/files/item/{offer_id}"))
+            .header("Authorization", "Bearer ft-token-xyz")
+            .header("Range", "bytes=999999-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_range.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+        // 5. Phone -> PC streaming upload twice deduplicates filename to "note (1).txt"
+        let up1 = client
+            .post(format!("http://{addr}/api/files/upload"))
+            .header("Authorization", "Bearer ft-token-xyz")
+            .header("X-Muse-File-Name", "..%2Fnote.txt")
+            .header("X-Muse-File-Size", content.len().to_string())
+            .header("X-Muse-Sha256", &expected_sha)
+            .header("X-Muse-Mime", "application/octet-stream")
+            .body(content.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up1.status(), StatusCode::OK);
+        let item1: file_transfer::FileTransferItem = up1.json().await.unwrap();
+        assert_eq!(item1.file_name, "note.txt");
+        assert!(dl_dir.join("note.txt").is_file());
+
+        let up2 = client
+            .post(format!("http://{addr}/api/files/upload"))
+            .header("Authorization", "Bearer ft-token-xyz")
+            .header("X-Muse-File-Name", "note.txt")
+            .header("X-Muse-File-Size", content.len().to_string())
+            .body(content.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up2.status(), StatusCode::OK);
+        let item2: file_transfer::FileTransferItem = up2.json().await.unwrap();
+        assert_eq!(item2.file_name, "note (1).txt");
+        assert!(dl_dir.join("note (1).txt").is_file());
+
+        // 6. Modifying source file invalidates offer with 410 Gone
+        std::fs::write(&src_path, b"changed").unwrap();
+        let stale = client
+            .get(format!("http://{addr}/api/files/item/{offer_id}"))
+            .header("Authorization", "Bearer ft-token-xyz")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), StatusCode::GONE);
+
+        // Clean up test records from persisted history and temp files
+        {
+            let mut store = state.file_transfer.lock().unwrap();
+            store.delete_item(&offer_id);
+            store.delete_item(&item1.id);
+            store.delete_item(&item2.id);
+        }
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

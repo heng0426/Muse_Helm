@@ -55,6 +55,7 @@ pub struct ClipboardSyncState {
 pub enum CapturedClipboard {
     Text(String),
     ImagePng(Vec<u8>),
+    Files(Vec<PathBuf>),
 }
 
 struct SuppressedWrite {
@@ -497,7 +498,7 @@ pub fn push_current_pc_clipboard(state: &Arc<AppState>) -> Result<ClipboardEntry
     let max_image_bytes = (cfg.clipboard.max_image_mb.clamp(1, 25) as usize) * 1024 * 1024;
     drop(cfg);
 
-    let captured = read_windows_clipboard(sync_images, max_image_bytes)?
+    let captured = read_windows_clipboard(sync_images, max_image_bytes, false)?
         .ok_or_else(|| "当前电脑剪贴板没有可同步的文本或图片".to_string())?;
 
     match captured {
@@ -507,6 +508,7 @@ pub fn push_current_pc_clipboard(state: &Arc<AppState>) -> Result<ClipboardEntry
         CapturedClipboard::ImagePng(bytes) => {
             ingest_image_png(state, bytes, PC_SOURCE_DEVICE_KEY, &pc_name, false, true)
         }
+        CapturedClipboard::Files(_) => Err("请使用「文件」子页发送文件".to_string()),
     }
 }
 
@@ -585,6 +587,7 @@ mod win_impl {
     use windows::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WNDCLASSW,
@@ -592,6 +595,7 @@ mod win_impl {
 
     const CF_DIB: u32 = 8;
     const CF_UNICODETEXT: u32 = 13;
+    const CF_HDROP: u32 = 15;
     const CF_DIBV5: u32 = 17;
 
     static LISTENER_NOTIFY_TX: OnceLock<Mutex<Option<std::sync::mpsc::Sender<u32>>>> =
@@ -700,11 +704,18 @@ mod win_impl {
     pub fn read_clipboard(
         include_images: bool,
         max_image_bytes: usize,
+        include_files: bool,
     ) -> Result<Option<CapturedClipboard>, String> {
         let _guard = open_clipboard_with_retry()?;
         unsafe {
+            let png_fmt = png_clipboard_format();
+            let has_text_fmt = IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok();
+            let has_image_fmt = (png_fmt != 0 && IsClipboardFormatAvailable(png_fmt).is_ok())
+                || IsClipboardFormatAvailable(CF_DIBV5).is_ok()
+                || IsClipboardFormatAvailable(CF_DIB).is_ok();
+
             // 1. Prefer UTF-16 text if present and non-empty
-            if IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok() {
+            if has_text_fmt {
                 if let Ok(handle) = GetClipboardData(CF_UNICODETEXT) {
                     if let Some(raw) = copy_hglobal_bytes(handle) {
                         if raw.len() >= 2 {
@@ -722,36 +733,66 @@ mod win_impl {
                 }
             }
 
-            if !include_images {
-                return Ok(None);
-            }
+            if include_images {
+                // 2. Try native registered "PNG" clipboard format first (lossless, preserves alpha)
+                if png_fmt != 0 && IsClipboardFormatAvailable(png_fmt).is_ok() {
+                    if let Ok(handle) = GetClipboardData(png_fmt) {
+                        if let Some(raw_png) = copy_hglobal_bytes(handle) {
+                            if raw_png.len() <= max_image_bytes {
+                                if parse_png_dimensions(&raw_png).is_ok() {
+                                    return Ok(Some(CapturedClipboard::ImagePng(raw_png)));
+                                }
+                            }
+                        }
+                    }
+                }
 
-            // 2. Try native registered "PNG" clipboard format first (lossless, preserves alpha)
-            let png_fmt = png_clipboard_format();
-            if png_fmt != 0 && IsClipboardFormatAvailable(png_fmt).is_ok() {
-                if let Ok(handle) = GetClipboardData(png_fmt) {
-                    if let Some(raw_png) = copy_hglobal_bytes(handle) {
-                        if raw_png.len() <= max_image_bytes {
-                            if parse_png_dimensions(&raw_png).is_ok() {
-                                return Ok(Some(CapturedClipboard::ImagePng(raw_png)));
+                // 3. Fallback to CF_DIBV5 then CF_DIB and encode to PNG
+                for fmt in [CF_DIBV5, CF_DIB] {
+                    if IsClipboardFormatAvailable(fmt).is_ok() {
+                        if let Ok(handle) = GetClipboardData(fmt) {
+                            if let Some(raw_dib) = copy_hglobal_bytes(handle) {
+                                if let Ok((width, height, rgba)) = decode_dib_to_rgba(&raw_dib) {
+                                    if let Ok(png_bytes) = encode_rgba_to_png(width, height, &rgba) {
+                                        if png_bytes.len() <= max_image_bytes {
+                                            return Ok(Some(CapturedClipboard::ImagePng(png_bytes)));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 3. Fallback to CF_DIBV5 then CF_DIB and encode to PNG
-            for fmt in [CF_DIBV5, CF_DIB] {
-                if IsClipboardFormatAvailable(fmt).is_ok() {
-                    if let Ok(handle) = GetClipboardData(fmt) {
-                        if let Some(raw_dib) = copy_hglobal_bytes(handle) {
-                            if let Ok((width, height, rgba)) = decode_dib_to_rgba(&raw_dib) {
-                                if let Ok(png_bytes) = encode_rgba_to_png(width, height, &rgba) {
-                                    if png_bytes.len() <= max_image_bytes {
-                                        return Ok(Some(CapturedClipboard::ImagePng(png_bytes)));
-                                    }
+            // 4. Only treat pure CF_HDROP (no text/image bitmap on clipboard) as file copy offers
+            // so apps like WeChat/QQ/Snipping tools that write both bitmap + temp path keep clipboard sync intact.
+            if include_files
+                && !has_text_fmt
+                && !has_image_fmt
+                && IsClipboardFormatAvailable(CF_HDROP).is_ok()
+            {
+                if let Ok(handle) = GetClipboardData(CF_HDROP) {
+                    if !handle.is_invalid() && !handle.0.is_null() {
+                        let hdrop = HDROP(handle.0);
+                        let count = DragQueryFileW(hdrop, u32::MAX, None);
+                        let mut paths = Vec::with_capacity(count as usize);
+                        for idx in 0..count {
+                            let len = DragQueryFileW(hdrop, idx, None);
+                            if len == 0 {
+                                continue;
+                            }
+                            let mut buf = vec![0u16; len as usize + 1];
+                            let copied = DragQueryFileW(hdrop, idx, Some(&mut buf));
+                            if copied > 0 {
+                                let s = String::from_utf16_lossy(&buf[..copied as usize]);
+                                if !s.is_empty() {
+                                    paths.push(PathBuf::from(s));
                                 }
                             }
+                        }
+                        if !paths.is_empty() {
+                            return Ok(Some(CapturedClipboard::Files(paths)));
                         }
                     }
                 }
@@ -802,10 +843,16 @@ mod win_impl {
 
                     let cfg_snapshot = {
                         let cfg = st_worker.config.read().unwrap();
-                        (cfg.server_name.clone(), cfg.clipboard.clone())
+                        (
+                            cfg.server_name.clone(),
+                            cfg.clipboard.clone(),
+                            cfg.file_transfer.clone(),
+                        )
                     };
-                    let (pc_name, clip_cfg) = cfg_snapshot;
-                    if !clip_cfg.enabled || !clip_cfg.auto_push_pc {
+                    let (pc_name, clip_cfg, ft_cfg) = cfg_snapshot;
+                    let want_clipboard = clip_cfg.enabled && clip_cfg.auto_push_pc;
+                    let want_files = ft_cfg.enabled && ft_cfg.auto_offer_clipboard_files;
+                    if !want_clipboard && !want_files {
                         continue;
                     }
 
@@ -818,20 +865,30 @@ mod win_impl {
                     }
 
                     let max_img_bytes = (clip_cfg.max_image_mb.clamp(1, 25) as usize) * 1024 * 1024;
-                    let Ok(Some(captured)) = read_clipboard(clip_cfg.sync_images, max_img_bytes)
-                    else {
+                    let Ok(Some(captured)) = read_clipboard(
+                        want_clipboard && clip_cfg.sync_images,
+                        max_img_bytes,
+                        want_files,
+                    ) else {
                         continue;
                     };
+
+                    if !want_clipboard && !matches!(captured, CapturedClipboard::Files(_)) {
+                        continue;
+                    }
 
                     let content_hash = match &captured {
                         CapturedClipboard::Text(t) => sha256_hex(t.as_bytes()),
                         CapturedClipboard::ImagePng(bytes) => sha256_hex(bytes),
+                        CapturedClipboard::Files(paths) => {
+                            crate::file_transfer::fingerprint_paths(paths)
+                        }
                     };
 
                     if content_hash == last_hash {
                         continue;
                     }
-                    {
+                    if !matches!(captured, CapturedClipboard::Files(_)) {
                         let store = st_worker.clipboard.lock().unwrap();
                         if store.is_suppressed(latest_seq, Some(&content_hash)) {
                             last_hash = content_hash;
@@ -860,6 +917,9 @@ mod win_impl {
                                 false,
                                 true,
                             );
+                        }
+                        CapturedClipboard::Files(paths) => {
+                            let _ = crate::file_transfer::register_copy_offer(&st_worker, paths);
                         }
                     }
                 }
@@ -1223,14 +1283,16 @@ pub fn start_clipboard_listener(_state: Arc<AppState>) {}
 pub fn read_windows_clipboard(
     include_images: bool,
     max_image_bytes: usize,
+    include_files: bool,
 ) -> Result<Option<CapturedClipboard>, String> {
-    win_impl::read_clipboard(include_images, max_image_bytes)
+    win_impl::read_clipboard(include_images, max_image_bytes, include_files)
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn read_windows_clipboard(
     _include_images: bool,
     _max_image_bytes: usize,
+    _include_files: bool,
 ) -> Result<Option<CapturedClipboard>, String> {
     Ok(None)
 }

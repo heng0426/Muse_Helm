@@ -83,6 +83,9 @@ class MuseHelmClient(
     private val _clipboardItemEvents = MutableSharedFlow<ClipboardItemEvent>(extraBufferCapacity = 16)
     val clipboardItemEvents = _clipboardItemEvents.asSharedFlow()
 
+    private val _fileOfferEvents = MutableSharedFlow<FileOfferEvent>(extraBufferCapacity = 16)
+    val fileOfferEvents = _fileOfferEvents.asSharedFlow()
+
     private val _voiceUiState = MutableStateFlow(VoiceUiState.IDLE)
     val voiceUiState = _voiceUiState.asStateFlow()
 
@@ -402,6 +405,7 @@ class MuseHelmClient(
                             "haptics.linear",
                             "oled.standby",
                             "clipboard.v1",
+                            "files.v1",
                             "remote.wss_v1",
                         ),
                     ),
@@ -692,6 +696,16 @@ class MuseHelmClient(
             "clipboard.state" -> {
                 val parsed = ProtocolParsers.parseClipboardState(payload)
                 _snapshot.value = _snapshot.value.copy(clipboard = parsed)
+            }
+            "files.offer" -> {
+                val evt = ProtocolParsers.parseFileOfferEvent(payload)
+                if (evt != null) {
+                    _fileOfferEvents.tryEmit(evt)
+                }
+            }
+            "files.state" -> {
+                val parsed = ProtocolParsers.parseFileTransferState(payload)
+                _snapshot.value = _snapshot.value.copy(fileTransfer = parsed)
             }
             "windows.list" -> {
                 _switchableWindows.value =
@@ -1069,5 +1083,28 @@ class MuseHelmClient(
                 if (syncImages != null) put("syncImages", syncImages)
             },
         )
+    }
+
+    fun setFileTransferConfig(
+        enabled: Boolean? = null,
+        autoOfferClipboardFiles: Boolean? = null,
+        autoReceiveMaxMb: Int? = null,
+    ) {
+        sendJson(
+            "files.set_config",
+            JSONObject().apply {
+                if (enabled != null) put("enabled", enabled)
+                if (autoOfferClipboardFiles != null) put("autoOfferClipboardFiles", autoOfferClipboardFiles)
+                if (autoReceiveMaxMb != null) put("autoReceiveMaxMb", autoReceiveMaxMb.coerceIn(1, 4096))
+            },
+        )
+    }
+
+    fun deleteFileTransferItem(id: String) {
+        sendJson("files.delete", JSONObject().put("id", id))
+    }
+
+    fun clearFileTransferHistory() {
+        sendJson("files.clear")
     }
 }

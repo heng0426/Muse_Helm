@@ -1,6 +1,7 @@
 package com.musehelm.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -20,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.musehelm.app.files.FileTransferNotifier
 import com.musehelm.app.model.ThemeMode
 import com.musehelm.app.service.KeepAliveService
 import com.musehelm.app.ui.screens.DeckScreen
@@ -63,6 +65,9 @@ class MainActivity : ComponentActivity() {
 
         // Start Foreground Keep-Alive service for uninterrupted LAN connection on MIUI / Android 11
         runCatching { KeepAliveService.start(this) }
+        if (intent?.getBooleanExtra(FileTransferNotifier.EXTRA_OPEN_FILES_TAB, false) == true) {
+            vm.requestOpenFilesSheet()
+        }
 
         setContent {
             val themeMode by vm.themeMode.collectAsState()
@@ -121,6 +126,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(FileTransferNotifier.EXTRA_OPEN_FILES_TAB, false)) {
+            vm.requestOpenFilesSheet()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         vm.noteUserInteraction()
@@ -156,8 +169,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // Keep foreground KeepAliveService alive when paired + clipboard sync is enabled so PC pushes still arrive in background.
-        if (isFinishing && (!vm.prefs.hasCredentials() || !vm.prefs.clipboardSyncEnabled)) {
+        // Keep foreground KeepAliveService alive when paired + clipboard or file transfer is enabled so PC pushes still arrive in background.
+        val keepForSync = vm.prefs.clipboardSyncEnabled || vm.client.snapshot.value.fileTransfer.config.enabled
+        if (isFinishing && (!vm.prefs.hasCredentials() || !keepForSync)) {
             runCatching { KeepAliveService.stop(this) }
         }
         super.onDestroy()

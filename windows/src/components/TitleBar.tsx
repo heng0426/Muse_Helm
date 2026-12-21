@@ -26,9 +26,15 @@ interface TitleBarProps {
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
   onlineCount: number;
+  fileBadgeCount?: number;
 }
 
-export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps) {
+export function TitleBar({
+  activeTab,
+  onTabChange,
+  onlineCount,
+  fileBadgeCount = 0,
+}: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -98,7 +104,11 @@ export function TitleBar({ activeTab, onTabChange, onlineCount }: TitleBarProps)
           options={[
             { value: 'connect', label: '连接', icon: <Radio /> },
             { value: 'layout', label: '页面与布局', icon: <LayoutGrid /> },
-            { value: 'clipboard', label: '剪贴板', icon: <Clipboard /> },
+            {
+              value: 'clipboard',
+              label: fileBadgeCount > 0 ? `剪贴板·文件 (${fileBadgeCount})` : '剪贴板·文件',
+              icon: <Clipboard />,
+            },
             { value: 'voice', label: '语音识别', icon: <Mic /> },
             { value: 'media', label: '媒体混音', icon: <SlidersHorizontal /> },
             { value: 'settings', label: '设置', icon: <Settings /> },

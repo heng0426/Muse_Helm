@@ -1,4 +1,5 @@
 use crate::clipboard::{ClipboardStore, ClipboardSyncState};
+use crate::file_transfer::{FileTransferState, FileTransferStore, PreparedFileSend};
 use crate::config::{AppConfig, ConnectionTransport, PairedDevicePublic, PROTOCOL_VERSION};
 use crate::layout::{DeviceLayoutSummary, DeviceScreenInfo};
 use chrono::{DateTime, Duration, Utc};
@@ -174,12 +175,15 @@ pub struct AppState {
     pub ui_event_tx: broadcast::Sender<String>,
     pub model_progress: RwLock<ModelInstallProgress>,
     pub clipboard: Mutex<ClipboardStore>,
+    pub file_transfer: Mutex<FileTransferStore>,
+    pub pending_send_batch: Mutex<Option<PreparedFileSend>>,
 }
 
 impl AppState {
     pub fn new(config: AppConfig) -> Arc<Self> {
         let (ui_event_tx, _) = broadcast::channel(128);
         let clip_store = ClipboardStore::load(config.clipboard.max_history);
+        let ft_store = FileTransferStore::load(config.file_transfer.max_history);
 
         Arc::new(Self {
             config: RwLock::new(config),
@@ -195,6 +199,8 @@ impl AppState {
             ui_event_tx,
             model_progress: RwLock::new(ModelInstallProgress::default()),
             clipboard: Mutex::new(clip_store),
+            file_transfer: Mutex::new(ft_store),
+            pending_send_batch: Mutex::new(None),
         })
     }
 
@@ -444,6 +450,10 @@ impl AppState {
         }
     }
 
+    pub fn file_transfer_state_for_device(&self, device_key: Option<&str>) -> FileTransferState {
+        crate::file_transfer::build_state_payload(self, device_key)
+    }
+
     pub fn snapshot_payload_for_device(&self, device_key: &str) -> serde_json::Value {
         let cfg = self.config.read().unwrap();
         let volume = self.volume.read().unwrap().clone();
@@ -453,6 +463,18 @@ impl AppState {
         let clipboard_state = ClipboardSyncState {
             config: cfg.clipboard.clone(),
             entries: self.clipboard.lock().unwrap().snapshot_entries(),
+        };
+        let file_transfer_state = FileTransferState {
+            config: cfg.file_transfer.clone(),
+            items: self
+                .file_transfer
+                .lock()
+                .unwrap()
+                .snapshot_items(Some(device_key)),
+            send_to_installed: crate::file_transfer::is_sendto_installed(),
+            effective_download_dir: crate::file_transfer::effective_download_dir(&cfg.file_transfer)
+                .to_string_lossy()
+                .to_string(),
         };
         let android_update = crate::android_update::resolve_android_update().map(|(m, _)| m);
         let summaries = self.available_device_layout_summaries(Some(device_key));
@@ -492,6 +514,7 @@ impl AppState {
             "voice": voice,
             "hud": hud,
             "clipboard": clipboard_state,
+            "fileTransfer": file_transfer_state,
             "androidUpdate": android_update,
         })
     }

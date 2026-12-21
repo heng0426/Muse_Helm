@@ -412,6 +412,54 @@ data class ClipboardItemEvent(
 )
 
 @Immutable
+data class FileTransferConfig(
+    val enabled: Boolean = true,
+    val autoOfferClipboardFiles: Boolean = true,
+    val autoReceiveMaxMb: Int = 100,
+    val downloadDir: String = "",
+    val maxHistory: Int = 20,
+)
+
+@Immutable
+data class FileTransferItem(
+    val id: String,
+    val batchId: String,
+    val direction: String, // "pc_to_phone" | "phone_to_pc"
+    val mode: String,      // "copy_offer" | "drag_push" | "phone_upload"
+    val fileName: String,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val sha256: String? = null,
+    val hasThumbnail: Boolean = false,
+    val targetDeviceKeys: List<String> = emptyList(),
+    val sourceDeviceKey: String = "",
+    val sourceDeviceName: String = "",
+    val createdAt: Long = 0L,
+    val expiresAt: Long = 0L,
+    val status: String = "pending",
+    val batchSizeBytes: Long = 0L,
+    val batchCount: Int = 1,
+    val batchIndex: Int = 0,
+    val error: String? = null,
+)
+
+@Immutable
+data class FileTransferState(
+    val config: FileTransferConfig = FileTransferConfig(),
+    val items: List<FileTransferItem> = emptyList(),
+    val sendToInstalled: Boolean = false,
+    val effectiveDownloadDir: String = "",
+)
+
+@Immutable
+data class FileOfferEvent(
+    val batchId: String,
+    val mode: String, // "copy_offer" | "drag_push"
+    val items: List<FileTransferItem>,
+    val batchSizeBytes: Long,
+)
+
+@Immutable
 data class ConsoleSnapshot(
     val serverId: String = "",
     val serverName: String = "",
@@ -428,6 +476,7 @@ data class ConsoleSnapshot(
     val hud: HudStats = HudStats(),
     val voice: VoiceSummary = VoiceSummary(),
     val clipboard: ClipboardSyncState = ClipboardSyncState(),
+    val fileTransfer: FileTransferState = FileTransferState(),
     val androidUpdate: AndroidUpdateManifest? = null,
 )
 
@@ -726,6 +775,88 @@ object ProtocolParsers {
         )
     }
 
+    fun parseFileTransferConfig(obj: JSONObject?): FileTransferConfig {
+        if (obj == null) return FileTransferConfig()
+        return FileTransferConfig(
+            enabled = obj.optBoolean("enabled", true),
+            autoOfferClipboardFiles = obj.optBoolean("autoOfferClipboardFiles", true),
+            autoReceiveMaxMb = obj.optInt("autoReceiveMaxMb", 100).coerceIn(1, 4096),
+            downloadDir = obj.optString("downloadDir"),
+            maxHistory = obj.optInt("maxHistory", 20).coerceIn(5, 100),
+        )
+    }
+
+    fun parseFileTransferItem(obj: JSONObject?): FileTransferItem? {
+        if (obj == null) return null
+        val id = obj.optString("id")
+        if (id.isBlank()) return null
+        val targetsArr = obj.optJSONArray("targetDeviceKeys")
+        val targets = buildList {
+            if (targetsArr != null) {
+                for (i in 0 until targetsArr.length()) {
+                    val s = targetsArr.optString(i)
+                    if (s.isNotBlank()) add(s)
+                }
+            }
+        }
+        return FileTransferItem(
+            id = id,
+            batchId = obj.optString("batchId"),
+            direction = obj.optString("direction", "pc_to_phone"),
+            mode = obj.optString("mode", "copy_offer"),
+            fileName = obj.optString("fileName", "file"),
+            sizeBytes = obj.optLong("sizeBytes", 0L),
+            mimeType = obj.optString("mimeType", "application/octet-stream"),
+            sha256 = if (obj.isNull("sha256")) null else obj.optString("sha256").ifBlank { null },
+            hasThumbnail = obj.optBoolean("hasThumbnail", false),
+            targetDeviceKeys = targets,
+            sourceDeviceKey = obj.optString("sourceDeviceKey"),
+            sourceDeviceName = obj.optString("sourceDeviceName"),
+            createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+            expiresAt = obj.optLong("expiresAt", 0L),
+            status = obj.optString("status", "pending"),
+            batchSizeBytes = obj.optLong("batchSizeBytes", 0L),
+            batchCount = obj.optInt("batchCount", 1).coerceAtLeast(1),
+            batchIndex = obj.optInt("batchIndex", 0),
+            error = if (obj.isNull("error")) null else obj.optString("error").ifBlank { null },
+        )
+    }
+
+    fun parseFileTransferState(obj: JSONObject?): FileTransferState {
+        if (obj == null) return FileTransferState()
+        val arr = obj.optJSONArray("items")
+        val items = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    parseFileTransferItem(arr.optJSONObject(i))?.let { add(it) }
+                }
+            }
+        }
+        return FileTransferState(
+            config = parseFileTransferConfig(obj.optJSONObject("config")),
+            items = items,
+            sendToInstalled = obj.optBoolean("sendToInstalled", false),
+            effectiveDownloadDir = obj.optString("effectiveDownloadDir"),
+        )
+    }
+
+    fun parseFileOfferEvent(obj: JSONObject?): FileOfferEvent? {
+        if (obj == null) return null
+        val arr = obj.optJSONArray("items") ?: return null
+        val items = buildList {
+            for (i in 0 until arr.length()) {
+                parseFileTransferItem(arr.optJSONObject(i))?.let { add(it) }
+            }
+        }
+        if (items.isEmpty()) return null
+        return FileOfferEvent(
+            batchId = obj.optString("batchId"),
+            mode = obj.optString("mode", "copy_offer"),
+            items = items,
+            batchSizeBytes = obj.optLong("batchSizeBytes", items.sumOf { it.sizeBytes }),
+        )
+    }
+
     fun parseSnapshot(obj: JSONObject): ConsoleSnapshot {
         val pages = parsePages(obj.optJSONArray("pages"))
         val rawActive = obj.optString("activePageId")
@@ -746,6 +877,7 @@ object ProtocolParsers {
             hud = parseHud(obj.optJSONObject("hud")),
             voice = parseVoice(obj.optJSONObject("voice")),
             clipboard = parseClipboardState(obj.optJSONObject("clipboard")),
+            fileTransfer = parseFileTransferState(obj.optJSONObject("fileTransfer")),
             androidUpdate = AndroidUpdateManifest.parseOrNull(obj.optJSONObject("androidUpdate")),
         )
     }
