@@ -153,10 +153,8 @@ private fun WindowItemCard(
     val borderColor = if (window.isForeground) p.accentMint.copy(alpha = 0.55f) else p.deckBorder
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable(onClick = onClick),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         color = bg,
         border = BorderStroke(1.dp, borderColor),
