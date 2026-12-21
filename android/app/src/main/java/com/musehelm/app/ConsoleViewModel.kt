@@ -9,6 +9,7 @@ import com.musehelm.app.audio.VoiceRecorderEngine
 import com.musehelm.app.clipboard.ClipboardSyncManager
 import com.musehelm.app.data.PhoneLayoutStore
 import com.musehelm.app.data.PrefsStore
+import com.musehelm.app.files.FileTransferManager
 import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.*
 import com.musehelm.app.network.DiscoveryClient
@@ -47,6 +48,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     val discovery: DiscoveryClient = appRuntime.discovery
     val client: MuseHelmClient = appRuntime.client
     val clipboardSync: ClipboardSyncManager = appRuntime.clipboardSync
+    val fileTransfer: FileTransferManager = appRuntime.fileTransfer
     val recorder = VoiceRecorderEngine(viewModelScope)
     val updater = AppUpdateController(application, prefs, viewModelScope) { msg, isError ->
         showBanner(msg, if (isError) BannerLevel.ERROR else BannerLevel.INFO, 4200L)
@@ -122,6 +124,13 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     private val _wakePulse = MutableStateFlow(0L)
     val wakePulse = _wakePulse.asStateFlow()
+
+    private val _openFilesSheetSignal = MutableStateFlow(0L)
+    val openFilesSheetSignal = _openFilesSheetSignal.asStateFlow()
+
+    fun requestOpenFilesSheet() {
+        _openFilesSheetSignal.value = System.currentTimeMillis()
+    }
 
     @Volatile
     private var lastTouchAt = System.currentTimeMillis()
@@ -230,6 +239,16 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                     fb.message,
                     if (fb.isError) BannerLevel.ERROR else BannerLevel.INFO,
                     2600L,
+                )
+            }
+        }
+
+        viewModelScope.launch {
+            fileTransfer.feedback.collect { fb ->
+                showBanner(
+                    fb.message,
+                    if (fb.isError) BannerLevel.ERROR else BannerLevel.INFO,
+                    3200L,
                 )
             }
         }

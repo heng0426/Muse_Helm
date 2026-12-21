@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import com.musehelm.app.clipboard.ClipboardSyncManager
 import com.musehelm.app.data.PhoneLayoutStore
 import com.musehelm.app.data.PrefsStore
+import com.musehelm.app.files.FileTransferManager
 import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.DeviceScreenInfo
 import com.musehelm.app.network.DiscoveryClient
@@ -39,6 +40,8 @@ class MuseHelmApp : Application() {
         private set
     lateinit var clipboardSync: ClipboardSyncManager
         private set
+    lateinit var fileTransfer: FileTransferManager
+        private set
 
     @Volatile
     var latestScreenInfo: DeviceScreenInfo? = null
@@ -63,6 +66,13 @@ class MuseHelmApp : Application() {
             preferRemoteProvider = { !hasWifi },
         )
         clipboardSync = ClipboardSyncManager(
+            appContext = this,
+            scope = appScope,
+            prefs = prefs,
+            client = client,
+            haptics = haptics,
+        )
+        fileTransfer = FileTransferManager(
             appContext = this,
             scope = appScope,
             prefs = prefs,

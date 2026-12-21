@@ -1,16 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { Clipboard, Upload } from 'lucide-react';
 import { setGlassTempo } from '@/components/liquid-glass/engine';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { TitleBar, type NavTab } from '@/components/TitleBar';
 import { ConnectView } from '@/components/ConnectView';
 import { ClipboardView } from '@/components/ClipboardView';
+import { FileTransferView } from '@/components/FileTransferView';
+import { FileDropOverlay } from '@/components/FileDropOverlay';
 import { LayoutStudioView } from '@/components/layout/LayoutStudioView';
 import { VoiceView } from '@/components/VoiceView';
 import { MediaView } from '@/components/MediaView';
 import { SettingsView } from '@/components/SettingsView';
-import type { AdbTunnelResult, AsrConfig, ClipboardConfig, DashboardPayload } from '@/types';
+import type {
+  AdbTunnelResult,
+  AsrConfig,
+  ClipboardConfig,
+  DashboardPayload,
+  FileTransferConfig,
+  PreparedFileSend,
+} from '@/types';
 
 setGlassTempo('quick');
 
@@ -25,10 +37,15 @@ function applyTheme(mode: 'system' | 'light' | 'dark') {
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('connect');
+  const [transferSubTab, setTransferSubTab] = useState<'clipboard' | 'files'>('clipboard');
   const [data, setData] = useState<DashboardPayload | null>(null);
+  const [dragHovering, setDragHovering] = useState(false);
+  const [pendingSendBatch, setPendingSendBatch] = useState<PreparedFileSend | null>(null);
   const lastThemeRef = useRef<string | null>(null);
   const activeTabRef = useRef<NavTab>(activeTab);
   activeTabRef.current = activeTab;
+  const dataRef = useRef<DashboardPayload | null>(null);
+  dataRef.current = data;
   const lastRenderKeyRef = useRef<string>('');
   const fetchSeqRef = useRef(0);
 
@@ -60,8 +77,48 @@ export function App() {
     }
   }, []);
 
+  const initiateFileSendFromPaths = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      try {
+        const prepared = await invoke<PreparedFileSend>('file_transfer_prepare_send', { paths });
+        if (prepared.skippedFolders > 0) {
+          toast.info(`暂不支持文件夹，已跳过 ${prepared.skippedFolders} 项`);
+        }
+        const online = (dataRef.current?.devices ?? []).filter((d) => d.online);
+        if (online.length === 1) {
+          await invoke('file_transfer_dispatch_batch', {
+            batchId: prepared.batchId,
+            targetDeviceKeys: [online[0].clientKey],
+          });
+          toast.success(`已向 ${online[0].name} 发送 ${prepared.items.length} 个文件`);
+        } else if (online.length === 0) {
+          toast.info(`已暂存 ${prepared.items.length} 个文件，手机重连后将自动提醒`);
+        } else {
+          setPendingSendBatch(prepared);
+        }
+        setActiveTab('clipboard');
+        setTransferSubTab('files');
+        await fetchState();
+      } catch (e) {
+        toast.error(String(e));
+      }
+    },
+    [fetchState],
+  );
+
   useEffect(() => {
     void fetchState();
+    void invoke<PreparedFileSend | null>('file_transfer_take_pending_send')
+      .then((batch) => {
+        if (batch) {
+          setPendingSendBatch(batch);
+          setActiveTab('clipboard');
+          setTransferSubTab('files');
+        }
+      })
+      .catch(() => {});
+
     const timer = window.setInterval(() => {
       if (!document.hidden) {
         void fetchState();
@@ -77,6 +134,12 @@ export function App() {
     let unlistenDevices: (() => void) | null = null;
     let unlistenMedia: (() => void) | null = null;
     let unlistenClipboard: (() => void) | null = null;
+    let unlistenFileTransfer: (() => void) | null = null;
+    let unlistenFileReceived: (() => void) | null = null;
+    let unlistenSendRequested: (() => void) | null = null;
+    let unlistenSendDispatched: (() => void) | null = null;
+    let unlistenSendError: (() => void) | null = null;
+    let unlistenDragDrop: (() => void) | null = null;
     void listen('layout-updated', () => {
       void fetchState();
     }).then((fn) => {
@@ -104,6 +167,64 @@ export function App() {
     }).then((fn) => {
       unlistenClipboard = fn;
     });
+    void listen('file-transfer-updated', () => {
+      if (!document.hidden) {
+        void fetchState();
+      }
+    }).then((fn) => {
+      unlistenFileTransfer = fn;
+    });
+    void listen('file-received', () => {
+      toast.success('已收到手机发来的文件');
+      setActiveTab('clipboard');
+      setTransferSubTab('files');
+      void fetchState();
+    }).then((fn) => {
+      unlistenFileReceived = fn;
+    });
+    void listen('send-files-requested', () => {
+      void invoke<PreparedFileSend | null>('file_transfer_take_pending_send')
+        .then((batch) => {
+          if (batch) {
+            setPendingSendBatch(batch);
+            setActiveTab('clipboard');
+            setTransferSubTab('files');
+          }
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      unlistenSendRequested = fn;
+    });
+    void listen<PreparedFileSend>('send-files-dispatched', (evt) => {
+      toast.success(`已向在线手机发送 ${evt.payload.items.length} 个文件`);
+      setActiveTab('clipboard');
+      setTransferSubTab('files');
+      void fetchState();
+    }).then((fn) => {
+      unlistenSendDispatched = fn;
+    });
+    void listen<string>('send-files-error', (evt) => {
+      toast.error(evt.payload);
+    }).then((fn) => {
+      unlistenSendError = fn;
+    });
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const kind = event.payload.type;
+        if (kind === 'enter' || kind === 'over') {
+          setDragHovering(true);
+        } else if (kind === 'leave') {
+          setDragHovering(false);
+        } else if (kind === 'drop') {
+          setDragHovering(false);
+          const droppedPaths = event.payload.paths ?? [];
+          void initiateFileSendFromPaths(droppedPaths);
+        }
+      })
+      .then((fn) => {
+        unlistenDragDrop = fn;
+      })
+      .catch(() => {});
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -111,8 +232,14 @@ export function App() {
       unlistenDevices?.();
       unlistenMedia?.();
       unlistenClipboard?.();
+      unlistenFileTransfer?.();
+      unlistenFileReceived?.();
+      unlistenSendRequested?.();
+      unlistenSendDispatched?.();
+      unlistenSendError?.();
+      unlistenDragDrop?.();
     };
-  }, [fetchState]);
+  }, [fetchState, initiateFileSendFromPaths]);
 
   useEffect(() => {
     if (
@@ -152,7 +279,12 @@ export function App() {
     return () => mq.removeEventListener('change', onChange);
   }, [data?.config.theme]);
 
-  const onlineCount = data?.devices.filter((d) => d.online).length ?? 0;
+  const onlineDevices = data?.devices.filter((d) => d.online) ?? [];
+  const onlineCount = onlineDevices.length;
+  const pendingFileCount =
+    data?.fileTransfer.items.filter(
+      (i) => i.status === 'pending' || i.status === 'queued',
+    ).length ?? 0;
 
   return (
     <div className="app-ambient-bg flex h-full w-full flex-col overflow-hidden">
@@ -160,6 +292,7 @@ export function App() {
         activeTab={activeTab}
         onTabChange={setActiveTab}
         onlineCount={onlineCount}
+        fileBadgeCount={pendingFileCount}
       />
 
       <main
@@ -213,29 +346,113 @@ export function App() {
             )}
 
             {activeTab === 'clipboard' && (
-              <ClipboardView
-                clipboard={data.clipboard}
-                onSaveConfig={async (next: ClipboardConfig) => {
-                  await invoke('save_clipboard_config', { clipboardCfg: next });
-                  await fetchState();
-                }}
-                onPushCurrent={async () => {
-                  await invoke('clipboard_push_current');
-                  await fetchState();
-                }}
-                onApplyEntry={async (id) => {
-                  await invoke('clipboard_apply_entry', { id });
-                  await fetchState();
-                }}
-                onDeleteEntry={async (id) => {
-                  await invoke('clipboard_delete_entry', { id });
-                  await fetchState();
-                }}
-                onClearHistory={async () => {
-                  await invoke('clipboard_clear_history');
-                  await fetchState();
-                }}
-              />
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <GlassTabs<'clipboard' | 'files'>
+                    aria-label="剪贴板与文件子页"
+                    size="sm"
+                    value={transferSubTab}
+                    onValueChange={setTransferSubTab}
+                    highlightClassName="bg-white dark:bg-[#232B3B]"
+                    options={[
+                      { value: 'clipboard', label: '剪贴板', icon: <Clipboard /> },
+                      {
+                        value: 'files',
+                        label: pendingFileCount > 0 ? `文件 (${pendingFileCount})` : '文件',
+                        icon: <Upload />,
+                      },
+                    ]}
+                  />
+                </div>
+
+                {transferSubTab === 'clipboard' ? (
+                  <ClipboardView
+                    clipboard={data.clipboard}
+                    onSaveConfig={async (next: ClipboardConfig) => {
+                      await invoke('save_clipboard_config', { clipboardCfg: next });
+                      await fetchState();
+                    }}
+                    onPushCurrent={async () => {
+                      await invoke('clipboard_push_current');
+                      await fetchState();
+                    }}
+                    onApplyEntry={async (id) => {
+                      await invoke('clipboard_apply_entry', { id });
+                      await fetchState();
+                    }}
+                    onDeleteEntry={async (id) => {
+                      await invoke('clipboard_delete_entry', { id });
+                      await fetchState();
+                    }}
+                    onClearHistory={async () => {
+                      await invoke('clipboard_clear_history');
+                      await fetchState();
+                    }}
+                  />
+                ) : (
+                  <FileTransferView
+                    fileTransfer={data.fileTransfer}
+                    onlineDevices={onlineDevices}
+                    onSaveConfig={async (next: FileTransferConfig) => {
+                      await invoke('save_file_transfer_config', { fileTransferCfg: next });
+                      await fetchState();
+                    }}
+                    onChooseAndSendFiles={async () => {
+                      const picked = await invoke<string[]>('file_transfer_choose_files');
+                      if (picked.length > 0) {
+                        await initiateFileSendFromPaths(picked);
+                      }
+                    }}
+                    onChooseDownloadDir={async () => {
+                      const dir = await invoke<string | null>('file_transfer_choose_download_dir');
+                      if (dir) {
+                        await invoke('save_file_transfer_config', {
+                          fileTransferCfg: { ...data.fileTransfer.config, downloadDir: dir },
+                        });
+                        toast.success('已更新文件接收目录');
+                        await fetchState();
+                      }
+                    }}
+                    onOpenDownloadDir={async () => {
+                      await invoke('file_transfer_open_download_dir');
+                    }}
+                    onToggleSendTo={async (install) => {
+                      await invoke('file_transfer_toggle_sendto', { install });
+                      await fetchState();
+                    }}
+                    onResendBatch={async (batchId) => {
+                      if (onlineDevices.length === 1) {
+                        await invoke('file_transfer_dispatch_batch', {
+                          batchId,
+                          targetDeviceKeys: [onlineDevices[0].clientKey],
+                        });
+                        toast.success(`已重新推送至 ${onlineDevices[0].name}`);
+                      } else {
+                        await invoke('file_transfer_dispatch_batch', {
+                          batchId,
+                          targetDeviceKeys: onlineDevices.map((d) => d.clientKey),
+                        });
+                        toast.success(`已重新推送至 ${onlineDevices.length} 台在线设备`);
+                      }
+                      await fetchState();
+                    }}
+                    onOpenItem={async (id) => {
+                      await invoke('file_transfer_open_item', { id });
+                    }}
+                    onRevealItem={async (id) => {
+                      await invoke('file_transfer_reveal_item', { id });
+                    }}
+                    onDeleteItem={async (id) => {
+                      await invoke('file_transfer_delete_item', { id });
+                      await fetchState();
+                    }}
+                    onClearHistory={async () => {
+                      await invoke('file_transfer_clear_history');
+                      await fetchState();
+                    }}
+                  />
+                )}
+              </div>
             )}
 
             {activeTab === 'voice' && (
@@ -313,6 +530,23 @@ export function App() {
           </div>
         )}
       </main>
+
+      <FileDropOverlay
+        hovering={dragHovering}
+        pendingBatch={pendingSendBatch}
+        onlineDevices={onlineDevices}
+        onCancelBatch={() => setPendingSendBatch(null)}
+        onConfirmSend={async (batchId, targetDeviceKeys) => {
+          try {
+            await invoke('file_transfer_dispatch_batch', { batchId, targetDeviceKeys });
+            toast.success(`已发送至 ${targetDeviceKeys.length} 台设备`);
+            setPendingSendBatch(null);
+            await fetchState();
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+      />
 
       <GlassToaster
         side="bottom"

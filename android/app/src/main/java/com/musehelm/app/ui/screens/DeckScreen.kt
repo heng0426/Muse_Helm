@@ -76,6 +76,10 @@ fun DeckScreen(
     val clipAutoPushFg by vm.clipboardSync.autoPushForeground.collectAsState()
     val clipSyncImages by vm.clipboardSync.syncImages.collectAsState()
     val clipBusy by vm.clipboardSync.busy.collectAsState()
+    val fileRows by vm.fileTransfer.rows.collectAsState()
+    val pendingFileCount by vm.fileTransfer.pendingCount.collectAsState()
+    val pendingConfirmBatch by vm.fileTransfer.pendingConfirmBatch.collectAsState()
+    val openFilesSignal by vm.openFilesSheetSignal.collectAsState()
     val remoteUrl by vm.remoteUrl.collectAsState()
     val voiceState by vm.client.voiceUiState.collectAsState()
     val voiceErr by vm.client.voiceError.collectAsState()
@@ -108,6 +112,7 @@ fun DeckScreen(
 
     var showConnect by remember { mutableStateOf(!vm.prefs.hasCredentials()) }
     var showClipboard by remember { mutableStateOf(false) }
+    var clipboardInitialTab by remember { mutableStateOf(0) }
     var showWindowSwitcher by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showWidgetPicker by remember { mutableStateOf(false) }
@@ -148,6 +153,13 @@ fun DeckScreen(
             selectedWidgetId = null
             showWidgetPicker = false
             configuringWidget = null
+        }
+    }
+
+    LaunchedEffect(openFilesSignal) {
+        if (openFilesSignal > 0L) {
+            clipboardInitialTab = 1
+            showClipboard = true
         }
     }
 
@@ -392,16 +404,29 @@ fun DeckScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            TopCircleButton(
-                                icon = Icons.Rounded.ContentPaste,
-                                contentDescription = "剪贴板同步",
-                                active = clipLocalEnabled && snap.clipboard.config.enabled,
-                                onClick = {
-                                    vm.noteUserInteraction()
-                                    vm.haptics.buttonClick()
-                                    showClipboard = true
-                                },
-                            )
+                            Box {
+                                TopCircleButton(
+                                    icon = Icons.Rounded.ContentPaste,
+                                    contentDescription = "剪贴板与文件",
+                                    active = (clipLocalEnabled && snap.clipboard.config.enabled) || pendingFileCount > 0,
+                                    onClick = {
+                                        vm.noteUserInteraction()
+                                        vm.haptics.buttonClick()
+                                        clipboardInitialTab = if (pendingFileCount > 0) 1 else 0
+                                        showClipboard = true
+                                    },
+                                )
+                                if (pendingFileCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 3.dp, end = 3.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(p.accentPrimary),
+                                    )
+                                }
+                            }
                             TopCircleButton(
                                 icon = if (snap.autoSwitchPages) Icons.Rounded.AutoAwesome else Icons.Rounded.Lock,
                                 contentDescription = if (snap.autoSwitchPages) "自动跟随已开" else "自动跟随已关",
@@ -619,6 +644,7 @@ fun DeckScreen(
 
         if (showClipboard) {
             ClipboardBottomSheet(
+                initialTab = clipboardInitialTab,
                 connected = connState == ConnectionState.CONNECTED,
                 serverConfig = snap.clipboard.config,
                 entries = snap.clipboard.entries,
@@ -627,6 +653,9 @@ fun DeckScreen(
                 autoPushForeground = clipAutoPushFg,
                 syncImages = clipSyncImages,
                 busy = clipBusy,
+                fileConfig = snap.fileTransfer.config,
+                fileRows = fileRows,
+                pendingFileCount = pendingFileCount,
                 onToggleLocalEnabled = { vm.setClipboardLocalEnabled(it) },
                 onToggleAutoReceive = { vm.clipboardSync.setAutoReceive(it) },
                 onToggleAutoPushForeground = { vm.clipboardSync.setAutoPushForeground(it) },
@@ -638,7 +667,50 @@ fun DeckScreen(
                 onDeleteEntry = { vm.deleteClipboardEntry(it) },
                 onClearHistory = { vm.clearClipboardHistory() },
                 onLoadImageFile = { vm.clipboardSync.ensureImageFile(it) },
+                onToggleFileEnabled = { vm.client.setFileTransferConfig(enabled = it) },
+                onToggleFileAutoOffer = { vm.client.setFileTransferConfig(autoOfferClipboardFiles = it) },
+                onChangeFileThresholdMb = { vm.client.setFileTransferConfig(autoReceiveMaxMb = it) },
+                onPickAndSendFiles = { uris -> vm.fileTransfer.uploadUris(uris) },
+                onAcceptFileItem = { id -> vm.fileTransfer.startDownload(id) },
+                onRejectFileItem = { id -> vm.fileTransfer.rejectItem(id) },
+                onCancelFileItem = { id -> vm.fileTransfer.cancelTransfer(id) },
+                onDeleteFileItem = { id -> vm.fileTransfer.deleteLocalRecord(id) },
+                onClearFileHistory = { vm.fileTransfer.clearAllRecords() },
+                onOpenFile = { row -> vm.fileTransfer.openFile(row) },
+                onShareFile = { row -> vm.fileTransfer.shareFile(row) },
+                onSaveFileToGallery = { row -> vm.fileTransfer.saveToGallery(row) },
+                onLoadFileThumbnail = { id -> vm.fileTransfer.fetchThumbnailBitmap(id) },
                 onDismiss = { showClipboard = false },
+            )
+        }
+
+        pendingConfirmBatch?.let { batch ->
+            val summaryName = if (batch.items.size == 1) batch.items[0].fileName else "${batch.items.size} 个文件"
+            AlertDialog(
+                onDismissRequest = { vm.fileTransfer.dismissConfirmBatch() },
+                title = { Text("确认接收来自电脑的文件？") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(summaryName, fontWeight = FontWeight.SemiBold)
+                        Text(batch.reason, fontSize = 13.sp, color = p.inkSecondary)
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.fileTransfer.acceptBatch(batch.batchId)
+                            clipboardInitialTab = 1
+                            showClipboard = true
+                        },
+                    ) {
+                        Text("接收")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.fileTransfer.rejectBatch(batch.batchId) }) {
+                        Text("忽略")
+                    }
+                },
             )
         }
 

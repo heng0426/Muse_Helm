@@ -23,6 +23,11 @@
 | `POST` | `/api/clipboard/text` | Device Token | Push text clipboard item over HTTP (used by background share/tile/notification relay) |
 | `POST` | `/api/clipboard/blob` | Device Token | Upload image (`image/png`) or large text (`text/plain`) clipboard payload over HTTP |
 | `GET` | `/api/clipboard/blob/{id}` | Device Token | Download raw image/text blob for a clipboard history item |
+| `GET` | `/api/files/state` | Device Token | Fetch file transfer configuration and recent items metadata (scoped per device) |
+| `GET` | `/api/files/item/{id}` | Device Token | Stream a PC-to-phone file with HTTP `Range` (`206 Partial Content`), `Accept-Ranges: bytes`, and `ETag` |
+| `GET` | `/api/files/item/{id}/thumb` | Device Token | Lazy-generated ≤256px PNG thumbnail for image file offers |
+| `POST` | `/api/files/item/{id}/ack` | Device Token | Report per-device transfer outcome (`completed` / `rejected` / `failed`) |
+| `POST` | `/api/files/upload` | Device Token | Uncapped streaming upload (phone → PC) to `<Downloads>\Muse_Helm\` with streaming SHA-256 verification |
 
 ## Console WebSocket (`WS /ws/console`)
 
@@ -65,6 +70,9 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 - `clipboard.delete` `{ id: string }`
 - `clipboard.clear` `{}`
 - `clipboard.set_config` `{ enabled?: boolean, autoPushPc?: boolean, autoApplyRemote?: boolean, syncImages?: boolean, maxImageMb?: number, maxHistory?: number }`
+- `files.set_config` `{ enabled?: boolean, autoOfferClipboardFiles?: boolean, autoReceiveMaxMb?: number }`
+- `files.delete` `{ id: string }`
+- `files.clear` `{}`
 - **Binary Frames**:
   - `[0x01][sessionId: u32 LE][PCM 16kHz 16-bit LE mono]` — real-time voice audio stream
   - `[0x02][dx: i16 LE][dy: i16 LE]` — 5-byte low-latency mouse delta (120Hz)
@@ -73,7 +81,7 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 ### Server → Client (`type`)
 
 - `pong` `{ clientTs, serverTs }`
-- `state.snapshot` `{ serverId, serverName, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, volume, media, voice, hud, clipboard, androidUpdate }`
+- `state.snapshot` `{ serverId, serverName, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, volume, media, voice, hud, clipboard, fileTransfer, androidUpdate }`
 - `layout.updated` `{ serverId, deviceKey, hasDeviceLayout, layoutRevision, pages, macroGroups, activePageId, autoSwitchPages, availableDeviceLayouts, reason, followPreviewPageId? }`
 - `windows.list` `{ windows: SwitchableWindow[] }`
 - `volume.updated` `{ volume }`
@@ -81,6 +89,8 @@ Connections are tracked per device (`deviceKey = clientKey`), so layout snapshot
 - `hud.stats` `{ hud }`
 - `clipboard.item` `{ entry: ClipboardEntry, apply: boolean }`
 - `clipboard.state` `{ config: ClipboardConfig, entries: ClipboardEntry[] }`
+- `files.offer` `{ batchId, mode: "copy_offer"|"drag_push", items: FileTransferItem[], batchSizeBytes }`
+- `files.state` `{ config: FileTransferConfig, items: FileTransferItem[], sendToInstalled: boolean, effectiveDownloadDir: string }`
 - `voice.status` `{ sessionId, state: "listening"|"recognizing"|"cancelled"|"error", message? }`
 - `voice.result` `{ sessionId, rawText, finalText, injected, draftMode, elapsedMs }`
 - `input.blocked_uipi` `{ foregroundApp, message }`

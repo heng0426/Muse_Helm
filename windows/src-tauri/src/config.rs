@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.2.1";
+pub const APP_VERSION: &str = "2.3.0";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -348,6 +348,41 @@ pub fn normalize_remote_url(raw: &str, default_port: u16) -> Result<String, Stri
     Ok(format!("{scheme}://{formatted_host}{port_part}{path}"))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTransferConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_offer_clipboard_files: bool,
+    #[serde(default = "default_auto_receive_max_mb")]
+    pub auto_receive_max_mb: u32,
+    #[serde(default)]
+    pub download_dir: String,
+    #[serde(default = "default_max_file_transfer_history")]
+    pub max_history: usize,
+}
+
+fn default_auto_receive_max_mb() -> u32 {
+    100
+}
+
+fn default_max_file_transfer_history() -> usize {
+    20
+}
+
+impl Default for FileTransferConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_offer_clipboard_files: true,
+            auto_receive_max_mb: default_auto_receive_max_mb(),
+            download_dir: String::new(),
+            max_history: default_max_file_transfer_history(),
+        }
+    }
+}
+
 fn default_server_id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -374,6 +409,8 @@ pub struct AppConfig {
     pub proxy: ProxyConfig,
     #[serde(default)]
     pub clipboard: ClipboardConfig,
+    #[serde(default)]
+    pub file_transfer: FileTransferConfig,
     #[serde(default)]
     pub paired_devices: Vec<PairedDevice>,
     #[serde(default = "default_macro_groups")]
@@ -404,6 +441,7 @@ impl Default for AppConfig {
             block_remote_pairing: true,
             proxy: ProxyConfig::default(),
             clipboard: ClipboardConfig::default(),
+            file_transfer: FileTransferConfig::default(),
             paired_devices: Vec::new(),
             macro_groups: default_macro_groups(),
             default_device_layout: default_device_layout_template(),
@@ -612,6 +650,7 @@ pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
         block_remote_pairing: true,
         proxy: legacy.proxy,
         clipboard: ClipboardConfig::default(),
+        file_transfer: FileTransferConfig::default(),
         paired_devices: legacy.paired_devices,
         macro_groups,
         default_device_layout,
