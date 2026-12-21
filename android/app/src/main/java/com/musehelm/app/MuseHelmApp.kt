@@ -47,9 +47,13 @@ class MuseHelmApp : Application() {
     var latestScreenInfo: DeviceScreenInfo? = null
 
     private val wifiNetworksLock = Any()
-    private val activeWifiNetworks = mutableSetOf<Network>()
+    private val activeWifiNetworks = linkedMapOf<Network, String>()
     @Volatile
     private var hasWifi: Boolean = true
+    @Volatile
+    private var preferredWifiNetwork: Network? = null
+    @Volatile
+    var isAppInForeground: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -64,6 +68,30 @@ class MuseHelmApp : Application() {
             clientKeyProvider = { prefs.clientKey },
             screenInfoProvider = { latestScreenInfo },
             preferRemoteProvider = { !hasWifi },
+            lanHostsProvider = { prefs.allLanHosts() },
+            tailscaleIpProvider = { prefs.serverTailscaleIp },
+            serverIdProvider = { prefs.serverId },
+            wifiNetworkProvider = { preferredWifiNetwork },
+            hasWifiProvider = { hasWifi },
+            isForegroundProvider = { isAppInForeground },
+            isInteractiveBusyProvider = {
+                client.voiceUiState.value == com.musehelm.app.model.VoiceUiState.LISTENING_PTT ||
+                    client.voiceUiState.value == com.musehelm.app.model.VoiceUiState.LISTENING_LOCKED
+            },
+            onNetworkHintObserved = { lanIps, tsIp, serverId, serverName ->
+                if (serverId.isNotBlank() && prefs.serverId != serverId) {
+                    prefs.serverId = serverId
+                }
+                if (serverName.isNotBlank() && prefs.serverName != serverName) {
+                    prefs.serverName = serverName
+                }
+                if (lanIps.isNotEmpty()) {
+                    prefs.recordLanHosts(lanIps)
+                }
+                if (!tsIp.isNullOrBlank()) {
+                    prefs.serverTailscaleIp = tsIp
+                }
+            },
         )
         clipboardSync = ClipboardSyncManager(
             appContext = this,
@@ -97,45 +125,101 @@ class MuseHelmApp : Application() {
         }
     }
 
+    private fun isPhysicalWifi(caps: NetworkCapabilities?): Boolean {
+        return caps != null &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
+    private fun linkSignature(cm: ConnectivityManager, network: Network): String {
+        val lp = cm.getLinkProperties(network) ?: return network.toString()
+        val addrs = lp.linkAddresses.map { it.toString() }.sorted().joinToString(",")
+        val iface = lp.interfaceName.orEmpty()
+        return "$network|$iface|$addrs"
+    }
+
     private fun initWifiObserver() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         runCatching {
             @Suppress("DEPRECATION")
             val currentWifi = cm.allNetworks.filter { net ->
-                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                isPhysicalWifi(cm.getNetworkCapabilities(net))
             }
             synchronized(wifiNetworksLock) {
                 activeWifiNetworks.clear()
-                activeWifiNetworks.addAll(currentWifi)
+                currentWifi.forEach { net ->
+                    activeWifiNetworks[net] = linkSignature(cm, net)
+                }
+                preferredWifiNetwork = activeWifiNetworks.keys.lastOrNull()
                 hasWifi = activeWifiNetworks.isNotEmpty()
             }
             val req = NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             cm.registerNetworkCallback(
                 req,
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        val changed = synchronized(wifiNetworksLock) {
-                            val was = hasWifi
-                            activeWifiNetworks.add(network)
+                        val caps = cm.getNetworkCapabilities(network)
+                        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                        val sig = linkSignature(cm, network)
+                        synchronized(wifiNetworksLock) {
+                            activeWifiNetworks[network] = sig
+                            preferredWifiNetwork = network
                             hasWifi = true
-                            !was
+                        }
+                        if (::client.isInitialized) {
+                            client.onNetworkChanged(hasWifi = true, networkSwitched = true)
+                        }
+                    }
+
+                    override fun onLinkPropertiesChanged(
+                        network: Network,
+                        linkProperties: android.net.LinkProperties,
+                    ) {
+                        val caps = cm.getNetworkCapabilities(network)
+                        if (!isPhysicalWifi(caps)) return
+                        val sig = linkSignature(cm, network)
+                        val changed = synchronized(wifiNetworksLock) {
+                            val prev = activeWifiNetworks[network]
+                            activeWifiNetworks[network] = sig
+                            preferredWifiNetwork = network
+                            hasWifi = true
+                            prev != sig
                         }
                         if (changed && ::client.isInitialized) {
-                            client.onNetworkChanged(hasWifi = true)
+                            client.onNetworkChanged(hasWifi = true, networkSwitched = true)
+                        }
+                    }
+
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        networkCapabilities: NetworkCapabilities,
+                    ) {
+                        if (!isPhysicalWifi(networkCapabilities)) return
+                        val sig = linkSignature(cm, network)
+                        val added = synchronized(wifiNetworksLock) {
+                            val existed = activeWifiNetworks.containsKey(network)
+                            activeWifiNetworks[network] = sig
+                            preferredWifiNetwork = network
+                            hasWifi = true
+                            !existed
+                        }
+                        if (added && ::client.isInitialized) {
+                            client.onNetworkChanged(hasWifi = true, networkSwitched = true)
                         }
                     }
 
                     override fun onLost(network: Network) {
-                        val changed = synchronized(wifiNetworksLock) {
-                            val was = hasWifi
+                        val remaining = synchronized(wifiNetworksLock) {
                             activeWifiNetworks.remove(network)
+                            preferredWifiNetwork = activeWifiNetworks.keys.lastOrNull()
                             hasWifi = activeWifiNetworks.isNotEmpty()
-                            was && !hasWifi
+                            hasWifi
                         }
-                        if (changed && ::client.isInitialized) {
-                            client.onNetworkChanged(hasWifi = false)
+                        if (::client.isInitialized) {
+                            client.onNetworkChanged(hasWifi = remaining, networkSwitched = true)
                         }
                     }
                 },

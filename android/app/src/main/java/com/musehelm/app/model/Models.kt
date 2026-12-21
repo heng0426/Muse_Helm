@@ -383,12 +383,25 @@ data class ClipboardConfig(
 )
 
 @Immutable
+data class ClipboardPeerInfo(
+    val deviceKey: String,
+    val name: String,
+    val platform: String = "android", // "pc" | "android" | "web"
+    val online: Boolean = false,
+    val pushTo: Boolean = false,
+    val acceptFrom: Boolean = false,
+    val peerAcceptsMe: Boolean = false,
+    val peerPushesToMe: Boolean = false,
+)
+
+@Immutable
 data class ClipboardEntry(
     val id: String,
     val kind: String, // "text" | "image"
     val sha256: String,
     val sourceDeviceKey: String,
     val sourceDeviceName: String,
+    val deliveredTo: List<String> = emptyList(),
     val createdAt: Long,
     val byteSize: Int,
     val text: String? = null,
@@ -403,6 +416,18 @@ data class ClipboardEntry(
 data class ClipboardSyncState(
     val config: ClipboardConfig = ClipboardConfig(),
     val entries: List<ClipboardEntry> = emptyList(),
+    val peers: List<ClipboardPeerInfo> = emptyList(),
+)
+
+@Immutable
+data class NetworkHintEvent(
+    val serverId: String = "",
+    val serverName: String = "",
+    val port: Int = 28910,
+    val lanIps: List<String> = emptyList(),
+    val tailscaleIp: String? = null,
+    val remoteUrl: String = "",
+    val usbReady: Boolean = false,
 )
 
 @Immutable
@@ -471,6 +496,8 @@ data class ConsoleSnapshot(
     val activePageId: String = "",
     val autoSwitchPages: Boolean = true,
     val availableDeviceLayouts: List<DeviceLayoutSummary> = emptyList(),
+    val lanIps: List<String> = emptyList(),
+    val tailscaleIp: String? = null,
     val volume: VolumeState = VolumeState(),
     val media: MediaState = MediaState(),
     val hud: HudStats = HudStats(),
@@ -738,16 +765,42 @@ object ProtocolParsers {
         )
     }
 
+    fun parseClipboardPeerInfo(obj: JSONObject?): ClipboardPeerInfo? {
+        if (obj == null) return null
+        val key = obj.optString("deviceKey")
+        if (key.isBlank()) return null
+        return ClipboardPeerInfo(
+            deviceKey = key,
+            name = obj.optString("name", key),
+            platform = obj.optString("platform", "android"),
+            online = obj.optBoolean("online", false),
+            pushTo = obj.optBoolean("pushTo", false),
+            acceptFrom = obj.optBoolean("acceptFrom", false),
+            peerAcceptsMe = obj.optBoolean("peerAcceptsMe", false),
+            peerPushesToMe = obj.optBoolean("peerPushesToMe", false),
+        )
+    }
+
     fun parseClipboardEntry(obj: JSONObject?): ClipboardEntry? {
         if (obj == null) return null
         val id = obj.optString("id")
         if (id.isBlank()) return null
+        val deliveredArr = obj.optJSONArray("deliveredTo")
+        val deliveredTo = buildList {
+            if (deliveredArr != null) {
+                for (i in 0 until deliveredArr.length()) {
+                    val s = deliveredArr.optString(i)
+                    if (s.isNotBlank()) add(s)
+                }
+            }
+        }
         return ClipboardEntry(
             id = id,
             kind = obj.optString("kind", "text"),
             sha256 = obj.optString("sha256"),
             sourceDeviceKey = obj.optString("sourceDeviceKey"),
             sourceDeviceName = obj.optString("sourceDeviceName"),
+            deliveredTo = deliveredTo,
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             byteSize = obj.optInt("byteSize", 0),
             text = if (obj.isNull("text")) null else obj.optString("text"),
@@ -769,9 +822,41 @@ object ProtocolParsers {
                 }
             }
         }
+        val peersArr = obj.optJSONArray("peers")
+        val peers = buildList {
+            if (peersArr != null) {
+                for (i in 0 until peersArr.length()) {
+                    parseClipboardPeerInfo(peersArr.optJSONObject(i))?.let { add(it) }
+                }
+            }
+        }
         return ClipboardSyncState(
             config = parseClipboardConfig(obj.optJSONObject("config")),
             entries = entries,
+            peers = peers,
+        )
+    }
+
+    fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotBlank()) add(s)
+            }
+        }
+    }
+
+    fun parseNetworkHint(obj: JSONObject?): NetworkHintEvent? {
+        if (obj == null) return null
+        return NetworkHintEvent(
+            serverId = obj.optString("serverId"),
+            serverName = obj.optString("serverName"),
+            port = obj.optInt("port", 28910),
+            lanIps = parseStringList(obj.optJSONArray("lanIps")),
+            tailscaleIp = if (obj.isNull("tailscaleIp")) null else obj.optString("tailscaleIp").ifBlank { null },
+            remoteUrl = obj.optString("remoteUrl"),
+            usbReady = obj.optBoolean("usbReady", false),
         )
     }
 
@@ -872,6 +957,8 @@ object ProtocolParsers {
             activePageId = resolvedActive,
             autoSwitchPages = obj.optBoolean("autoSwitchPages", true),
             availableDeviceLayouts = parseDeviceLayoutSummaries(obj.optJSONArray("availableDeviceLayouts")),
+            lanIps = parseStringList(obj.optJSONArray("lanIps")),
+            tailscaleIp = if (obj.isNull("tailscaleIp")) null else obj.optString("tailscaleIp").ifBlank { null },
             volume = parseVolume(obj.optJSONObject("volume")),
             media = parseMedia(obj.optJSONObject("media")),
             hud = parseHud(obj.optJSONObject("hud")),

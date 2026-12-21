@@ -579,14 +579,23 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             val res = client.pairWithCode(host, port, code, clientKey = prefs.clientKey)
             _pairingBusy.value = false
             res.onSuccess { (token, serverName, _) ->
-                prefs.host = host
+                if (EndpointResolver.isLanHost(host)) {
+                    prefs.host = host
+                    prefs.recordLanHosts(listOf(host))
+                } else if (EndpointResolver.isTailscaleHost(host) && cleanRemote.isBlank()) {
+                    prefs.remoteUrl = EndpointResolver.normalizeRemoteUrl(host, defaultPort = port)
+                    _remoteUrl.value = prefs.remoteUrl
+                }
                 prefs.port = port
-                prefs.remoteUrl = cleanRemote
-                _remoteUrl.value = cleanRemote
+                if (cleanRemote.isNotBlank()) {
+                    prefs.remoteUrl = cleanRemote
+                    _remoteUrl.value = cleanRemote
+                }
+                prefs.serverId = ""
                 prefs.token = token
                 prefs.serverName = serverName
                 promptedNewPcServerId = null
-                client.connect(host, port, cleanRemote, token)
+                client.connect(prefs.host, port, prefs.remoteUrl, token)
                 onSuccess()
             }.onFailure { err ->
                 _pairError.value = "配对失败：${err.message ?: "请检查局域网连接与配对码"}"
@@ -636,17 +645,17 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
                 val res = client.pairWithCode(candidateHost, parsed.port, parsed.code, clientKey = prefs.clientKey)
                 if (res.isSuccess) {
                     val (token, serverName, _) = res.getOrThrow()
-                    val savedHost = if (candidateHost == cleanRemote) prefs.host else candidateHost
-                    prefs.host = savedHost
+                    prefs.recordLanHosts(parsed.ips)
                     prefs.port = parsed.port
                     if (cleanRemote.isNotBlank()) {
                         prefs.remoteUrl = cleanRemote
                         _remoteUrl.value = cleanRemote
                     }
+                    prefs.serverId = ""
                     prefs.token = token
                     prefs.serverName = serverName
                     promptedNewPcServerId = null
-                    client.connect(savedHost, parsed.port, prefs.remoteUrl, token)
+                    client.connect(prefs.host, parsed.port, prefs.remoteUrl, token)
                     _pairingBusy.value = false
                     onSuccess()
                     return@launch
@@ -792,12 +801,33 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onHostResumed(activityContext: Context) {
+        appRuntime.isAppInForeground = true
         updater.onHostResumed(activityContext)
         clipboardSync.onForegroundAttach()
+        if (client.connectionState.value == ConnectionState.CONNECTED &&
+            EndpointResolver.transportRank(client.transportMode.value) > EndpointResolver.transportRank(TransportMode.USB)
+        ) {
+            client.probeAndUpgradeNow()
+        }
     }
 
     fun onHostPaused() {
+        appRuntime.isAppInForeground = false
         clipboardSync.onForegroundDetach()
+    }
+
+    fun optimizeConnectionLink() {
+        noteUserInteraction()
+        haptics.buttonClick()
+        client.probeAndUpgradeNow { msg ->
+            showBanner(msg, BannerLevel.INFO, 2400L)
+        }
+    }
+
+    fun setClipboardRoute(peerKey: String, pushTo: Boolean? = null, acceptFrom: Boolean? = null) {
+        noteUserInteraction()
+        haptics.buttonClick()
+        client.setClipboardRoute(peerKey, pushTo, acceptFrom)
     }
 
     fun onHostWindowFocused() {

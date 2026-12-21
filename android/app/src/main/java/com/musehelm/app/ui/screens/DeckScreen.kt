@@ -69,6 +69,7 @@ fun DeckScreen(
 
     val connState by vm.client.connectionState.collectAsState()
     val transportMode by vm.client.transportMode.collectAsState()
+    val activeEndpoint by vm.client.activeEndpoint.collectAsState()
     val rttMs by vm.client.rttMs.collectAsState()
     val snap by vm.client.snapshot.collectAsState()
     val clipLocalEnabled by vm.clipboardSync.localEnabled.collectAsState()
@@ -321,21 +322,18 @@ fun DeckScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = !isLandscape),
                                 )
-                                if (connState == ConnectionState.CONNECTED &&
-                                    (transportMode == TransportMode.TAILSCALE || transportMode == TransportMode.REMOTE_WSS)
-                                ) {
+                                if (connState == ConnectionState.CONNECTED && transportMode != TransportMode.DISCONNECTED) {
+                                    val (linkIcon, linkDesc, linkTint) = when (transportMode) {
+                                        TransportMode.USB -> Triple(Icons.Rounded.Usb, "USB 直连", p.accentPrimary)
+                                        TransportMode.LAN -> Triple(Icons.Rounded.Wifi, "局域网 Wi-Fi", p.accentMint)
+                                        TransportMode.TAILSCALE -> Triple(Icons.Rounded.Hub, "Tailscale 直连", p.accentMint)
+                                        TransportMode.REMOTE_WSS -> Triple(Icons.Rounded.CloudDone, "远程加密连接", p.accentCoral)
+                                        TransportMode.DISCONNECTED -> Triple(Icons.Rounded.WifiOff, "未连接", p.inkMuted)
+                                    }
                                     Icon(
-                                        imageVector = if (transportMode == TransportMode.TAILSCALE) {
-                                            Icons.Rounded.Hub
-                                        } else {
-                                            Icons.Rounded.CloudDone
-                                        },
-                                        contentDescription = if (transportMode == TransportMode.TAILSCALE) {
-                                            "Tailscale 直连"
-                                        } else {
-                                            "远程加密连接"
-                                        },
-                                        tint = p.accentMint,
+                                        imageVector = linkIcon,
+                                        contentDescription = linkDesc,
+                                        tint = linkTint,
                                         modifier = Modifier.size(13.dp),
                                     )
                                 }
@@ -648,6 +646,7 @@ fun DeckScreen(
                 connected = connState == ConnectionState.CONNECTED,
                 serverConfig = snap.clipboard.config,
                 entries = snap.clipboard.entries,
+                peers = snap.clipboard.peers,
                 localEnabled = clipLocalEnabled,
                 autoReceive = clipAutoReceive,
                 autoPushForeground = clipAutoPushFg,
@@ -660,6 +659,9 @@ fun DeckScreen(
                 onToggleAutoReceive = { vm.clipboardSync.setAutoReceive(it) },
                 onToggleAutoPushForeground = { vm.clipboardSync.setAutoPushForeground(it) },
                 onToggleSyncImages = { vm.clipboardSync.setSyncImages(it) },
+                onSetPeerRoute = { peerKey, pushTo, acceptFrom ->
+                    vm.setClipboardRoute(peerKey, pushTo, acceptFrom)
+                },
                 onEnableServerClipboard = { vm.enableServerClipboard() },
                 onPushPhoneClipboard = { vm.pushPhoneClipboardNow() },
                 onCopyToPhone = { vm.copyClipboardEntryToPhone(it) },
@@ -720,10 +722,15 @@ fun DeckScreen(
                 initialPort = vm.prefs.port,
                 initialRemoteUrl = remoteUrl,
                 hasPairedToken = vm.prefs.token.isNotBlank(),
+                connectionState = connState,
+                transportMode = transportMode,
+                activeEndpointLabel = activeEndpoint?.label,
+                rttMs = rttMs,
                 discovered = discovered,
                 scanning = scanning,
                 pairingBusy = pairingBusy,
                 errorText = pairError,
+                onOptimizeLink = { vm.optimizeConnectionLink() },
                 onScanLan = { vm.scanLanHosts() },
                 onOpenQrScanner = {
                     showConnect = false

@@ -12,6 +12,8 @@ export interface PairedDevice {
   id: string;
   clientKey: string;
   name: string;
+  modelName?: string;
+  customName?: string | null;
   platform: DevicePlatform;
   token?: string;
   pairedAt: string;
@@ -159,6 +161,22 @@ export interface ProxyConfig {
 
 export type ClipboardEntryKind = 'text' | 'image';
 
+export interface ClipboardNodeRoute {
+  pushTargets: string[];
+  acceptSources: string[];
+}
+
+export interface ClipboardPeerInfo {
+  deviceKey: string;
+  name: string;
+  platform: 'pc' | DevicePlatform;
+  online: boolean;
+  pushTo: boolean;
+  acceptFrom: boolean;
+  peerAcceptsMe: boolean;
+  peerPushesToMe: boolean;
+}
+
 export interface ClipboardConfig {
   enabled: boolean;
   autoPushPc: boolean;
@@ -166,6 +184,7 @@ export interface ClipboardConfig {
   syncImages: boolean;
   maxImageMb: number;
   maxHistory: number;
+  routes?: Record<string, ClipboardNodeRoute>;
 }
 
 export interface ClipboardEntry {
@@ -174,6 +193,7 @@ export interface ClipboardEntry {
   sha256: string;
   sourceDeviceKey: string;
   sourceDeviceName: string;
+  deliveredTo: string[];
   createdAt: number;
   byteSize: number;
   text?: string | null;
@@ -187,6 +207,7 @@ export interface ClipboardEntry {
 export interface ClipboardSyncState {
   config: ClipboardConfig;
   entries: ClipboardEntry[];
+  peers: ClipboardPeerInfo[];
 }
 
 export type FileTransferDirection = 'pc_to_phone' | 'phone_to_pc';
@@ -255,6 +276,7 @@ export interface AppConfig {
   allowLanWebhook: boolean;
   webhookToken: string;
   adbPath: string;
+  autoUsbTunnel?: boolean;
   remoteUrl: string;
   blockRemotePairing: boolean;
   proxy: ProxyConfig;

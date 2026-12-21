@@ -1,5 +1,6 @@
 package com.musehelm.app.network
 
+import android.net.Network
 import android.os.Build
 import com.musehelm.app.model.*
 import kotlinx.coroutines.*
@@ -24,20 +25,31 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.net.SocketFactory
 
 /** Forces TCP_NODELAY on every socket so 120Hz trackpad/mouse frames never stall in Nagle buffers. */
-private class NoDelaySocketFactory : SocketFactory() {
-    private val delegate = getDefault()
+private class NoDelaySocketFactory(
+    private val delegateProvider: () -> SocketFactory = { getDefault() },
+) : SocketFactory() {
+    private val fallback = getDefault()
 
     private fun Socket.tune(): Socket = apply {
         runCatching { tcpNoDelay = true }
     }
 
-    override fun createSocket(): Socket = delegate.createSocket().tune()
-    override fun createSocket(host: String?, port: Int): Socket = delegate.createSocket(host, port).tune()
+    private inline fun createWithFallback(block: (SocketFactory) -> Socket): Socket {
+        val preferred = runCatching { delegateProvider() }.getOrElse { fallback }
+        return runCatching { block(preferred) }
+            .getOrElse { block(fallback) }
+            .tune()
+    }
+
+    override fun createSocket(): Socket = createWithFallback { it.createSocket() }
+    override fun createSocket(host: String?, port: Int): Socket =
+        createWithFallback { it.createSocket(host, port) }
     override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
-        delegate.createSocket(host, port, localHost, localPort).tune()
-    override fun createSocket(host: InetAddress?, port: Int): Socket = delegate.createSocket(host, port).tune()
+        createWithFallback { it.createSocket(host, port, localHost, localPort) }
+    override fun createSocket(host: InetAddress?, port: Int): Socket =
+        createWithFallback { it.createSocket(host, port) }
     override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
-        delegate.createSocket(address, port, localAddress, localPort).tune()
+        createWithFallback { it.createSocket(address, port, localAddress, localPort) }
 }
 
 class MuseHelmClient(
@@ -45,6 +57,19 @@ class MuseHelmClient(
     private val clientKeyProvider: () -> String,
     private val screenInfoProvider: () -> DeviceScreenInfo?,
     private val preferRemoteProvider: () -> Boolean = { false },
+    private val lanHostsProvider: () -> List<String> = { emptyList() },
+    private val tailscaleIpProvider: () -> String = { "" },
+    private val serverIdProvider: () -> String = { "" },
+    private val wifiNetworkProvider: () -> Network? = { null },
+    private val hasWifiProvider: () -> Boolean = { true },
+    private val isForegroundProvider: () -> Boolean = { false },
+    private val isInteractiveBusyProvider: () -> Boolean = { false },
+    private val onNetworkHintObserved: (
+        lanIps: List<String>,
+        tailscaleIp: String?,
+        serverId: String,
+        serverName: String,
+    ) -> Unit = { _, _, _, _ -> },
 ) {
     private val client = OkHttpClient.Builder()
         .socketFactory(NoDelaySocketFactory())
@@ -53,8 +78,13 @@ class MuseHelmClient(
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
+    private val usbWsClient = client.newBuilder()
+        .connectTimeout(450, TimeUnit.MILLISECONDS)
+        .build()
+
     private val lanWsClient = client.newBuilder()
-        .connectTimeout(1000, TimeUnit.MILLISECONDS)
+        .socketFactory(NoDelaySocketFactory { wifiNetworkProvider()?.socketFactory ?: SocketFactory.getDefault() })
+        .connectTimeout(1100, TimeUnit.MILLISECONDS)
         .build()
 
     private val tailscaleWsClient = client.newBuilder()
@@ -63,6 +93,22 @@ class MuseHelmClient(
 
     private val remoteWsClient = client.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    private val probeBaseClient = OkHttpClient.Builder()
+        .connectTimeout(900, TimeUnit.MILLISECONDS)
+        .readTimeout(900, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val usbProbeClient = probeBaseClient.newBuilder()
+        .connectTimeout(350, TimeUnit.MILLISECONDS)
+        .readTimeout(450, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val lanProbeClient = probeBaseClient.newBuilder()
+        .socketFactory(NoDelaySocketFactory { wifiNetworkProvider()?.socketFactory ?: SocketFactory.getDefault() })
+        .connectTimeout(850, TimeUnit.MILLISECONDS)
+        .readTimeout(900, TimeUnit.MILLISECONDS)
         .build()
 
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -128,7 +174,10 @@ class MuseHelmClient(
     private var shouldReconnect = false
     private var reconnectJob: Job? = null
     private var pingJob: Job? = null
-    private var lanProbeJob: Job? = null
+    private var upgradeProbeJob: Job? = null
+    private var periodicUpgradeJob: Job? = null
+    @Volatile
+    private var lastServerActivityMs: Long = 0L
     private var backoffMs = 350L
     private val seqCounter = AtomicInteger(1)
 
@@ -192,11 +241,31 @@ class MuseHelmClient(
         }
     }
 
+    private fun buildCurrentPlan(preferRemote: Boolean = preferRemoteProvider()): List<ServerEndpoint> {
+        return EndpointResolver.buildPlan(
+            host = currentHost,
+            port = currentPort,
+            remoteUrl = currentRemoteUrl,
+            lanHosts = lanHostsProvider(),
+            tailscaleIp = tailscaleIpProvider(),
+            includeUsb = true,
+            preferRemote = preferRemote,
+        )
+    }
+
     fun connect(host: String, port: Int, remoteUrl: String, token: String) {
         val h = host.trim()
         val r = EndpointResolver.normalizeRemoteUrl(remoteUrl, defaultPort = port)
         val t = token.trim()
-        val plan = EndpointResolver.buildPlan(h, port, r, preferRemote = preferRemoteProvider())
+        val plan = EndpointResolver.buildPlan(
+            host = h,
+            port = port,
+            remoteUrl = r,
+            lanHosts = lanHostsProvider(),
+            tailscaleIp = tailscaleIpProvider(),
+            includeUsb = true,
+            preferRemote = preferRemoteProvider(),
+        )
         if (plan.isEmpty() || t.isBlank()) return
         synchronized(socketLock) {
             val sameTarget = currentHost == h && currentPort == port && currentRemoteUrl == r && currentToken == t
@@ -224,7 +293,8 @@ class MuseHelmClient(
             shouldReconnect = false
             reconnectJob?.cancel()
             pingJob?.cancel()
-            lanProbeJob?.cancel()
+            upgradeProbeJob?.cancel()
+            periodicUpgradeJob?.cancel()
             stickyEndpoint = null
             stickyRetriesLeft = 0
             old = ws
@@ -242,12 +312,7 @@ class MuseHelmClient(
             if (!shouldReconnect || currentToken.isBlank()) return
             val cur = _connectionState.value
             if (ws != null && (cur == ConnectionState.CONNECTED || cur == ConnectionState.CONNECTING)) return
-            endpointPlan = EndpointResolver.buildPlan(
-                currentHost,
-                currentPort,
-                currentRemoteUrl,
-                preferRemote = !preferLan && preferRemoteProvider(),
-            )
+            endpointPlan = buildCurrentPlan(preferRemote = !preferLan && preferRemoteProvider())
             if (endpointPlan.isEmpty()) return
             if (preferLan) {
                 endpointIndex = 0
@@ -268,26 +333,22 @@ class MuseHelmClient(
     }
 
     /**
-     * Reacts to Wi-Fi <-> Cellular transitions without disrupting stable Tailscale sessions on foreign Wi-Fi.
+     * Reacts to any Wi-Fi appearance, IP/DHCP change, roaming, or Wi-Fi <-> Cellular transition.
+     * Never swallowed when `hasWifi` was already true: roaming from foreign Wi-Fi to home Wi-Fi
+     * always schedules stepped escalation probes (`600ms -> 2s -> 5s`).
      */
-    fun onNetworkChanged(hasWifi: Boolean) {
+    fun onNetworkChanged(hasWifi: Boolean, networkSwitched: Boolean = true) {
         var shouldOpenImmediately = false
-        var lanToProbe: ServerEndpoint? = null
+        var shouldProbeUpgrade = false
         synchronized(socketLock) {
             if (!shouldReconnect || currentToken.isBlank()) return
-            lanProbeJob?.cancel()
-            endpointPlan = EndpointResolver.buildPlan(
-                currentHost,
-                currentPort,
-                currentRemoteUrl,
-                preferRemote = !hasWifi,
-            )
+            upgradeProbeJob?.cancel()
+            endpointPlan = buildCurrentPlan(preferRemote = !hasWifi)
             if (endpointPlan.isEmpty()) return
 
             val curState = _connectionState.value
             val curTransport = _transportMode.value
             if (!hasWifi) {
-                // Left Wi-Fi for cellular: switch off unreachable LAN immediately to Tailscale / Remote
                 if (curTransport == TransportMode.LAN || curState != ConnectionState.CONNECTED) {
                     stickyEndpoint = null
                     stickyRetriesLeft = 0
@@ -295,17 +356,12 @@ class MuseHelmClient(
                     backoffMs = 350L
                     shouldOpenImmediately = true
                 }
-            } else {
-                // Joined Wi-Fi: if currently on Tailscale/Remote, probe LAN quietly before switching back
-                if (curState == ConnectionState.CONNECTED &&
-                    (curTransport == TransportMode.TAILSCALE || curTransport == TransportMode.REMOTE_WSS)
-                ) {
-                    lanToProbe = endpointPlan.firstOrNull { it.transport == TransportMode.LAN }
-                } else if (curState != ConnectionState.CONNECTED) {
-                    endpointIndex = 0
-                    backoffMs = 350L
-                    shouldOpenImmediately = true
-                }
+            } else if (curState != ConnectionState.CONNECTED) {
+                endpointIndex = 0
+                backoffMs = 350L
+                shouldOpenImmediately = true
+            } else if (networkSwitched && EndpointResolver.transportRank(curTransport) > EndpointResolver.transportRank(TransportMode.USB)) {
+                shouldProbeUpgrade = true
             }
         }
 
@@ -313,20 +369,88 @@ class MuseHelmClient(
             openSocket()
             return
         }
+        if (shouldProbeUpgrade) {
+            scheduleSteppedUpgradeProbe(longArrayOf(600L, 2000L, 5000L))
+        }
+    }
 
-        val probeTarget = lanToProbe ?: return
-        lanProbeJob = scope.launch(Dispatchers.IO) {
-            delay(450L)
-            if (!isActive || !shouldReconnect) return@launch
-            if (probeTcpReachable(probeTarget, timeoutMs = 650)) {
+    /** User-triggered immediate link optimization from ConnectBottomSheet. */
+    fun probeAndUpgradeNow(onResult: (String) -> Unit = {}) {
+        if (currentToken.isBlank()) {
+            onResult("尚未配对电脑")
+            return
+        }
+        if (_connectionState.value != ConnectionState.CONNECTED) {
+            reconnectNow(preferLan = hasWifiProvider())
+            onResult("正在按最高优先级重新连接...")
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val upgraded = tryUpgradeToHigherTier()
+            withContext(Dispatchers.Main) {
+                if (upgraded != null) {
+                    onResult("已切换至 ${EndpointResolver.transportDisplayName(upgraded.transport)}")
+                } else {
+                    onResult("当前已是最优链路（${EndpointResolver.transportDisplayName(_transportMode.value)}）")
+                }
+            }
+        }
+    }
+
+    private fun scheduleSteppedUpgradeProbe(delaysMs: LongArray) {
+        upgradeProbeJob?.cancel()
+        upgradeProbeJob = scope.launch(Dispatchers.IO) {
+            for (waitMs in delaysMs) {
+                delay(waitMs)
+                if (!isActive || !shouldReconnect) return@launch
+                if (_connectionState.value != ConnectionState.CONNECTED) return@launch
+                val upgraded = tryUpgradeToHigherTier()
+                if (upgraded != null) return@launch
+            }
+        }
+    }
+
+    private fun startPeriodicUpgradeLoop() {
+        periodicUpgradeJob?.cancel()
+        periodicUpgradeJob = scope.launch(Dispatchers.IO) {
+            while (isActive && shouldReconnect && _connectionState.value == ConnectionState.CONNECTED) {
+                val curRank = EndpointResolver.transportRank(_transportMode.value)
+                if (curRank <= EndpointResolver.transportRank(TransportMode.USB)) {
+                    delay(15_000L)
+                    continue
+                }
+                val intervalMs = if (isForegroundProvider()) 15_000L else 60_000L
+                delay(intervalMs)
+                if (!isActive || !shouldReconnect || _connectionState.value != ConnectionState.CONNECTED) break
+                tryUpgradeToHigherTier()
+            }
+        }
+    }
+
+    private fun tryUpgradeToHigherTier(): ServerEndpoint? {
+        if (!shouldReconnect || _connectionState.value != ConnectionState.CONNECTED) return null
+        if (isInteractiveBusyProvider()) return null
+        val curTransport = _transportMode.value
+        val curRank = EndpointResolver.transportRank(curTransport)
+        if (curRank <= EndpointResolver.transportRank(TransportMode.USB)) return null
+
+        val freshPlan = buildCurrentPlan(preferRemote = !hasWifiProvider())
+        val candidates = freshPlan.filter { EndpointResolver.transportRank(it.transport) < curRank }
+        if (candidates.isEmpty()) return null
+
+        val expectedServerId = serverIdProvider()
+        for (candidate in candidates) {
+            if (isInteractiveBusyProvider()) return null
+            if (probeEndpointIdentity(candidate, expectedServerId)) {
                 var switched = false
                 synchronized(socketLock) {
                     if (shouldReconnect &&
                         _connectionState.value == ConnectionState.CONNECTED &&
-                        (_transportMode.value == TransportMode.TAILSCALE || _transportMode.value == TransportMode.REMOTE_WSS)
+                        EndpointResolver.transportRank(candidate.transport) < EndpointResolver.transportRank(_transportMode.value)
                     ) {
+                        endpointPlan = freshPlan
                         val idx = endpointPlan.indexOfFirst {
-                            it.httpBaseUrl.equals(probeTarget.httpBaseUrl, ignoreCase = true)
+                            it.httpBaseUrl.equals(candidate.httpBaseUrl, ignoreCase = true)
                         }
                         if (idx >= 0) {
                             stickyEndpoint = null
@@ -337,32 +461,61 @@ class MuseHelmClient(
                         }
                     }
                 }
-                if (switched) openSocket()
+                if (switched) {
+                    openSocket()
+                    return candidate
+                }
             }
         }
+        return null
     }
 
-    private fun probeTcpReachable(endpoint: ServerEndpoint, timeoutMs: Int): Boolean {
-        val uri = runCatching { URI(endpoint.httpBaseUrl) }.getOrNull() ?: return false
-        val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
-        val port = if (uri.port > 0) uri.port else if (uri.scheme.equals("https", true)) 443 else 80
+    /**
+     * Verifies `/api/info` reachability AND `serverId` match (prevents falsely switching to a
+     * different PC sharing the same `192.168.x.x` address on office/hotel Wi-Fi).
+     */
+    private fun probeEndpointIdentity(endpoint: ServerEndpoint, expectedServerId: String): Boolean {
+        val probeClient = when (endpoint.transport) {
+            TransportMode.USB -> usbProbeClient
+            TransportMode.LAN -> lanProbeClient
+            else -> probeBaseClient
+        }
+        val req = Request.Builder()
+            .url(endpoint.httpUrl("/api/info"))
+            .header("Cache-Control", "no-store")
+            .get()
+            .build()
         return runCatching {
-            Socket().use { sock ->
-                sock.connect(InetSocketAddress(host, port), timeoutMs)
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body?.string().orEmpty()
+                val json = JSONObject(body)
+                if (!json.has("protocolVersion")) return@use false
+                val remoteServerId = json.optString("serverId")
+                if (expectedServerId.isNotBlank() && remoteServerId.isNotBlank() && remoteServerId != expectedServerId) {
+                    return@use false
+                }
+                val lanIps = ProtocolParsers.parseStringList(json.optJSONArray("ips"))
+                val tsIp = if (json.isNull("tailscaleIp")) null else json.optString("tailscaleIp").ifBlank { null }
+                val srvName = json.optString("name")
+                onNetworkHintObserved(lanIps, tsIp, remoteServerId, srvName)
+                true
             }
-            true
         }.getOrDefault(false)
     }
 
     /**
-     * Ordered HTTP endpoint list shared by ClipboardSyncManager and AppUpdateController:
-     * prioritizes the live connected endpoint, otherwise respects current Wi-Fi vs cellular preference.
+     * Ordered HTTP endpoint list shared by ClipboardSyncManager, FileTransferManager, and AppUpdateController:
+     * prioritizes the live connected endpoint, otherwise respects full USB > LAN > Tailscale > Remote order.
      */
     fun orderedEndpointsForHttp(host: String, port: Int, remoteUrl: String): List<ServerEndpoint> {
         val plan = EndpointResolver.buildPlan(
             host = host,
             port = port,
             remoteUrl = remoteUrl,
+            lanHosts = lanHostsProvider(),
+            tailscaleIp = tailscaleIpProvider(),
+            includeUsb = true,
             preferRemote = preferRemoteProvider(),
         )
         val active = if (_connectionState.value == ConnectionState.CONNECTED) _activeEndpoint.value else null
@@ -430,9 +583,11 @@ class MuseHelmClient(
             val idx = endpointIndex.coerceIn(0, endpointPlan.lastIndex)
             targetEndpoint = endpointPlan[idx]
             chosenClient = when (targetEndpoint.transport) {
-                TransportMode.REMOTE_WSS -> remoteWsClient
+                TransportMode.USB -> usbWsClient
+                TransportMode.LAN -> lanWsClient
                 TransportMode.TAILSCALE -> tailscaleWsClient
-                else -> lanWsClient
+                TransportMode.REMOTE_WSS -> remoteWsClient
+                TransportMode.DISCONNECTED -> lanWsClient
             }
 
             _connectionState.value = if (_connectionState.value == ConnectionState.RECONNECTING) {
@@ -470,12 +625,15 @@ class MuseHelmClient(
                         _activeEndpoint.value = targetEndpoint
                         _transportMode.value = targetEndpoint.transport
                         _connectionState.value = ConnectionState.CONNECTED
+                        lastServerActivityMs = System.currentTimeMillis()
                         sendHello()
                         startPingLoop(targetEndpoint.transport)
+                        startPeriodicUpgradeLoop()
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if (webSocket !== ws) return
+                        lastServerActivityMs = System.currentTimeMillis()
                         handleServerJson(text)
                     }
 
@@ -529,8 +687,25 @@ class MuseHelmClient(
             TransportMode.TAILSCALE -> 5_000L
             else -> 3_000L
         }
+        val timeoutMs = when (transport) {
+            TransportMode.REMOTE_WSS -> 45_000L
+            TransportMode.TAILSCALE -> 16_000L
+            else -> 9_500L
+        }
         pingJob = scope.launch(Dispatchers.IO) {
             while (isActive && _connectionState.value == ConnectionState.CONNECTED) {
+                val idleMs = System.currentTimeMillis() - lastServerActivityMs
+                if (lastServerActivityMs > 0L && idleMs > timeoutMs) {
+                    val stale = synchronized(socketLock) {
+                        val s = ws
+                        ws = null
+                        s
+                    }
+                    stale?.cancel()
+                    _transportMode.value = TransportMode.DISCONNECTED
+                    scheduleReconnect(advanceEndpoint = true)
+                    break
+                }
                 sendJson("ping", JSONObject().put("clientTs", System.currentTimeMillis()))
                 delay(intervalMs)
             }
@@ -544,12 +719,7 @@ class MuseHelmClient(
         }
         _connectionState.value = ConnectionState.RECONNECTING
         val wait: Long = synchronized(socketLock) {
-            val freshPlan = EndpointResolver.buildPlan(
-                currentHost,
-                currentPort,
-                currentRemoteUrl,
-                preferRemote = preferRemoteProvider(),
-            )
+            val freshPlan = buildCurrentPlan(preferRemote = preferRemoteProvider())
             if (freshPlan.isNotEmpty()) {
                 val prevEndpoint = endpointPlan.getOrNull(endpointIndex)
                 endpointPlan = freshPlan
@@ -617,6 +787,12 @@ class MuseHelmClient(
             "state.snapshot" -> {
                 val incoming = ProtocolParsers.parseSnapshot(payload)
                 _snapshot.value = incoming
+                onNetworkHintObserved(
+                    incoming.lanIps,
+                    incoming.tailscaleIp,
+                    incoming.serverId,
+                    incoming.serverName,
+                )
                 _layoutSyncEvents.tryEmit(
                     LayoutSyncEvent(
                         serverId = incoming.serverId,
@@ -628,6 +804,24 @@ class MuseHelmClient(
                         snapshot = incoming,
                     ),
                 )
+            }
+            "network.hint" -> {
+                val hint = ProtocolParsers.parseNetworkHint(payload) ?: return
+                onNetworkHintObserved(
+                    hint.lanIps,
+                    hint.tailscaleIp,
+                    hint.serverId,
+                    hint.serverName,
+                )
+                val curRank = EndpointResolver.transportRank(_transportMode.value)
+                if (hint.usbReady && curRank > EndpointResolver.transportRank(TransportMode.USB)) {
+                    scheduleSteppedUpgradeProbe(longArrayOf(80L, 600L))
+                } else if (hasWifiProvider() &&
+                    hint.lanIps.isNotEmpty() &&
+                    curRank > EndpointResolver.transportRank(TransportMode.LAN)
+                ) {
+                    scheduleSteppedUpgradeProbe(longArrayOf(250L, 1500L))
+                }
             }
             "layout.updated" -> {
                 val cur = _snapshot.value
@@ -1038,7 +1232,11 @@ class MuseHelmClient(
         val merged = buildList {
             add(entry)
             cur.clipboard.entries.forEach { existing ->
-                if (existing.id != entry.id && !(existing.kind == entry.kind && existing.sha256 == entry.sha256)) {
+                val sameItem = existing.id == entry.id ||
+                    (existing.kind == entry.kind &&
+                        existing.sha256 == entry.sha256 &&
+                        existing.sourceDeviceKey == entry.sourceDeviceKey)
+                if (!sameItem) {
                     add(existing)
                 }
             }
@@ -1066,6 +1264,17 @@ class MuseHelmClient(
 
     fun clearClipboardHistory() {
         sendJson("clipboard.clear")
+    }
+
+    fun setClipboardRoute(peerKey: String, pushTo: Boolean? = null, acceptFrom: Boolean? = null) {
+        sendJson(
+            "clipboard.set_route",
+            JSONObject().apply {
+                put("peerKey", peerKey)
+                if (pushTo != null) put("pushTo", pushTo)
+                if (acceptFrom != null) put("acceptFrom", acceptFrom)
+            },
+        )
     }
 
     fun setClipboardConfig(

@@ -1,17 +1,21 @@
 import { useState } from 'react';
 import {
   BellRing,
+  Check,
   Cpu,
   Globe,
   Network,
+  Pencil,
   RefreshCw,
   ShieldAlert,
   Smartphone,
   Trash2,
   Usb,
   Wifi,
+  X,
 } from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type {
   AdbTunnelResult,
@@ -61,6 +65,7 @@ interface ConnectViewProps {
   data: DashboardPayload;
   onRotateCode: () => Promise<void>;
   onRevokeDevice: (deviceId: string) => Promise<void>;
+  onRenameDevice: (deviceId: string, customName: string | null) => Promise<void>;
   onEnableAdb: () => Promise<AdbTunnelResult>;
   onTestNotify: () => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
@@ -70,6 +75,7 @@ export function ConnectView({
   data,
   onRotateCode,
   onRevokeDevice,
+  onRenameDevice,
   onEnableAdb,
   onTestNotify,
   onRelaunchAdmin,
@@ -77,6 +83,23 @@ export function ConnectView({
   const [rotating, setRotating] = useState(false);
   const [adbBusy, setAdbBusy] = useState(false);
   const [notifyBusy, setNotifyBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState('');
+  const [renaming, setRenaming] = useState(false);
+
+  const commitRename = async (deviceId: string) => {
+    setRenaming(true);
+    try {
+      const trimmed = draftName.trim();
+      await onRenameDevice(deviceId, trimmed.length > 0 ? trimmed : null);
+      setEditingId(null);
+      setDraftName('');
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setRenaming(false);
+    }
+  };
 
   const handleRotate = async () => {
     setRotating(true);
@@ -294,43 +317,105 @@ export function ConnectView({
           </div>
         ) : (
           <div className="mt-3 divide-y divide-[var(--hairline)]">
-            {data.devices.map((dev) => (
-              <div key={dev.id} className="flex items-center justify-between py-2.5">
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`h-2.5 w-2.5 rounded-full ${
-                      dev.online ? 'bg-emerald-500' : 'bg-slate-400'
-                    }`}
-                  />
-                  <div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
-                      <span>{dev.name}</span>
-                      <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
-                        {dev.platform === 'android' ? 'Android' : 'Web'}
-                      </span>
-                      {dev.online && renderTransportBadge(dev.transport, dev.platform)}
-                    </div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                      {dev.online && dev.peerIp ? (
-                        <>
-                          <span className="font-mono text-[var(--text-secondary)]">{dev.peerIp}</span>
-                          <span className="mx-1.5 opacity-50">·</span>
-                        </>
-                      ) : null}
-                      最近活跃：{new Date(dev.lastSeenAt).toLocaleString()}
+            {data.devices.map((dev) => {
+              const isEditing = editingId === dev.id;
+              return (
+                <div key={dev.id} className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span
+                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                        dev.online ? 'bg-emerald-500' : 'bg-slate-400'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      {isEditing ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="w-52 max-w-full">
+                            <GlassInput
+                              size="sm"
+                              autoFocus
+                              value={draftName}
+                              onValueChange={setDraftName}
+                              placeholder={dev.modelName || dev.name}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void commitRename(dev.id);
+                                if (e.key === 'Escape') {
+                                  setEditingId(null);
+                                  setDraftName('');
+                                }
+                              }}
+                            />
+                          </div>
+                          <GlassButton
+                            size="sm"
+                            disabled={renaming}
+                            aria-label="保存名称"
+                            onClick={() => void commitRename(dev.id)}
+                            icon={<Check className="text-emerald-500" />}
+                          />
+                          <GlassButton
+                            size="sm"
+                            disabled={renaming}
+                            aria-label="取消改名"
+                            onClick={() => {
+                              setEditingId(null);
+                              setDraftName('');
+                            }}
+                            icon={<X />}
+                          />
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium">
+                          <span>{dev.name}</span>
+                          <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                            {dev.platform === 'android' ? 'Android' : 'Web'}
+                          </span>
+                          {dev.online && renderTransportBadge(dev.transport, dev.platform)}
+                        </div>
+                      )}
+                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        {dev.customName && dev.modelName && dev.modelName !== dev.name ? (
+                          <>
+                            <span>{dev.modelName}</span>
+                            <span className="mx-1.5 opacity-50">·</span>
+                          </>
+                        ) : null}
+                        {dev.online && dev.peerIp ? (
+                          <>
+                            <span className="font-mono text-[var(--text-secondary)]">
+                              {dev.peerIp}
+                            </span>
+                            <span className="mx-1.5 opacity-50">·</span>
+                          </>
+                        ) : null}
+                        最近活跃：{new Date(dev.lastSeenAt).toLocaleString()}
+                      </div>
                     </div>
                   </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!isEditing && (
+                      <GlassButton
+                        size="sm"
+                        aria-label="修改设备名称"
+                        onClick={() => {
+                          setEditingId(dev.id);
+                          setDraftName(dev.customName ?? dev.name);
+                        }}
+                        icon={<Pencil />}
+                      />
+                    )}
+                    <GlassButton
+                      size="sm"
+                      onClick={() => void onRevokeDevice(dev.id)}
+                      icon={<Trash2 className="text-rose-500" />}
+                      iconPosition="start"
+                    >
+                      移除
+                    </GlassButton>
+                  </div>
                 </div>
-                <GlassButton
-                  size="sm"
-                  onClick={() => void onRevokeDevice(dev.id)}
-                  icon={<Trash2 className="text-rose-500" />}
-                  iconPosition="start"
-                >
-                  移除
-                </GlassButton>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

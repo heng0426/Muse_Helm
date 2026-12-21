@@ -195,6 +195,93 @@ pub fn start_background_watchers(state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_millis(1000)).await;
         }
     });
+
+    // 3. Network IP change broadcaster + zero-subprocess TCP ADB USB auto-tunnel watcher
+    let st_net = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut last_ips = crate::discovery::list_local_ips();
+        let mut last_usb_serials: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut last_port = st_net.config.read().unwrap().port;
+        let mut did_initial_boot = false;
+
+        loop {
+            let (auto_usb, adb_path, port) = {
+                let cfg = st_net.config.read().unwrap();
+                (cfg.auto_usb_tunnel, cfg.adb_path.clone(), cfg.port)
+            };
+
+            let mut broadcast_hint = false;
+            let mut usb_ready = !last_usb_serials.is_empty();
+
+            if auto_usb && !did_initial_boot {
+                did_initial_boot = true;
+                let adb_clone = adb_path.clone();
+                if let Ok(res) = tokio::task::spawn_blocking(move || {
+                    crate::discovery::enable_adb_reverse(&adb_clone, port)
+                })
+                .await
+                {
+                    if res.ok {
+                        last_usb_serials = res.devices.into_iter().collect();
+                        usb_ready = true;
+                        broadcast_hint = true;
+                    }
+                }
+            } else if auto_usb {
+                let port_changed = port != last_port;
+                let seen_snapshot = last_usb_serials.clone();
+                let check_res = tokio::task::spawn_blocking(move || {
+                    let serials = crate::discovery::list_adb_devices_tcp(Duration::from_millis(180))?;
+                    let mut newly_ready = false;
+                    for serial in &serials {
+                        if port_changed || !seen_snapshot.contains(serial) {
+                            if crate::discovery::enable_adb_reverse_for_serial_tcp(
+                                serial,
+                                port,
+                                Duration::from_millis(600),
+                            )
+                            .is_ok()
+                            {
+                                newly_ready = true;
+                            }
+                        }
+                    }
+                    Some((serials, newly_ready))
+                })
+                .await
+                .ok()
+                .flatten();
+
+                if let Some((serials, newly_ready)) = check_res {
+                    last_usb_serials = serials.into_iter().collect();
+                    usb_ready = !last_usb_serials.is_empty();
+                    if newly_ready {
+                        broadcast_hint = true;
+                    }
+                } else {
+                    last_usb_serials.clear();
+                    usb_ready = false;
+                }
+            } else {
+                last_usb_serials.clear();
+                usb_ready = false;
+            }
+            last_port = port;
+
+            let cur_ips = crate::discovery::list_local_ips();
+            if cur_ips != last_ips {
+                last_ips = cur_ips;
+                broadcast_hint = true;
+            }
+
+            if broadcast_hint {
+                let hint = crate::discovery::network_endpoints_hint_payload(&st_net, usb_ready);
+                st_net.broadcast_event("network.hint", hint);
+            }
+
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    });
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.3.0";
+pub const APP_VERSION: &str = "2.4.0";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -30,10 +30,48 @@ pub struct PairedDevice {
     #[serde(default)]
     pub client_key: String,
     pub name: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
     pub platform: DevicePlatform,
     pub token: String,
     pub paired_at: String,
     pub last_seen_at: String,
+}
+
+impl PairedDevice {
+    pub fn effective_key(&self) -> String {
+        if self.client_key.trim().is_empty() {
+            format!("dev-{}", self.id)
+        } else {
+            self.client_key.clone()
+        }
+    }
+
+    pub fn effective_model_name(&self) -> &str {
+        if !self.model_name.trim().is_empty() {
+            &self.model_name
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn effective_display_name(&self) -> String {
+        self.custom_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let m = self.effective_model_name().trim();
+                if m.is_empty() {
+                    "未命名设备".to_string()
+                } else {
+                    m.to_string()
+                }
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -51,6 +89,10 @@ pub struct PairedDevicePublic {
     pub id: String,
     pub client_key: String,
     pub name: String,
+    #[serde(default)]
+    pub model_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
     pub platform: DevicePlatform,
     pub paired_at: String,
     pub last_seen_at: String,
@@ -192,6 +234,15 @@ impl Default for ProxyConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardNodeRoute {
+    #[serde(default)]
+    pub push_targets: Vec<String>,
+    #[serde(default)]
+    pub accept_sources: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardConfig {
@@ -207,6 +258,8 @@ pub struct ClipboardConfig {
     pub max_image_mb: u32,
     #[serde(default = "default_max_clipboard_history")]
     pub max_history: usize,
+    #[serde(default)]
+    pub routes: BTreeMap<String, ClipboardNodeRoute>,
 }
 
 fn default_max_image_mb() -> u32 {
@@ -226,6 +279,7 @@ impl Default for ClipboardConfig {
             sync_images: true,
             max_image_mb: default_max_image_mb(),
             max_history: default_max_clipboard_history(),
+            routes: BTreeMap::new(),
         }
     }
 }
@@ -401,6 +455,8 @@ pub struct AppConfig {
     pub allow_lan_webhook: bool,
     pub webhook_token: String,
     pub adb_path: String,
+    #[serde(default = "default_true")]
+    pub auto_usb_tunnel: bool,
     #[serde(default)]
     pub remote_url: String,
     #[serde(default = "default_true")]
@@ -437,6 +493,7 @@ impl Default for AppConfig {
             allow_lan_webhook: false,
             webhook_token: Uuid::new_v4().simple().to_string(),
             adb_path: r"D:\Develop\Android\Sdk\platform-tools\adb.exe".to_string(),
+            auto_usb_tunnel: true,
             remote_url: String::new(),
             block_remote_pairing: true,
             proxy: ProxyConfig::default(),
@@ -568,6 +625,20 @@ pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
             cfg.macro_groups = default_macro_groups();
             touched = true;
         }
+        for dev in &mut cfg.paired_devices {
+            if dev.model_name.trim().is_empty() {
+                dev.model_name = dev.name.clone();
+                touched = true;
+            }
+            let display = dev.effective_display_name();
+            if dev.name != display {
+                dev.name = display;
+                touched = true;
+            }
+        }
+        if crate::clipboard::ensure_clipboard_routes(&mut cfg) {
+            touched = true;
+        }
         return Ok((cfg, touched));
     }
 
@@ -646,6 +717,7 @@ pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
         } else {
             legacy.adb_path
         },
+        auto_usb_tunnel: true,
         remote_url: String::new(),
         block_remote_pairing: true,
         proxy: legacy.proxy,
@@ -657,6 +729,15 @@ pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
         device_layouts: BTreeMap::new(),
         asr: legacy.asr,
     };
+
+    let mut migrated = migrated;
+    for dev in &mut migrated.paired_devices {
+        if dev.model_name.trim().is_empty() {
+            dev.model_name = dev.name.clone();
+        }
+        dev.name = dev.effective_display_name();
+    }
+    crate::clipboard::ensure_clipboard_routes(&mut migrated);
 
     Ok((migrated, true))
 }

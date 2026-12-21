@@ -324,6 +324,11 @@ export function App() {
                   await fetchState();
                   toast.success('已撤销设备授权');
                 }}
+                onRenameDevice={async (deviceId, customName) => {
+                  await invoke('rename_paired_device', { deviceId, customName });
+                  await fetchState();
+                  toast.success(customName?.trim() ? '已更新设备名称' : '已恢复设备默认名称');
+                }}
                 onEnableAdb={async () => invoke<AdbTunnelResult>('trigger_adb_tunnel')}
                 onTestNotify={async () => {
                   await invoke('test_notify_phone', {
@@ -370,6 +375,14 @@ export function App() {
                     clipboard={data.clipboard}
                     onSaveConfig={async (next: ClipboardConfig) => {
                       await invoke('save_clipboard_config', { clipboardCfg: next });
+                      await fetchState();
+                    }}
+                    onSetRoute={async (peerKey, patch) => {
+                      await invoke('clipboard_set_route', {
+                        peerKey,
+                        pushTo: patch.pushTo ?? null,
+                        acceptFrom: patch.acceptFrom ?? null,
+                      });
                       await fetchState();
                     }}
                     onPushCurrent={async () => {

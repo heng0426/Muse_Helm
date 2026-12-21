@@ -1,10 +1,10 @@
-use crate::config::{config_root_dir, ClipboardConfig};
+use crate::config::{config_root_dir, AppConfig, ClipboardConfig, ClipboardNodeRoute, DevicePlatform};
 use crate::state::AppState;
 use base64::Engine;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -31,6 +31,8 @@ pub struct ClipboardEntry {
     pub sha256: String,
     pub source_device_key: String,
     pub source_device_name: String,
+    #[serde(default)]
+    pub delivered_to: Vec<String>,
     pub created_at: i64,
     pub byte_size: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,9 +48,276 @@ pub struct ClipboardEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ClipboardPeerInfo {
+    pub device_key: String,
+    pub name: String,
+    pub platform: String,
+    pub online: bool,
+    pub push_to: bool,
+    pub accept_from: bool,
+    pub peer_accepts_me: bool,
+    pub peer_pushes_to_me: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClipboardSyncState {
     pub config: ClipboardConfig,
     pub entries: Vec<ClipboardEntry>,
+    #[serde(default)]
+    pub peers: Vec<ClipboardPeerInfo>,
+}
+
+fn push_unique(list: &mut Vec<String>, key: &str) -> bool {
+    if list.iter().any(|k| k == key) {
+        false
+    } else {
+        list.push(key.to_string());
+        true
+    }
+}
+
+/// Ensures PC and every paired device have an explicit routing entry in `cfg.clipboard.routes`.
+/// Default policy:
+/// - Phones default to push_targets=["__pc__"], accept_sources=["__pc__"] (never cross-overwrite each other).
+/// - PC defaults to accepting all paired phones, and pushing ONLY to the first paired phone on initial setup.
+pub fn ensure_clipboard_routes(cfg: &mut AppConfig) -> bool {
+    let mut changed = false;
+    let pc_existed = cfg.clipboard.routes.contains_key(PC_SOURCE_DEVICE_KEY);
+    if !pc_existed {
+        cfg.clipboard
+            .routes
+            .insert(PC_SOURCE_DEVICE_KEY.to_string(), ClipboardNodeRoute::default());
+        changed = true;
+    }
+
+    let valid_keys: Vec<String> = cfg.paired_devices.iter().map(|d| d.effective_key()).collect();
+    let valid_set: HashSet<&str> = valid_keys.iter().map(String::as_str).collect();
+
+    for (idx, key) in valid_keys.iter().enumerate() {
+        let is_new_node = !cfg.clipboard.routes.contains_key(key);
+        if is_new_node {
+            cfg.clipboard.routes.insert(
+                key.clone(),
+                ClipboardNodeRoute {
+                    push_targets: vec![PC_SOURCE_DEVICE_KEY.to_string()],
+                    accept_sources: vec![PC_SOURCE_DEVICE_KEY.to_string()],
+                },
+            );
+            changed = true;
+            if let Some(pc_route) = cfg.clipboard.routes.get_mut(PC_SOURCE_DEVICE_KEY) {
+                if push_unique(&mut pc_route.accept_sources, key) {
+                    changed = true;
+                }
+                // Only auto-check the very first phone on initial migration when PC route didn't exist yet.
+                if !pc_existed && idx == 0 && push_unique(&mut pc_route.push_targets, key) {
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    // Prune stale device keys that are no longer paired.
+    let before_len = cfg.clipboard.routes.len();
+    cfg.clipboard
+        .routes
+        .retain(|k, _| k == PC_SOURCE_DEVICE_KEY || valid_set.contains(k.as_str()));
+    if cfg.clipboard.routes.len() != before_len {
+        changed = true;
+    }
+    for route in cfg.clipboard.routes.values_mut() {
+        let p_before = route.push_targets.len();
+        route
+            .push_targets
+            .retain(|k| k == PC_SOURCE_DEVICE_KEY || valid_set.contains(k.as_str()));
+        if route.push_targets.len() != p_before {
+            changed = true;
+        }
+        let a_before = route.accept_sources.len();
+        route
+            .accept_sources
+            .retain(|k| k == PC_SOURCE_DEVICE_KEY || valid_set.contains(k.as_str()));
+        if route.accept_sources.len() != a_before {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Initializes routing for a newly paired device while preserving existing devices' rules.
+/// `is_first_device` should be true only when `paired_devices.len() == 1` after upsert.
+pub fn init_route_for_new_device(cfg: &mut AppConfig, device_key: &str, is_first_device: bool) {
+    cfg.clipboard
+        .routes
+        .entry(PC_SOURCE_DEVICE_KEY.to_string())
+        .or_default();
+    if !cfg.clipboard.routes.contains_key(device_key) {
+        cfg.clipboard.routes.insert(
+            device_key.to_string(),
+            ClipboardNodeRoute {
+                push_targets: vec![PC_SOURCE_DEVICE_KEY.to_string()],
+                accept_sources: vec![PC_SOURCE_DEVICE_KEY.to_string()],
+            },
+        );
+        if let Some(pc_route) = cfg.clipboard.routes.get_mut(PC_SOURCE_DEVICE_KEY) {
+            push_unique(&mut pc_route.accept_sources, device_key);
+            if is_first_device {
+                push_unique(&mut pc_route.push_targets, device_key);
+            }
+        }
+    }
+}
+
+pub fn remove_device_from_routes(cfg: &mut AppConfig, device_key: &str) {
+    cfg.clipboard.routes.remove(device_key);
+    for route in cfg.clipboard.routes.values_mut() {
+        route.push_targets.retain(|k| k != device_key);
+        route.accept_sources.retain(|k| k != device_key);
+    }
+}
+
+pub fn set_node_route(
+    cfg: &mut AppConfig,
+    owner_key: &str,
+    peer_key: &str,
+    push_to: Option<bool>,
+    accept_from: Option<bool>,
+) -> Result<(), String> {
+    if peer_key.trim().is_empty() || peer_key == owner_key {
+        return Err("无效的对端设备".to_string());
+    }
+    let peer_exists = peer_key == PC_SOURCE_DEVICE_KEY
+        || cfg.paired_devices.iter().any(|d| d.effective_key() == peer_key);
+    if !peer_exists {
+        return Err("目标设备不存在或已移除".to_string());
+    }
+    ensure_clipboard_routes(cfg);
+    let route = cfg
+        .clipboard
+        .routes
+        .entry(owner_key.to_string())
+        .or_default();
+    if let Some(want_push) = push_to {
+        if want_push {
+            push_unique(&mut route.push_targets, peer_key);
+        } else {
+            route.push_targets.retain(|k| k != peer_key);
+        }
+    }
+    if let Some(want_accept) = accept_from {
+        if want_accept {
+            push_unique(&mut route.accept_sources, peer_key);
+        } else {
+            route.accept_sources.retain(|k| k != peer_key);
+        }
+    }
+    Ok(())
+}
+
+pub fn is_channel_open(
+    routes: &BTreeMap<String, ClipboardNodeRoute>,
+    from_key: &str,
+    to_key: &str,
+) -> bool {
+    if from_key == to_key {
+        return false;
+    }
+    let pushes = routes
+        .get(from_key)
+        .map(|r| r.push_targets.iter().any(|k| k == to_key))
+        .unwrap_or(false);
+    let accepts = routes
+        .get(to_key)
+        .map(|r| r.accept_sources.iter().any(|k| k == from_key))
+        .unwrap_or(false);
+    pushes && accepts
+}
+
+pub fn resolve_delivered_targets(cfg: &AppConfig, from_key: &str) -> Vec<String> {
+    let mut targets: Vec<String> = cfg
+        .clipboard
+        .routes
+        .keys()
+        .filter(|to_key| is_channel_open(&cfg.clipboard.routes, from_key, to_key))
+        .cloned()
+        .collect();
+    targets.sort();
+    targets
+}
+
+pub fn entry_visible_to(entry: &ClipboardEntry, viewer_key: &str) -> bool {
+    entry.source_device_key == viewer_key || entry.delivered_to.iter().any(|k| k == viewer_key)
+}
+
+pub fn build_peer_infos(
+    cfg: &AppConfig,
+    online_keys: &HashSet<String>,
+    viewer_key: &str,
+) -> Vec<ClipboardPeerInfo> {
+    let routes = &cfg.clipboard.routes;
+    let viewer_route = routes.get(viewer_key);
+    let mut peers = Vec::new();
+
+    if viewer_key != PC_SOURCE_DEVICE_KEY {
+        let pc_route = routes.get(PC_SOURCE_DEVICE_KEY);
+        peers.push(ClipboardPeerInfo {
+            device_key: PC_SOURCE_DEVICE_KEY.to_string(),
+            name: cfg.server_name.clone(),
+            platform: "pc".to_string(),
+            online: true,
+            push_to: viewer_route
+                .map(|r| r.push_targets.iter().any(|k| k == PC_SOURCE_DEVICE_KEY))
+                .unwrap_or(false),
+            accept_from: viewer_route
+                .map(|r| r.accept_sources.iter().any(|k| k == PC_SOURCE_DEVICE_KEY))
+                .unwrap_or(false),
+            peer_accepts_me: pc_route
+                .map(|r| r.accept_sources.iter().any(|k| k == viewer_key))
+                .unwrap_or(false),
+            peer_pushes_to_me: pc_route
+                .map(|r| r.push_targets.iter().any(|k| k == viewer_key))
+                .unwrap_or(false),
+        });
+    }
+
+    for dev in &cfg.paired_devices {
+        let key = dev.effective_key();
+        if key == viewer_key {
+            continue;
+        }
+        let peer_route = routes.get(&key);
+        let platform = match dev.platform {
+            DevicePlatform::Android => "android",
+            DevicePlatform::Web => "web",
+        };
+        peers.push(ClipboardPeerInfo {
+            device_key: key.clone(),
+            name: dev.effective_display_name(),
+            platform: platform.to_string(),
+            online: online_keys.contains(&key),
+            push_to: viewer_route
+                .map(|r| r.push_targets.iter().any(|k| k == &key))
+                .unwrap_or(false),
+            accept_from: viewer_route
+                .map(|r| r.accept_sources.iter().any(|k| k == &key))
+                .unwrap_or(false),
+            peer_accepts_me: peer_route
+                .map(|r| r.accept_sources.iter().any(|k| k == viewer_key))
+                .unwrap_or(false),
+            peer_pushes_to_me: peer_route
+                .map(|r| r.push_targets.iter().any(|k| k == viewer_key))
+                .unwrap_or(false),
+        });
+    }
+
+    peers.sort_by(|a, b| {
+        let a_pc = a.device_key == PC_SOURCE_DEVICE_KEY;
+        let b_pc = b.device_key == PC_SOURCE_DEVICE_KEY;
+        b_pc.cmp(&a_pc)
+            .then_with(|| b.online.cmp(&a.online))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    peers
 }
 
 #[derive(Debug, Clone)]
@@ -92,8 +361,12 @@ impl ClipboardStore {
         }
     }
 
-    pub fn snapshot_entries(&self) -> Vec<ClipboardEntry> {
-        self.entries.iter().cloned().collect()
+    pub fn snapshot_entries_for_viewer(&self, viewer_key: &str) -> Vec<ClipboardEntry> {
+        self.entries
+            .iter()
+            .filter(|e| entry_visible_to(e, viewer_key))
+            .cloned()
+            .collect()
     }
 
     pub fn get(&self, id: &str) -> Option<ClipboardEntry> {
@@ -150,16 +423,17 @@ impl ClipboardStore {
     ) -> Result<ClipboardEntry, String> {
         let cap = max_history.clamp(5, 100);
 
-        // Deduplicate by sha256 + kind: promote existing item to top while refreshing metadata
-        if let Some(pos) = self
-            .entries
-            .iter()
-            .position(|e| e.kind == entry.kind && e.sha256 == entry.sha256)
-        {
+        // Deduplicate by sha256 + kind + source_device_key so visibility never bleeds across sources
+        if let Some(pos) = self.entries.iter().position(|e| {
+            e.kind == entry.kind
+                && e.sha256 == entry.sha256
+                && e.source_device_key == entry.source_device_key
+        }) {
             let mut existing = self.entries.remove(pos).unwrap();
             existing.created_at = entry.created_at;
             existing.source_device_key = entry.source_device_key;
             existing.source_device_name = entry.source_device_name;
+            existing.delivered_to = entry.delivered_to;
             if existing.has_blob && !blob_file_path(&existing.id, &existing.kind).is_file() {
                 if let Some(bytes) = blob_bytes {
                     write_blob_file(&existing.id, &existing.kind, bytes)?;
@@ -185,6 +459,7 @@ impl ClipboardStore {
         Ok(entry)
     }
 
+    #[cfg(test)]
     pub fn delete_entry(&mut self, id: &str) -> bool {
         if let Some(pos) = self.entries.iter().position(|e| e.id == id) {
             if let Some(removed) = self.entries.remove(pos) {
@@ -197,11 +472,47 @@ impl ClipboardStore {
         }
     }
 
-    pub fn clear(&mut self) {
-        for item in self.entries.drain(..) {
-            remove_blob_file(&item.id, &item.kind);
+    pub fn delete_entry_for_viewer(&mut self, id: &str, viewer_key: &str) -> bool {
+        let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        if self.entries[pos].source_device_key == viewer_key {
+            if let Some(removed) = self.entries.remove(pos) {
+                remove_blob_file(&removed.id, &removed.kind);
+            }
+            self.persist();
+            return true;
         }
-        self.persist();
+        let before = self.entries[pos].delivered_to.len();
+        self.entries[pos].delivered_to.retain(|k| k != viewer_key);
+        if self.entries[pos].delivered_to.len() != before {
+            self.persist();
+            return true;
+        }
+        false
+    }
+
+    pub fn clear_for_viewer(&mut self, viewer_key: &str) -> bool {
+        let mut changed = false;
+        let mut kept = VecDeque::with_capacity(self.entries.len());
+        while let Some(mut item) = self.entries.pop_front() {
+            if item.source_device_key == viewer_key {
+                remove_blob_file(&item.id, &item.kind);
+                changed = true;
+            } else {
+                let before = item.delivered_to.len();
+                item.delivered_to.retain(|k| k != viewer_key);
+                if item.delivered_to.len() != before {
+                    changed = true;
+                }
+                kept.push_back(item);
+            }
+        }
+        self.entries = kept;
+        if changed {
+            self.persist();
+        }
+        changed
     }
 
     pub fn trim_to(&mut self, max_history: usize) {
@@ -353,6 +664,13 @@ pub fn ingest_text(
         ));
     }
 
+    let (max_history, delivered_to) = {
+        let cfg = state.config.read().unwrap();
+        (
+            cfg.clipboard.max_history,
+            resolve_delivered_targets(&cfg, source_device_key),
+        )
+    };
     let hash = sha256_hex(bytes);
     let has_blob = bytes.len() > INLINE_TEXT_LIMIT_BYTES;
     let inline_text = if has_blob { None } else { Some(text.clone()) };
@@ -362,6 +680,7 @@ pub fn ingest_text(
         sha256: hash.clone(),
         source_device_key: source_device_key.to_string(),
         source_device_name: source_device_name.to_string(),
+        delivered_to: delivered_to.clone(),
         created_at: Utc::now().timestamp_millis(),
         byte_size: bytes.len(),
         text: inline_text,
@@ -372,7 +691,6 @@ pub fn ingest_text(
         has_blob,
     };
 
-    let max_history = state.config.read().unwrap().clipboard.max_history;
     let saved = {
         let mut store = state.clipboard.lock().unwrap();
         store.upsert_entry(
@@ -382,7 +700,9 @@ pub fn ingest_text(
         )?
     };
 
-    if apply_to_pc {
+    let pc_allowed = source_device_key == PC_SOURCE_DEVICE_KEY
+        || delivered_to.iter().any(|k| k == PC_SOURCE_DEVICE_KEY);
+    if apply_to_pc && pc_allowed {
         write_text_to_windows_clipboard_suppressed(state, &text, &hash)?;
     }
 
@@ -400,7 +720,13 @@ pub fn ingest_image_png(
     apply_to_pc: bool,
     broadcast_apply: bool,
 ) -> Result<ClipboardEntry, String> {
-    let cfg = state.config.read().unwrap().clipboard.clone();
+    let (cfg, delivered_to) = {
+        let app_cfg = state.config.read().unwrap();
+        (
+            app_cfg.clipboard.clone(),
+            resolve_delivered_targets(&app_cfg, source_device_key),
+        )
+    };
     let max_bytes = (cfg.max_image_mb.clamp(1, 25) as usize) * 1024 * 1024;
     if png_bytes.is_empty() {
         return Err("图片数据为空".to_string());
@@ -422,6 +748,7 @@ pub fn ingest_image_png(
         sha256: hash.clone(),
         source_device_key: source_device_key.to_string(),
         source_device_name: source_device_name.to_string(),
+        delivered_to: delivered_to.clone(),
         created_at: Utc::now().timestamp_millis(),
         byte_size: png_bytes.len(),
         text: None,
@@ -437,7 +764,9 @@ pub fn ingest_image_png(
         store.upsert_entry(entry, Some(&png_bytes), cfg.max_history)?
     };
 
-    if apply_to_pc {
+    let pc_allowed = source_device_key == PC_SOURCE_DEVICE_KEY
+        || delivered_to.iter().any(|k| k == PC_SOURCE_DEVICE_KEY);
+    if apply_to_pc && pc_allowed {
         write_png_to_windows_clipboard_suppressed(state, &png_bytes, &hash)?;
     }
 
@@ -458,6 +787,9 @@ pub fn reapply_entry(
             .get(id)
             .ok_or_else(|| "找不到对应的剪贴板历史条目".to_string())?
     };
+    if !entry_visible_to(&existing, source_device_key) {
+        return Err("无权操作该剪贴板历史条目".to_string());
+    }
 
     match existing.kind {
         ClipboardEntryKind::Text => {
@@ -513,22 +845,35 @@ pub fn push_current_pc_clipboard(state: &Arc<AppState>) -> Result<ClipboardEntry
 }
 
 pub fn broadcast_clipboard_item(state: &AppState, entry: &ClipboardEntry, apply: bool) {
-    state.broadcast_event(
-        "clipboard.item",
-        serde_json::json!({
-            "entry": entry,
-            "apply": apply,
-        }),
-    );
-    state.emit_ui_event("clipboard-updated");
+    let online_keys = state.online_device_keys();
+    for key in online_keys {
+        let is_target = entry.delivered_to.iter().any(|k| k == &key);
+        let is_source = entry.source_device_key == key;
+        if is_target || is_source {
+            state.send_to_device(
+                &key,
+                "clipboard.item",
+                serde_json::json!({
+                    "entry": entry,
+                    "apply": apply && is_target && !is_source,
+                }),
+            );
+        }
+    }
+    if entry_visible_to(entry, PC_SOURCE_DEVICE_KEY) {
+        state.emit_ui_event("clipboard-updated");
+    }
 }
 
 pub fn broadcast_clipboard_state(state: &AppState) {
-    let payload = state.clipboard_sync_state();
-    state.broadcast_event(
-        "clipboard.state",
-        serde_json::to_value(&payload).unwrap_or_default(),
-    );
+    for key in state.online_device_keys() {
+        let payload = state.clipboard_sync_state_for_viewer(&key);
+        state.send_to_device(
+            &key,
+            "clipboard.state",
+            serde_json::to_value(&payload).unwrap_or_default(),
+        );
+    }
     state.emit_ui_event("clipboard-updated");
 }
 
@@ -1360,5 +1705,68 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn clipboard_routing_requires_push_and_accept_handshake_and_isolates_visibility() {
+        let mut cfg = AppConfig::default();
+        cfg.paired_devices.push(crate::config::PairedDevice {
+            id: "d1".into(),
+            client_key: "and-a".into(),
+            name: "Phone A".into(),
+            model_name: "Phone A".into(),
+            custom_name: None,
+            platform: DevicePlatform::Android,
+            token: "t1".into(),
+            paired_at: "t".into(),
+            last_seen_at: "t".into(),
+        });
+        cfg.paired_devices.push(crate::config::PairedDevice {
+            id: "d2".into(),
+            client_key: "and-b".into(),
+            name: "Phone B".into(),
+            model_name: "Phone B".into(),
+            custom_name: None,
+            platform: DevicePlatform::Android,
+            token: "t2".into(),
+            paired_at: "t".into(),
+            last_seen_at: "t".into(),
+        });
+        assert!(ensure_clipboard_routes(&mut cfg));
+        // Initial policy: PC pushes only to first phone, accepts both; phones only talk to PC.
+        assert_eq!(resolve_delivered_targets(&cfg, PC_SOURCE_DEVICE_KEY), vec!["and-a"]);
+        assert_eq!(resolve_delivered_targets(&cfg, "and-a"), vec![PC_SOURCE_DEVICE_KEY]);
+        assert_eq!(resolve_delivered_targets(&cfg, "and-b"), vec![PC_SOURCE_DEVICE_KEY]);
+
+        // A pushes to B alone without B accepting -> blocked
+        set_node_route(&mut cfg, "and-a", "and-b", Some(true), None).unwrap();
+        assert!(!is_channel_open(&cfg.clipboard.routes, "and-a", "and-b"));
+        // Now B accepts A -> open!
+        set_node_route(&mut cfg, "and-b", "and-a", None, Some(true)).unwrap();
+        assert!(is_channel_open(&cfg.clipboard.routes, "and-a", "and-b"));
+        // Turn off A -> PC, verify A only delivers to B (PC invisible)
+        set_node_route(&mut cfg, "and-a", PC_SOURCE_DEVICE_KEY, Some(false), None).unwrap();
+        let targets = resolve_delivered_targets(&cfg, "and-a");
+        assert_eq!(targets, vec!["and-b"]);
+
+        let entry = ClipboardEntry {
+            id: "e1".into(),
+            kind: ClipboardEntryKind::Text,
+            sha256: "abc".into(),
+            source_device_key: "and-a".into(),
+            source_device_name: "Phone A".into(),
+            delivered_to: targets,
+            created_at: 0,
+            byte_size: 3,
+            text: Some("secret".into()),
+            preview: "secret".into(),
+            mime_type: "text/plain; charset=utf-8".into(),
+            width: None,
+            height: None,
+            has_blob: false,
+        };
+        assert!(entry_visible_to(&entry, "and-a"));
+        assert!(entry_visible_to(&entry, "and-b"));
+        assert!(!entry_visible_to(&entry, PC_SOURCE_DEVICE_KEY));
     }
 }
