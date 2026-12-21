@@ -2,12 +2,26 @@ package com.musehelm.app.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
@@ -28,6 +42,10 @@ import androidx.compose.ui.unit.sp
 import com.musehelm.app.files.FileTransferManager
 import com.musehelm.app.files.FileTransferRow
 import com.musehelm.app.model.FileTransferConfig
+import com.musehelm.app.ui.components.CapsuleTabItem
+import com.musehelm.app.ui.components.CompactCircleIconButton
+import com.musehelm.app.ui.components.SlidingCapsuleBar
+import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 
 @Composable
@@ -35,6 +53,7 @@ fun ColumnScope.FileTransferTabContent(
     connected: Boolean,
     config: FileTransferConfig,
     rows: List<FileTransferRow>,
+    showOptions: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleAutoOffer: (Boolean) -> Unit,
     onChangeThresholdMb: (Int) -> Unit,
@@ -43,14 +62,15 @@ fun ColumnScope.FileTransferTabContent(
     onRejectItem: (String) -> Unit,
     onCancelItem: (String) -> Unit,
     onDeleteItem: (String) -> Unit,
-    onClearHistory: () -> Unit,
+    onRequestClearHistory: () -> Unit,
     onOpenFile: (FileTransferRow) -> Unit,
     onShareFile: (FileTransferRow) -> Unit,
     onSaveToGallery: (FileTransferRow) -> Unit,
     onLoadThumbnail: suspend (String) -> ImageBitmap?,
+    onOpenConnect: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
-    var showSettings by remember { mutableStateOf(false) }
+    val canTransferNow = connected && config.enabled
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
@@ -58,160 +78,173 @@ fun ColumnScope.FileTransferTabContent(
         if (uris.isNotEmpty()) onPickAndSendFiles(uris)
     }
 
-    if (connected && !config.enabled) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = p.accentCoral.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, p.accentCoral.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth(),
+    // Mutually exclusive status banner
+    val bannerState = when {
+        !connected -> 1
+        !config.enabled -> 2
+        else -> 0
+    }
+    AnimatedVisibility(
+        visible = bannerState != 0,
+        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
+        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+    ) {
+        when (bannerState) {
+            1 -> SheetStatusBanner(
+                icon = Icons.Rounded.LinkOff,
+                message = "尚未连接到电脑",
+                accent = p.accentCoral,
+                actionLabel = "去连接",
+                onAction = onOpenConnect,
+            )
+            2 -> SheetStatusBanner(
+                icon = Icons.Rounded.PauseCircleOutline,
+                message = "文件传输总开关已暂停",
+                accent = p.accentCoral,
+                actionLabel = "立即开启",
+                onAction = { onToggleEnabled(true) },
+            )
+        }
+    }
+
+    // Collapsible transfer options (master switch lives in unified Sheet Header)
+    AnimatedVisibility(
+        visible = canTransferNow && showOptions,
+        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
+        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+    ) {
+        val shape = RoundedCornerShape(18.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(p.deckSurface)
+                .border(1.dp, p.deckBorder, shape),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(bounded = true, color = p.accentPrimary),
+                        onClick = { onToggleAutoOffer(!config.autoOfferClipboardFiles) },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "电脑端文件传输总开关已暂停",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "电脑复制文件推送待收",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
                     color = p.inkPrimary,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
-                FilledTonalButton(
-                    onClick = { onToggleEnabled(true) },
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text("立即开启", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-
-    // Action bar
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Button(
-            onClick = { picker.launch(arrayOf("*/*")) },
-            enabled = config.enabled,
-            modifier = Modifier
-                .weight(1f)
-                .height(46.dp),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.UploadFile,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "选择文件发送到电脑",
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        FilledTonalIconButton(
-            onClick = { showSettings = !showSettings },
-            modifier = Modifier.size(46.dp),
-        ) {
-            Icon(
-                imageVector = if (showSettings) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
-                contentDescription = "传输选项",
-                tint = if (showSettings) p.accentPrimary else p.inkSecondary,
-            )
-        }
-        if (rows.isNotEmpty()) {
-            FilledTonalIconButton(
-                onClick = onClearHistory,
-                modifier = Modifier.size(46.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteSweep,
-                    contentDescription = "清空记录",
-                    tint = p.accentDanger,
+                Switch(
+                    checked = config.autoOfferClipboardFiles,
+                    onCheckedChange = onToggleAutoOffer,
                 )
             }
-        }
-    }
-
-    if (showSettings) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = p.deckSurface,
-            border = BorderStroke(1.dp, p.deckBorder),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                thickness = 0.8.dp,
+                color = p.deckBorder.copy(alpha = 0.55f),
+            )
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("总开关", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = p.inkPrimary)
-                    Switch(checked = config.enabled, onCheckedChange = onToggleEnabled)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        "电脑复制文件推送待收",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (config.enabled) p.inkPrimary else p.inkMuted,
-                    )
-                    Switch(
-                        checked = config.autoOfferClipboardFiles,
-                        enabled = config.enabled,
-                        onCheckedChange = onToggleAutoOffer,
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "拖拽自动接收阈值（LAN/USB）：${config.autoReceiveMaxMb} MB",
+                        text = "自动接收阈值（LAN / USB）",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = p.inkSecondary,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf(50, 100, 250, 500).forEach { mb ->
-                            val selected = config.autoReceiveMaxMb == mb
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onChangeThresholdMb(mb) },
-                                label = { Text("${mb}MB", fontSize = 11.5.sp) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+                    Text(
+                        text = "${config.autoReceiveMaxMb} MB",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = p.accentPrimary,
+                    )
                 }
+                val presetValues = listOf(50, 100, 250, 500)
+                val selectedMb = presetValues.minByOrNull { kotlin.math.abs(it - config.autoReceiveMaxMb) } ?: 100
+                SlidingCapsuleBar(
+                    items = presetValues.map { mb -> CapsuleTabItem(mb.toString(), "${mb}MB") },
+                    selectedId = selectedMb.toString(),
+                    onSelect = { id -> onChangeThresholdMb(id.toIntOrNull() ?: 100) },
+                    height = 36.dp,
+                    accentIndicator = true,
+                )
+            }
+        }
+    }
+
+    // Action bar: smoothly hidden when transfer is paused or disconnected
+    AnimatedVisibility(
+        visible = canTransferNow,
+        enter = expandVertically(ExpressiveMotion.morph()) + fadeIn(tween(180)),
+        exit = shrinkVertically(ExpressiveMotion.morph()) + fadeOut(tween(150)),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(
+                onClick = { picker.launch(arrayOf("*/*")) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.UploadFile,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "选择文件发送到电脑",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            AnimatedVisibility(
+                visible = rows.isNotEmpty(),
+                enter = expandHorizontally(ExpressiveMotion.snappy()) + fadeIn(tween(150)),
+                exit = shrinkHorizontally(ExpressiveMotion.snappy()) + fadeOut(tween(120)),
+            ) {
+                BoundedTonalSquareButton(
+                    icon = Icons.Rounded.DeleteSweep,
+                    contentDescription = "清空记录",
+                    tint = p.accentDanger,
+                    onClick = onRequestClearHistory,
+                )
             }
         }
     }
 
     if (rows.isEmpty()) {
-        Box(
+        SheetEmptyState(
+            icon = Icons.Rounded.UploadFile,
+            message = when {
+                !connected -> "连接电脑后即可互传文件"
+                !config.enabled -> "文件传输已暂停，开启右上角开关恢复"
+                else -> "电脑复制或拖入文件后显示在这里，也可点上方按钮发给电脑"
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "电脑复制或拖入文件后显示在这里，也可点上方按钮发给电脑",
-                fontSize = 13.sp,
-                color = p.inkMuted,
-            )
-        }
+        )
     } else {
         LazyColumn(
             modifier = Modifier
@@ -223,6 +256,7 @@ fun ColumnScope.FileTransferTabContent(
             items(rows, key = { it.id }) { row ->
                 FileTransferCard(
                     row = row,
+                    canTransferNow = canTransferNow,
                     onAccept = { onAcceptItem(row.id) },
                     onReject = { onRejectItem(row.id) },
                     onCancel = { onCancelItem(row.id) },
@@ -231,6 +265,7 @@ fun ColumnScope.FileTransferTabContent(
                     onShare = { onShareFile(row) },
                     onSaveToGallery = { onSaveToGallery(row) },
                     onLoadThumbnail = onLoadThumbnail,
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -240,6 +275,7 @@ fun ColumnScope.FileTransferTabContent(
 @Composable
 private fun FileTransferCard(
     row: FileTransferRow,
+    canTransferNow: Boolean,
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onCancel: () -> Unit,
@@ -248,6 +284,7 @@ private fun FileTransferCard(
     onShare: () -> Unit,
     onSaveToGallery: () -> Unit,
     onLoadThumbnail: suspend (String) -> ImageBitmap?,
+    modifier: Modifier = Modifier,
 ) {
     val p = LocalExpressivePalette.current
     var thumb by remember(row.id) { mutableStateOf<ImageBitmap?>(null) }
@@ -259,17 +296,18 @@ private fun FileTransferCard(
     }
 
     val isIncoming = row.direction == "pc_to_phone"
+    val isActiveTransfer = row.status == "downloading" || row.status == "uploading"
     val isMedia = row.mimeType.startsWith("image/") || row.mimeType.startsWith("video/")
-    val statusText = when (row.status) {
-        "pending" -> if (row.mode == "copy_offer") "待接收" else "待确认"
-        "queued" -> "待重连"
-        "downloading" -> "接收中"
-        "uploading" -> "发送中"
-        "completed" -> if (isIncoming) "已保存" else "已到电脑"
-        "rejected" -> "已忽略"
-        "expired" -> "已失效"
-        "failed" -> "失败/暂停"
-        else -> row.status
+    val (statusText, statusTint) = when (row.status) {
+        "pending" -> (if (row.mode == "copy_offer") "待接收" else "待确认") to p.accentPrimary
+        "queued" -> "待重连" to p.accentCoral
+        "downloading" -> "接收中" to p.accentSecondary
+        "uploading" -> "发送中" to p.accentPrimary
+        "completed" -> (if (isIncoming) "已保存" else "已到电脑") to p.accentMint
+        "rejected" -> "已忽略" to p.inkMuted
+        "expired" -> "已失效" to p.inkMuted
+        "failed" -> "已暂停" to p.accentCoral
+        else -> row.status to p.inkMuted
     }
     val modeLabel = when (row.mode) {
         "copy_offer" -> "复制待收"
@@ -280,11 +318,13 @@ private fun FileTransferCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = p.deckSurface,
-        border = BorderStroke(1.dp, p.deckBorder),
-        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, if (isActiveTransfer) statusTint.copy(alpha = 0.45f) else p.deckBorder),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier
+                .padding(12.dp)
+                .animateContentSize(ExpressiveMotion.snappy()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -299,13 +339,13 @@ private fun FileTransferCard(
                         contentDescription = row.fileName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(46.dp)
                             .clip(RoundedCornerShape(12.dp)),
                     )
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(46.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (isIncoming) p.accentPrimary.copy(alpha = 0.12f) else p.accentMint.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
@@ -324,7 +364,7 @@ private fun FileTransferCard(
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = row.fileName,
                         fontSize = 13.5.sp,
@@ -333,31 +373,59 @@ private fun FileTransferCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = "$modeLabel · $statusText · ${FileTransferManager.formatBytes(row.sizeBytes)}",
-                        fontSize = 11.5.sp,
-                        fontFamily = FontFamily.SansSerif,
-                        color = p.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(statusTint.copy(alpha = 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = statusText,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = statusTint,
+                            )
+                        }
+                        Text(
+                            text = "$modeLabel · ${FileTransferManager.formatBytes(row.sizeBytes)}",
+                            fontSize = 11.sp,
+                            color = p.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
-                IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
+                if (!isActiveTransfer) {
+                    CompactCircleIconButton(
+                        icon = Icons.Rounded.Close,
                         contentDescription = "删除记录",
-                        tint = p.inkMuted,
-                        modifier = Modifier.size(16.dp),
+                        size = 28.dp,
+                        iconSize = 15.dp,
+                        contentColor = p.inkMuted,
+                        onClick = onDelete,
                     )
                 }
             }
 
-            if (row.status == "downloading" || row.status == "uploading") {
-                val frac = if (row.sizeBytes > 0L) (row.bytesTransferred.toFloat() / row.sizeBytes.toFloat()).coerceIn(0f, 1f) else 0f
+            if (isActiveTransfer) {
+                val targetFrac = if (row.sizeBytes > 0L) {
+                    (row.bytesTransferred.toFloat() / row.sizeBytes.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val smoothFrac by animateFloatAsState(
+                    targetValue = targetFrac,
+                    animationSpec = tween(160),
+                    label = "fileTransferProgress",
+                )
                 if (row.sizeBytes > 0L) {
                     LinearProgressIndicator(
-                        progress = { frac },
+                        progress = { smoothFrac },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -387,12 +455,12 @@ private fun FileTransferCard(
                         onClick = onCancel,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        Text("取消", fontSize = 12.sp, color = p.accentDanger)
+                        Text("取消", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.accentDanger)
                     }
                 }
             }
 
-            row.error?.takeIf { it.isNotBlank() && row.status != "downloading" && row.status != "uploading" }?.let { err ->
+            row.error?.takeIf { it.isNotBlank() && !isActiveTransfer }?.let { err ->
                 Text(
                     text = err,
                     fontSize = 11.5.sp,
@@ -405,15 +473,17 @@ private fun FileTransferCard(
             when {
                 isIncoming && row.status == "pending" -> {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = onAccept,
-                            modifier = Modifier.weight(1f).height(36.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("接收", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        if (canTransferNow) {
+                            Button(
+                                onClick = onAccept,
+                                modifier = Modifier.weight(1f).height(36.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("接收", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                         OutlinedButton(
                             onClick = onReject,
@@ -425,7 +495,7 @@ private fun FileTransferCard(
                         }
                     }
                 }
-                isIncoming && row.status == "failed" -> {
+                isIncoming && row.status == "failed" && canTransferNow -> {
                     val resumePct = if (row.sizeBytes > 0L && row.bytesTransferred > 0L) {
                         " (${((row.bytesTransferred * 100L) / row.sizeBytes).toInt()}%)"
                     } else {

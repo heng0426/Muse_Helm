@@ -734,13 +734,15 @@ fun SlidingCapsuleBar(
     height: Dp = 44.dp,
     accentIndicator: Boolean = false,
     indicatorColor: Color? = null,
+    enabled: Boolean = true,
 ) {
     if (items.isEmpty()) return
     val p = LocalExpressivePalette.current
     val view = LocalView.current
     val selectedIdx = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
     val resolvedIndicatorBg by animateColorAsState(
-        targetValue = indicatorColor ?: if (accentIndicator) p.accentPrimary else p.pillIndicator,
+        targetValue = (indicatorColor ?: if (accentIndicator) p.accentPrimary else p.pillIndicator)
+            .let { if (enabled) it else it.copy(alpha = 0.5f) },
         animationSpec = ExpressiveMotion.snappy(),
         label = "capsuleIndicatorColor",
     )
@@ -791,6 +793,7 @@ fun SlidingCapsuleBar(
                 )
                 val ink by animateColorAsState(
                     targetValue = when {
+                        !enabled -> p.inkMuted
                         active && accentIndicator -> Color.White
                         active -> p.pillActiveInk
                         else -> p.pillIdleInk
@@ -805,6 +808,7 @@ fun SlidingCapsuleBar(
                         .fillMaxHeight()
                         .clip(CircleShape)
                         .clickable(
+                            enabled = enabled,
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {
@@ -860,6 +864,76 @@ fun SlidingCapsuleBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * Compact circular icon button with strictly bounded circular ripple and gentle spring press feedback.
+ * Avoids Material 3 IconButton's oversized unbounded ripple clipping awkwardly inside compact cards.
+ */
+@Composable
+fun CompactCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    size: Dp = 32.dp,
+    iconSize: Dp = 17.dp,
+    containerColor: Color = Color.Transparent,
+    contentColor: Color = LocalExpressivePalette.current.inkSecondary,
+    border: BorderStroke? = null,
+    iconRotationDegrees: Float = 0f,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.90f else 1f,
+        animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
+        label = "compactIconScale",
+    )
+    val resolvedBg by animateColorAsState(
+        targetValue = containerColor,
+        animationSpec = tween(140),
+        label = "compactIconBg",
+    )
+    val resolvedTint by animateColorAsState(
+        targetValue = if (enabled) contentColor else contentColor.copy(alpha = 0.38f),
+        animationSpec = tween(140),
+        label = "compactIconTint",
+    )
+    val animatedRotation by animateFloatAsState(
+        targetValue = iconRotationDegrees,
+        animationSpec = ExpressiveMotion.snappy(),
+        label = "compactIconRot",
+    )
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(resolvedBg)
+            .then(if (border != null) Modifier.border(border, CircleShape) else Modifier)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = contentColor),
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = resolvedTint,
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer { rotationZ = animatedRotation },
+        )
     }
 }
 

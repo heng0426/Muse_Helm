@@ -89,6 +89,12 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _landscapeHideStatusBar = MutableStateFlow(prefs.landscapeHideStatusBar)
     val landscapeHideStatusBar = _landscapeHideStatusBar.asStateFlow()
 
+    private val _keepAliveAutoStartConfirmed = MutableStateFlow(prefs.keepAliveAutoStartConfirmed)
+    val keepAliveAutoStartConfirmed = _keepAliveAutoStartConfirmed.asStateFlow()
+
+    private val _keepAliveGuideDismissed = MutableStateFlow(prefs.keepAliveGuideDismissed)
+    val keepAliveGuideDismissed = _keepAliveGuideDismissed.asStateFlow()
+
     private val _remoteUrl = MutableStateFlow(prefs.remoteUrl)
     val remoteUrl = _remoteUrl.asStateFlow()
 
@@ -761,6 +767,16 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         _landscapeHideStatusBar.value = hide
     }
 
+    fun markKeepAliveAutoStartConfirmed(confirmed: Boolean = true) {
+        prefs.keepAliveAutoStartConfirmed = confirmed
+        _keepAliveAutoStartConfirmed.value = confirmed
+    }
+
+    fun setKeepAliveGuideDismissed(dismissed: Boolean) {
+        prefs.keepAliveGuideDismissed = dismissed
+        _keepAliveGuideDismissed.value = dismissed
+    }
+
     fun openImeDraft(initial: String = "") {
         noteUserInteraction()
         _draftText.value = initial
@@ -841,6 +857,10 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     fun pushPhoneClipboardNow() {
         noteUserInteraction()
+        if (!clipboardSync.localEnabled.value) {
+            showBanner("本机剪贴板同步已暂停", BannerLevel.WARNING, 2200L)
+            return
+        }
         viewModelScope.launch {
             clipboardSync.pushCurrentSystemClipboard(manual = true)
         }
@@ -855,9 +875,13 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     fun applyClipboardEntryToPc(entry: ClipboardEntry) {
         noteUserInteraction()
+        if (!clipboardSync.localEnabled.value) {
+            showBanner("本机剪贴板同步已暂停", BannerLevel.WARNING, 2200L)
+            return
+        }
         haptics.buttonClick()
         client.applyClipboardEntry(entry.id)
-        showBanner("已写入电脑剪贴板", BannerLevel.INFO, 2000L)
+        showBanner("已重新推送同步", BannerLevel.INFO, 2000L)
     }
 
     fun deleteClipboardEntry(id: String) {
