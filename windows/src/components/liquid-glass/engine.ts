@@ -899,13 +899,45 @@ export const rgbCss = (c: Rgb) => `rgb(${Math.round(c[0] * 255)} ${Math.round(c[
 
 const isVisibleColor = (c: string) => !!c && c !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(c) && !/\/\s*0\)$/.test(c)
 
-/** The colour an element sits on: the first ancestor with a painted background. */
+let surfaceCtx: CanvasRenderingContext2D | null | undefined
+
+function isDarkDocument(): boolean {
+  const root = document.documentElement
+  return getComputedStyle(root).colorScheme.includes('dark') || root.classList.contains('dark')
+}
+
+/** The colour an element sits on: ancestor backgrounds composited from outermost base up to `el`. */
 export function surfaceColorOf(el: Element | null): string {
+  const layers: string[] = []
   for (let a = el; a; a = a.parentElement) {
     const c = getComputedStyle(a).backgroundColor
-    if (isVisibleColor(c)) return c
+    if (!isVisibleColor(c)) continue
+    if (!/^rgba\(/i.test(c) && !c.includes('/')) {
+      if (layers.length === 0) return c
+      layers.push(c)
+      break
+    }
+    layers.push(c)
   }
-  return getComputedStyle(document.documentElement).colorScheme.includes('dark') ? 'black' : 'white'
+  const base = isDarkDocument() ? 'black' : 'white'
+  if (layers.length === 0) return base
+  if (surfaceCtx === undefined) {
+    const c = document.createElement('canvas')
+    c.width = c.height = 1
+    surfaceCtx = c.getContext('2d', { willReadFrequently: true })
+  }
+  const ctx = surfaceCtx
+  if (!ctx) return layers[0]
+  ctx.clearRect(0, 0, 1, 1)
+  ctx.fillStyle = base
+  ctx.fillRect(0, 0, 1, 1)
+  for (let i = layers.length - 1; i >= 0; i--) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0)'
+    ctx.fillStyle = layers[i]
+    ctx.fillRect(0, 0, 1, 1)
+  }
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+  return `rgb(${r} ${g} ${b})`
 }
 
 /** The lens is designed 120 units tall; every optic below is in those units. */

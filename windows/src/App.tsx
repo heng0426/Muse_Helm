@@ -16,14 +16,11 @@ setGlassTempo('quick');
 
 function applyTheme(mode: 'system' | 'light' | 'dark') {
   const root = document.documentElement;
-  if (mode === 'dark') {
-    root.classList.add('dark');
-  } else if (mode === 'light') {
-    root.classList.remove('dark');
-  } else {
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    root.classList.toggle('dark', prefersDark);
-  }
+  const isDark =
+    mode === 'dark' ||
+    (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  root.classList.toggle('dark', isDark);
+  root.style.colorScheme = isDark ? 'dark' : 'light';
 }
 
 export function App() {
