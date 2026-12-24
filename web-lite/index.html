@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Muse Helm Web 伴生控制台</title>
+  <style>
+    :root {
+      --bg: linear-gradient(135deg, #f4f1ff 0%, #ecfeff 52%, #f0fdf4 100%);
+      --card: rgba(255, 255, 255, 0.88);
+      --border: rgba(99, 102, 241, 0.16);
+      --text: #1e1b4b;
+      --muted: #64748b;
+      --accent: #6366f1;
+      --accent-soft: #ede9fe;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 14px;
+      box-shadow: 0 8px 24px rgba(99, 102, 241, 0.08);
+    }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .between { justify-content: space-between; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: var(--accent-soft); color: var(--accent); border: none; cursor: pointer;
+    }
+    .pill.active { background: var(--accent); color: #fff; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+    .dot.ok { background: #22c55e; }
+    .btn {
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      border-radius: 16px; padding: 11px 14px; font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: transform 140ms ease, background 140ms ease;
+    }
+    .btn:active { transform: scale(0.95); }
+    .btn:disabled { opacity: 0.42; cursor: not-allowed; transform: none; }
+    .btn.primary { background: linear-gradient(135deg, #6366f1, #06b6d4); color: #fff; border: none; }
+    .btn.danger { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+    .input {
+      width: 100%; border: 1px solid var(--border); border-radius: 14px;
+      padding: 10px 12px; font-size: 14px; background: #fff; color: var(--text);
+    }
+    .pad {
+      height: 110px; border-radius: 18px; border: 1.5px dashed rgba(99, 102, 241, 0.35);
+      background: radial-gradient(rgba(99, 102, 241, 0.14) 1px, transparent 1px);
+      background-size: 14px 14px;
+      display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 13px; touch-action: none; user-select: none;
+      transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+    }
+    .pad.dragging {
+      border-style: solid;
+      border-color: #10b981;
+      background-color: rgba(16, 185, 129, 0.10);
+      color: #047857;
+      font-weight: 600;
+    }
+    .slider { width: 100%; accent-color: var(--accent); }
+    .muted { color: var(--muted); font-size: 12px; }
+    .toast {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      background: #1e1b4b; color: #fff; padding: 9px 16px; border-radius: 999px;
+      font-size: 13px; opacity: 0; pointer-events: none; transition: opacity 200ms;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- HUD -->
+    <div class="card row between">
+      <div class="row">
+        <span id="dot" class="dot"></span>
+        <strong id="status-text">未连接</strong>
+        <span id="rtt" class="muted">-- ms</span>
+      </div>
+      <div class="row">
+        <span id="fg-app" class="muted">等待状态...</span>
+        <button class="pill" id="btn-rebind">重新配对</button>
+      </div>
+    </div>
+
+    <!-- Pairing Panel -->
+    <div id="pair-card" class="card" style="display:none;">
+      <div style="font-weight:700;margin-bottom:8px;">配对到电脑端 Muse Helm</div>
+      <div class="row">
+        <input id="pair-code" class="input" style="flex:1;min-width:140px;" placeholder="输入 PC 端 6 位配对码" />
+        <button id="btn-pair" class="btn primary">连接</button>
+      </div>
+      <div class="muted" style="margin-top:6px;">提示：扫描 PC 端 Web 二维码会自动带入配对码。</div>
+    </div>
+
+    <!-- Voice / IME Input -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>文字 / 输入法语音直输电脑</strong>
+        <label class="muted row" style="gap:4px;">
+          <input type="checkbox" id="chk-enter" checked /> 发送后自动回车
+        </label>
+      </div>
+      <div class="row">
+        <input id="text-input" class="input" style="flex:1;min-width:180px;" placeholder="点此使用手机输入法语音或键盘输入..." />
+        <button id="btn-send-text" class="btn primary">上屏</button>
+      </div>
+    </div>
+
+    <!-- Cursor Control -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>文字光标滑板与编辑键</strong>
+        <button id="btn-mouse" class="pill">切换临时鼠标</button>
+      </div>
+      <div id="touchpad" class="pad">单指左右/上下滑动移动电脑光标</div>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn" data-key="home">Home</button>
+        <button class="btn" data-key="end">End</button>
+        <button class="btn" data-key="backspace">退格</button>
+        <button class="btn" data-key="delete_word">删词</button>
+        <button class="btn" data-key="enter">回车</button>
+        <button class="btn" data-key="undo">撤销</button>
+        <button class="btn" data-key="select_all">全选</button>
+      </div>
+    </div>
+
+    <!-- Profiles & Custom Macros -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>自定义场景按键</strong>
+        <div id="scene-tabs" class="row"></div>
+      </div>
+      <div id="macro-grid" class="grid"></div>
+    </div>
+
+    <!-- Volume & Multi-Source Media -->
+    <div class="card">
+      <div class="row between" style="margin-bottom:8px;">
+        <strong>音量与多源媒体控制</strong>
+        <button id="btn-mute" class="pill">静音</button>
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <span class="muted">主音量</span>
+        <input id="master-vol" type="range" min="0" max="100" value="50" class="slider" style="flex:1;" />
+        <span id="master-vol-txt" class="muted" style="width:36px;text-align:right;">50%</span>
+      </div>
+      <div id="media-sources" class="row" style="margin-bottom:8px;"></div>
+      <div id="media-title" style="font-weight:600;margin-bottom:6px;" class="muted">暂无活跃媒体源</div>
+      <div class="row" style="margin-bottom:8px;">
+        <button class="btn" id="m-prev">上一集</button>
+        <button class="btn primary" id="m-play">播放 / 暂停</button>
+        <button class="btn" id="m-next">下一集</button>
+        <button class="btn" id="m-back">-10s</button>
+        <button class="btn" id="m-fwd">+10s</button>
+      </div>
+      <div class="row">
+        <span id="m-pos" class="muted">00:00</span>
+        <input id="m-seek" type="range" min="0" max="100" value="0" class="slider" style="flex:1;" />
+        <span id="m-dur" class="muted">00:00</span>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const TOKEN_KEY = 'muse_helm_web_token';
+    const CLIENT_KEY = 'muse_helm_web_client_key';
+    let ws = null;
+    let snapshot = null;
+    let mouseMode = false;
+    let pingTimer = null;
+    let consecutiveFailures = 0;
+    let mediaAnchor = null;
+    let mediaTickTimer = null;
+    let seekDragging = false;
+    let pendingSeekUntil = 0;
+    let pendingSeekSec = null;
+
+    function getCookie(name) {
+      const prefix = name + '=';
+      for (const part of document.cookie.split(';')) {
+        const t = part.trim();
+        if (t.startsWith(prefix)) return decodeURIComponent(t.slice(prefix.length));
+      }
+      return '';
+    }
+
+    function setCookie(name, value) {
+      document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    }
+
+    function clearStoredToken() {
+      try { localStorage.removeItem(TOKEN_KEY); } catch {}
+      document.cookie = 'muse_helm_token=; Path=/; Max-Age=0; SameSite=Lax';
+    }
+
+    function getStoredToken() {
+      let t = '';
+      try { t = localStorage.getItem(TOKEN_KEY) || ''; } catch {}
+      if (!t) t = getCookie('muse_helm_token');
+      return t;
+    }
+
+    function saveStoredToken(tok) {
+      try { localStorage.setItem(TOKEN_KEY, tok); } catch {}
+      setCookie('muse_helm_token', tok);
+    }
+
+    function getOrCreateClientKey() {
+      let key = '';
+      try { key = localStorage.getItem(CLIENT_KEY) || ''; } catch {}
+      if (!key) key = getCookie(CLIENT_KEY);
+      if (!key) {
+        key = 'web-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      }
+      try { localStorage.setItem(CLIENT_KEY, key); } catch {}
+      setCookie(CLIENT_KEY, key);
+      return key;
+    }
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function send(type, payload = {}) {
+      if (!ws || ws.readyState !== 1) return;
+      ws.send(JSON.stringify({ v: 2, type, ts: Date.now(), payload }));
+    }
+
+    function fmtTime(sec) {
+      if (sec === null || sec === undefined || !isFinite(sec)) return '--:--';
+      const s = Math.max(0, Math.floor(sec));
+      const m = Math.floor(s / 60);
+      return String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    async function verifySavedToken(token) {
+      try {
+        const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+        const res = await fetch(`/api/auth/verify${qs}`, { credentials: 'same-origin' });
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.valid && data.token) {
+          saveStoredToken(data.token);
+          return data.token;
+        }
+      } catch {}
+      return null;
+    }
+
+    async function exchangeCode(code) {
+      try {
+        const res = await fetch('/api/pair/exchange', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            code: code.trim().toUpperCase(),
+            deviceName: 'Web 浏览器 (' + (navigator.platform || 'Mobile') + ')',
+            platform: 'web',
+            clientKey: getOrCreateClientKey()
+          })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        saveStoredToken(data.deviceToken);
+        document.getElementById('pair-card').style.display = 'none';
+        history.replaceState({}, '', '/');
+        connect(data.deviceToken);
+      } catch (e) {
+        document.getElementById('pair-card').style.display = 'block';
+        toast('配对失败：' + e.message);
+      }
+    }
+
+    function connect(token) {
+      if (!token) {
+        document.getElementById('pair-card').style.display = 'block';
+        return;
+      }
+      if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
+        try { ws.close(); } catch {}
+      }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws/console?token=${encodeURIComponent(token)}`);
+      ws.onopen = () => {
+        consecutiveFailures = 0;
+        document.getElementById('dot').classList.add('ok');
+        document.getElementById('status-text').textContent = '已连接';
+        document.getElementById('pair-card').style.display = 'none';
+        send('hello', { deviceName: 'Web 控制台', platform: 'web', clientKey: getOrCreateClientKey(), capabilities: ['web_lite', 'layout.v2'] });
+        clearInterval(pingTimer);
+        pingTimer = setInterval(() => send('ping', { clientTs: Date.now() }), 3000);
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'pong') {
+          document.getElementById('rtt').textContent = `${Date.now() - (msg.payload.clientTs || Date.now())} ms`;
+        } else if (msg.type === 'state.snapshot') {
+          const prevGroupId = snapshot?.selectedGroupId;
+          snapshot = msg.payload;
+          const groups = snapshot.macroGroups || [];
+          snapshot.selectedGroupId = groups.some(g => g.id === prevGroupId) ? prevGroupId : (groups[0]?.id || '');
+          renderAll();
+        } else if (msg.type === 'layout.updated' && snapshot) {
+          const prevGroupId = snapshot.selectedGroupId;
+          Object.assign(snapshot, msg.payload);
+          const groups = snapshot.macroGroups || [];
+          snapshot.selectedGroupId = groups.some(g => g.id === prevGroupId) ? prevGroupId : (groups[0]?.id || '');
+          renderProfiles();
+        } else if (msg.type === 'volume.updated' && snapshot) {
+          snapshot.volume = msg.payload.volume;
+          renderVolume();
+        } else if (msg.type === 'media.updated' && snapshot) {
+          snapshot.media = msg.payload.media;
+          renderMedia();
+        } else if (msg.type === 'hud.stats' && snapshot) {
+          snapshot.hud = msg.payload.hud;
+          renderHud();
+        } else if (msg.type === 'input.blocked_uipi') {
+          toast('前台窗口为管理员权限，请在 PC 端提权重启');
+        } else if (msg.type === 'notify.push') {
+          toast(`通知：${msg.payload.title} - ${msg.payload.body}`);
+        } else if (msg.type === 'error') {
+          toast(msg.payload?.message || '操作失败');
+        }
+      };
+      ws.onclose = async (ev) => {
+        resetTouchpadState(false);
+        document.getElementById('dot').classList.remove('ok');
+        document.getElementById('status-text').textContent = '重连中...';
+        clearInterval(pingTimer);
+        consecutiveFailures += 1;
+        if (ev.code === 4401 || consecutiveFailures >= 2) {
+          const stillValid = await verifySavedToken(getStoredToken());
+          if (!stillValid) {
+            clearStoredToken();
+            document.getElementById('status-text').textContent = '需要配对';
+            document.getElementById('pair-card').style.display = 'block';
+            return;
+          }
+        }
+        setTimeout(() => connect(getStoredToken()), 1500);
+      };
+    }
+
+    function renderAll() {
+      renderHud();
+      renderProfiles();
+      renderVolume();
+      renderMedia();
+    }
+
+    function renderHud() {
+      if (!snapshot?.hud) return;
+      document.getElementById('fg-app').textContent =
+        `${snapshot.hud.foregroundApp || 'Desktop'} · CPU ${Math.round(snapshot.hud.cpuPercent || 0)}%`;
+    }
+
+    function renderProfiles() {
+      const groups = snapshot?.macroGroups || [];
+      if (!groups.length) return;
+      const tabs = document.getElementById('scene-tabs');
+      tabs.innerHTML = '';
+      if (!groups.some(g => g.id === snapshot.selectedGroupId)) {
+        snapshot.selectedGroupId = groups[0].id;
+      }
+      groups.forEach(g => {
+        const b = document.createElement('button');
+        b.className = 'pill' + (g.id === snapshot.selectedGroupId ? ' active' : '');
+        b.textContent = g.name;
+        b.onclick = () => {
+          snapshot.selectedGroupId = g.id;
+          renderProfiles();
+        };
+        tabs.appendChild(b);
+      });
+      const active = groups.find(g => g.id === snapshot.selectedGroupId) || groups[0];
+      const grid = document.getElementById('macro-grid');
+      grid.innerHTML = '';
+      (active?.buttons || []).forEach(btn => {
+        const el = document.createElement('button');
+        el.className = 'btn' + (btn.color === 'primary' ? ' primary' : btn.color === 'danger' ? ' danger' : '');
+        el.innerHTML = `<div>${btn.label}</div><div class="muted" style="font-weight:400;opacity:0.8;">${btn.subtitle || ''}</div>`;
+        el.onclick = () => send('macro.run', { groupId: active.id, buttonId: btn.id });
+        grid.appendChild(el);
+      });
+    }
+
+    function renderVolume() {
+      if (!snapshot?.volume) return;
+      const pct = Math.round((snapshot.volume.master || 0) * 100);
+      document.getElementById('master-vol').value = pct;
+      document.getElementById('master-vol-txt').textContent = pct + '%';
+      const muteBtn = document.getElementById('btn-mute');
+      muteBtn.textContent = snapshot.volume.muted ? '已静音' : '静音';
+      muteBtn.classList.toggle('active', !!snapshot.volume.muted);
+    }
+
+    function getActiveMedia() {
+      const sources = snapshot?.media?.sources || [];
+      return sources.find(s => s.id === snapshot.media.activeSourceId) || sources[0] || null;
+    }
+
+    function updateMediaProgressDisplay(posSec, durSec) {
+      document.getElementById('m-pos').textContent = fmtTime(posSec);
+      document.getElementById('m-dur').textContent = fmtTime(durSec);
+      const seek = document.getElementById('m-seek');
+      if (!seekDragging) {
+        seek.max = Math.max(1, Math.round(durSec || 100));
+        seek.value = Math.round(posSec || 0);
+      }
+    }
+
+    function ensureMediaTick() {
+      clearInterval(mediaTickTimer);
+      mediaTickTimer = null;
+      if (!mediaAnchor || !mediaAnchor.playing || mediaAnchor.basePos === null) return;
+      mediaTickTimer = setInterval(() => {
+        if (seekDragging || !mediaAnchor || !mediaAnchor.playing) return;
+        const elapsed = Math.max(0, (Date.now() - mediaAnchor.atMs) / 1000);
+        const next = mediaAnchor.duration > 0
+          ? Math.min(mediaAnchor.duration, mediaAnchor.basePos + elapsed)
+          : mediaAnchor.basePos + elapsed;
+        updateMediaProgressDisplay(next, mediaAnchor.duration);
+      }, 250);
+    }
+
+    function renderMedia() {
+      if (!snapshot?.media) return;
+      const wrap = document.getElementById('media-sources');
+      wrap.innerHTML = '';
+      const sources = snapshot.media.sources || [];
+      sources.forEach(s => {
+        const b = document.createElement('button');
+        b.className = 'pill' + (s.id === snapshot.media.activeSourceId ? ' active' : '');
+        b.textContent = `${s.status === 'playing' ? '▶ ' : ''}${s.badge || s.appName}`;
+        b.onclick = () => send('media.select', { sourceId: s.id });
+        wrap.appendChild(b);
+      });
+      const cur = getActiveMedia();
+      const titleEl = document.getElementById('media-title');
+      const prevBtn = document.getElementById('m-prev');
+      const playBtn = document.getElementById('m-play');
+      const nextBtn = document.getElementById('m-next');
+      const backBtn = document.getElementById('m-back');
+      const fwdBtn = document.getElementById('m-fwd');
+      const seek = document.getElementById('m-seek');
+
+      if (!cur) {
+        titleEl.textContent = '暂无活跃媒体源';
+        mediaAnchor = null;
+        ensureMediaTick();
+        prevBtn.disabled = true;
+        playBtn.disabled = true;
+        playBtn.textContent = '播放 / 暂停';
+        nextBtn.disabled = true;
+        backBtn.disabled = true;
+        fwdBtn.disabled = true;
+        seek.disabled = true;
+        updateMediaProgressDisplay(null, null);
+        return;
+      }
+
+      titleEl.textContent = `${cur.appName} · ${cur.title || '未知标题'}`;
+      const canSeek = Boolean(cur.canSeek && cur.durationSec && cur.durationSec > 0.5);
+      prevBtn.disabled = !cur.canSkip;
+      nextBtn.disabled = !cur.canSkip;
+      playBtn.disabled = false;
+      playBtn.textContent = cur.status === 'playing' ? '暂停' : '播放';
+      backBtn.disabled = !canSeek;
+      fwdBtn.disabled = !canSeek;
+      seek.disabled = !canSeek;
+
+      let basePos = typeof cur.positionSec === 'number' && isFinite(cur.positionSec) ? cur.positionSec : null;
+      if (pendingSeekSec !== null && Date.now() < pendingSeekUntil && mediaAnchor?.id === cur.id) {
+        if (basePos === null || Math.abs(basePos - pendingSeekSec) > 2.5) {
+          basePos = pendingSeekSec;
+        } else {
+          pendingSeekSec = null;
+          pendingSeekUntil = 0;
+        }
+      } else {
+        pendingSeekSec = null;
+        pendingSeekUntil = 0;
+      }
+
+      mediaAnchor = {
+        id: cur.id,
+        basePos,
+        atMs: Date.now(),
+        duration: canSeek ? cur.durationSec : null,
+        playing: cur.status === 'playing',
+      };
+      updateMediaProgressDisplay(basePos, canSeek ? cur.durationSec : null);
+      ensureMediaTick();
+    }
+
+    // Bind events
+    document.getElementById('btn-pair').onclick = () => exchangeCode(document.getElementById('pair-code').value);
+    document.getElementById('btn-rebind').onclick = () => {
+      clearStoredToken();
+      if (ws) { try { ws.close(); } catch {} }
+      document.getElementById('pair-card').style.display = 'block';
+    };
+    document.getElementById('btn-send-text').onclick = () => {
+      const inp = document.getElementById('text-input');
+      if (!inp.value) return;
+      send('text.inject', { text: inp.value, autoEnter: document.getElementById('chk-enter').checked, source: 'ime' });
+      inp.value = '';
+    };
+    document.getElementById('text-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') document.getElementById('btn-send-text').click();
+    });
+    document.querySelectorAll('[data-key]').forEach(b => {
+      b.onclick = () => send('cursor.key', { key: b.dataset.key });
+    });
+    document.getElementById('btn-mouse').onclick = (e) => {
+      mouseMode = !mouseMode;
+      if (!mouseMode) resetTouchpadState(false);
+      e.target.classList.toggle('active', mouseMode);
+      e.target.textContent = mouseMode ? '切回文字光标' : '切换临时鼠标';
+      updateTouchpadHint();
+    };
+
+    // Touchpad (with delayed-tap double-tap-and-drag state machine matching Android)
+    const pad = document.getElementById('touchpad');
+    const TAP_MAX_MS = 240;
+    const TAP_MAX_TRAVEL = 14;
+    const DOUBLE_TAP_WINDOW_MS = 185;
+    const DOUBLE_TAP_SLOP = 52;
+    const DRAG_START_MOVE = 6;
+    const DRAG_HOLD_MS = 150;
+    const DOUBLE_CLICK_GAP_MS = 28;
+
+    let activePointerId = null;
+    let startX = 0, startY = 0, lx = 0, ly = 0, ax = 0, ay = 0, totalTravel = 0, downTimeMs = 0;
+    let tapPhase = 'idle'; // 'idle' | 'pending_tap' | 'candidate' | 'dragging'
+    let pendingTapX = 0, pendingTapY = 0;
+    let pendingTapTimer = null;
+    let holdDragTimer = null;
+    let doubleClickTimer = null;
+
+    function updateTouchpadHint() {
+      const dragging = tapPhase === 'dragging';
+      pad.classList.toggle('dragging', dragging);
+      if (dragging) {
+        pad.textContent = '左键拖拽中 · 滑动拖动，松手释放';
+      } else {
+        pad.textContent = mouseMode
+          ? '单指移动 · 轻点左键 · 双击拖拽'
+          : '单指左右/上下滑动移动电脑光标';
+      }
+    }
+
+    function clearPadTimers() {
+      if (pendingTapTimer) { clearTimeout(pendingTapTimer); pendingTapTimer = null; }
+      if (holdDragTimer) { clearTimeout(holdDragTimer); holdDragTimer = null; }
+      if (doubleClickTimer) { clearTimeout(doubleClickTimer); doubleClickTimer = null; }
+    }
+
+    function engageTouchpadDrag() {
+      if (tapPhase === 'dragging' || !mouseMode) return;
+      if (holdDragTimer) { clearTimeout(holdDragTimer); holdDragTimer = null; }
+      tapPhase = 'dragging';
+      send('mouse.click', { button: 'left', action: 'down' });
+      updateTouchpadHint();
+    }
+
+    function resetTouchpadState(flushPendingTap = false) {
+      const prev = tapPhase;
+      clearPadTimers();
+      tapPhase = 'idle';
+      activePointerId = null;
+      if (prev === 'dragging') {
+        send('mouse.click', { button: 'left', action: 'up' });
+      } else if (prev === 'pending_tap' && flushPendingTap && mouseMode) {
+        send('mouse.click', { button: 'left', action: 'click' });
+      }
+      updateTouchpadHint();
+    }
+
+    pad.addEventListener('pointerdown', (e) => {
+      if (activePointerId !== null && activePointerId !== e.pointerId) {
+        // Multi-touch arrived: release any active drag cleanly
+        resetTouchpadState(true);
+        return;
+      }
+      pad.setPointerCapture(e.pointerId);
+      activePointerId = e.pointerId;
+      startX = lx = e.clientX;
+      startY = ly = e.clientY;
+      ax = 0; ay = 0;
+      totalTravel = 0;
+      downTimeMs = Date.now();
+
+      if (mouseMode && tapPhase === 'pending_tap') {
+        const dist = Math.hypot(startX - pendingTapX, startY - pendingTapY);
+        if (pendingTapTimer) { clearTimeout(pendingTapTimer); pendingTapTimer = null; }
+        if (dist <= DOUBLE_TAP_SLOP) {
+          tapPhase = 'candidate';
+          holdDragTimer = setTimeout(() => {
+            holdDragTimer = null;
+            if (tapPhase === 'candidate' && mouseMode && activePointerId !== null) {
+              engageTouchpadDrag();
+            }
+          }, DRAG_HOLD_MS);
+        } else {
+          tapPhase = 'idle';
+          send('mouse.click', { button: 'left', action: 'click' });
+        }
+      }
+    });
+
+    pad.addEventListener('pointermove', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      const dx = e.clientX - lx, dy = e.clientY - ly;
+      lx = e.clientX; ly = e.clientY;
+      totalTravel += Math.hypot(dx, dy);
+
+      if (mouseMode) {
+        if (tapPhase === 'candidate') {
+          const disp = Math.hypot(e.clientX - startX, e.clientY - startY);
+          if (disp >= DRAG_START_MOVE) {
+            engageTouchpadDrag();
+            const initDx = Math.round((e.clientX - startX) * 1.6);
+            const initDy = Math.round((e.clientY - startY) * 1.6);
+            if (initDx !== 0 || initDy !== 0) {
+              send('mouse.move', { dx: initDx, dy: initDy });
+            }
+          }
+          return;
+        }
+        if (tapPhase === 'dragging' || totalTravel >= 3) {
+          const mdx = Math.round(dx * 1.6);
+          const mdy = Math.round(dy * 1.6);
+          if (mdx !== 0 || mdy !== 0) {
+            send('mouse.move', { dx: mdx, dy: mdy });
+          }
+        }
+      } else {
+        ax += dx; ay += dy;
+        while (Math.abs(ax) >= 16) {
+          send('cursor.step', { direction: ax > 0 ? 'right' : 'left', count: 1 });
+          ax -= Math.sign(ax) * 16;
+        }
+        while (Math.abs(ay) >= 22) {
+          send('cursor.step', { direction: ay > 0 ? 'down' : 'up', count: 1 });
+          ay -= Math.sign(ay) * 22;
+        }
+      }
+    });
+
+    pad.addEventListener('pointerup', (e) => {
+      if (activePointerId !== e.pointerId) return;
+      activePointerId = null;
+      if (holdDragTimer) { clearTimeout(holdDragTimer); holdDragTimer = null; }
+
+      if (tapPhase === 'dragging') {
+        tapPhase = 'idle';
+        send('mouse.click', { button: 'left', action: 'up' });
+        updateTouchpadHint();
+        return;
+      }
+      if (tapPhase === 'candidate') {
+        tapPhase = 'idle';
+        if (mouseMode) {
+          send('mouse.click', { button: 'left', action: 'click' });
+          if (doubleClickTimer) clearTimeout(doubleClickTimer);
+          doubleClickTimer = setTimeout(() => {
+            doubleClickTimer = null;
+            if (mouseMode) send('mouse.click', { button: 'left', action: 'click' });
+          }, DOUBLE_CLICK_GAP_MS);
+        }
+        return;
+      }
+      const elapsed = Date.now() - downTimeMs;
+      if (mouseMode && elapsed < TAP_MAX_MS && totalTravel < TAP_MAX_TRAVEL) {
+        tapPhase = 'pending_tap';
+        pendingTapX = startX;
+        pendingTapY = startY;
+        pendingTapTimer = setTimeout(() => {
+          pendingTapTimer = null;
+          if (tapPhase === 'pending_tap') {
+            tapPhase = 'idle';
+            if (mouseMode) send('mouse.click', { button: 'left', action: 'click' });
+          }
+        }, DOUBLE_TAP_WINDOW_MS);
+      }
+    });
+
+    pad.addEventListener('pointercancel', () => resetTouchpadState(false));
+    window.addEventListener('blur', () => resetTouchpadState(false));
+
+    document.getElementById('master-vol').oninput = (e) => {
+      const v = Number(e.target.value) / 100;
+      document.getElementById('master-vol-txt').textContent = e.target.value + '%';
+      send('volume.set_master', { volume: v });
+    };
+    function sendMediaControl(action, value) {
+      const cur = getActiveMedia();
+      if (!cur) return;
+      const payload = { action, sourceId: cur.id };
+      if (value !== undefined) payload.value = value;
+      send('media.control', payload);
+    }
+
+    document.getElementById('btn-mute').onclick = () => send('volume.toggle_mute');
+    document.getElementById('m-prev').onclick = () => sendMediaControl('prev');
+    document.getElementById('m-play').onclick = () => sendMediaControl('play_pause');
+    document.getElementById('m-next').onclick = () => sendMediaControl('next');
+    document.getElementById('m-back').onclick = () => sendMediaControl('seek_by', -10);
+    document.getElementById('m-fwd').onclick = () => sendMediaControl('seek_by', 10);
+
+    const seekEl = document.getElementById('m-seek');
+    function commitWebSeek(val) {
+      seekDragging = false;
+      const cur = getActiveMedia();
+      if (!cur) return;
+      pendingSeekSec = val;
+      pendingSeekUntil = Date.now() + 900;
+      if (mediaAnchor && mediaAnchor.id === cur.id) {
+        mediaAnchor.basePos = val;
+        mediaAnchor.atMs = Date.now();
+      }
+      document.getElementById('m-pos').textContent = fmtTime(val);
+      sendMediaControl('seek_to', val);
+    }
+    seekEl.addEventListener('pointerdown', () => { seekDragging = true; });
+    seekEl.addEventListener('input', (e) => {
+      document.getElementById('m-pos').textContent = fmtTime(Number(e.target.value));
+    });
+    seekEl.addEventListener('change', (e) => commitWebSeek(Number(e.target.value)));
+    seekEl.addEventListener('pointercancel', () => { seekDragging = false; });
+
+    // Bootstrap: verify existing token (localStorage or 1-year Cookie) FIRST before trying ?code=
+    (async function bootstrap() {
+      const params = new URLSearchParams(location.search);
+      const urlCode = params.get('code');
+      const validToken = await verifySavedToken(getStoredToken());
+      if (validToken) {
+        if (urlCode) history.replaceState({}, '', '/');
+        connect(validToken);
+        return;
+      }
+      clearStoredToken();
+      if (urlCode) {
+        document.getElementById('pair-code').value = urlCode;
+        await exchangeCode(urlCode);
+      } else {
+        document.getElementById('pair-card').style.display = 'block';
+      }
+    })();
+  </script>
+</body>
+</html>
