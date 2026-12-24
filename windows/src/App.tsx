@@ -12,12 +12,14 @@ import { ClipboardView } from '@/components/ClipboardView';
 import { FileTransferView } from '@/components/FileTransferView';
 import { FileDropOverlay } from '@/components/FileDropOverlay';
 import { PairRequestDialog } from '@/components/PairRequestDialog';
+import { AppUpdateDialog } from '@/components/AppUpdateDialog';
 import { LayoutStudioView } from '@/components/layout/LayoutStudioView';
 import { VoiceView } from '@/components/VoiceView';
 import { MediaView } from '@/components/MediaView';
 import { SettingsView } from '@/components/SettingsView';
 import type {
   AdbTunnelResult,
+  AppUpdateStatus,
   AsrConfig,
   ClipboardConfig,
   DashboardPayload,
@@ -42,6 +44,8 @@ export function App() {
   const [transferSubTab, setTransferSubTab] = useState<'clipboard' | 'files'>('clipboard');
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [activeTransfers, setActiveTransfers] = useState<FileTransferProgress[]>([]);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [dragHovering, setDragHovering] = useState(false);
   const [pendingSendBatch, setPendingSendBatch] = useState<PreparedFileSend | null>(null);
   const lastThemeRef = useRef<string | null>(null);
@@ -134,6 +138,14 @@ export function App() {
 
   useEffect(() => {
     void fetchState();
+    void invoke<AppUpdateStatus>('get_app_update_state')
+      .then((st) => setUpdateStatus(st))
+      .catch(() => {});
+    void invoke<string | null>('consume_post_update_notice')
+      .then((notice) => {
+        if (notice) toast.success(notice);
+      })
+      .catch(() => {});
     void invoke<PreparedFileSend | null>('file_transfer_take_pending_send')
       .then((batch) => {
         if (batch) {
@@ -163,6 +175,7 @@ export function App() {
     let unlistenClipboard: (() => void) | null = null;
     let unlistenFileTransfer: (() => void) | null = null;
     let unlistenFileProgress: (() => void) | null = null;
+    let unlistenAppUpdate: (() => void) | null = null;
     let unlistenFileReceived: (() => void) | null = null;
     let unlistenSendRequested: (() => void) | null = null;
     let unlistenSendDispatched: (() => void) | null = null;
@@ -218,6 +231,13 @@ export function App() {
       syncActiveTransfers(evt.payload ?? []);
     }).then((fn) => {
       unlistenFileProgress = fn;
+    });
+    void listen<AppUpdateStatus>('app-update-state', (evt) => {
+      if (evt.payload) {
+        setUpdateStatus(evt.payload);
+      }
+    }).then((fn) => {
+      unlistenAppUpdate = fn;
     });
     void listen('file-received', () => {
       toast.success('已收到手机发来的文件');
@@ -281,6 +301,7 @@ export function App() {
       unlistenClipboard?.();
       unlistenFileTransfer?.();
       unlistenFileProgress?.();
+      unlistenAppUpdate?.();
       unlistenFileReceived?.();
       unlistenSendRequested?.();
       unlistenSendDispatched?.();
@@ -337,6 +358,34 @@ export function App() {
     (data?.fileTransfer.items.filter(
       (i) => i.status === 'pending' || i.status === 'queued',
     ).length ?? 0) + activeIncomingCount;
+  const hasUpdateBadge = Boolean(
+    updateStatus &&
+      ((updateStatus.latestWindows && !updateStatus.skipped) ||
+        updateStatus.phase === 'ready_to_install' ||
+        updateStatus.androidSyncNeeded),
+  );
+
+  const handleCheckUpdate = useCallback(async () => {
+    try {
+      const next = await invoke<AppUpdateStatus>('check_app_update');
+      setUpdateStatus(next);
+      if (next.latestWindows) {
+        setUpdateDialogOpen(true);
+      } else if (next.phase === 'error') {
+        setUpdateDialogOpen(true);
+      } else if (next.error) {
+        toast.info(next.error);
+      } else if (next.androidSyncNeeded && next.latestAndroid) {
+        toast.info(
+          `电脑端已是最新（V${next.currentVersion}），发现新版手机安装包 V${next.latestAndroid.versionName} 可同步`,
+        );
+      } else {
+        toast.success(`当前已是最新版本（V${next.currentVersion}）`);
+      }
+    } catch (e) {
+      toast.error(String(e));
+    }
+  }, []);
 
   return (
     <div className="app-ambient-bg flex h-full w-full flex-col overflow-hidden">
@@ -345,6 +394,7 @@ export function App() {
         onTabChange={setActiveTab}
         onlineCount={onlineCount}
         fileBadgeCount={pendingFileCount}
+        hasUpdateBadge={hasUpdateBadge}
       />
 
       <main
@@ -570,6 +620,7 @@ export function App() {
                 configDir={data.configDir}
                 appVersion={data.appVersion}
                 androidUpdate={data.androidUpdate}
+                updateStatus={updateStatus}
                 selfElevated={data.selfElevated}
                 systemProxy={data.systemProxy}
                 onScanSystemProxy={async () => {
@@ -583,6 +634,25 @@ export function App() {
                   lastThemeRef.current = payload.theme;
                   applyTheme(payload.theme);
                   await fetchState();
+                }}
+                onSaveUpdateSettings={async (payload) => {
+                  try {
+                    await invoke('save_update_settings', payload);
+                    await fetchState();
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
+                }}
+                onCheckUpdate={handleCheckUpdate}
+                onOpenUpdateDialog={() => setUpdateDialogOpen(true)}
+                onSyncAndroidOta={async () => {
+                  try {
+                    await invoke('sync_android_ota_package');
+                    toast.success('已同步手机局域网安装包');
+                    await fetchState();
+                  } catch (e) {
+                    toast.error(String(e));
+                  }
                 }}
                 onRelaunchAdmin={async () => {
                   try {
@@ -629,6 +699,59 @@ export function App() {
             toast.error(String(e));
           }
         }}
+      />
+
+      <AppUpdateDialog
+        open={updateDialogOpen}
+        status={updateStatus}
+        autoSyncAndroidOta={data?.config.update?.autoSyncAndroidOta ?? true}
+        selfElevated={data?.selfElevated ?? false}
+        onOpenChange={setUpdateDialogOpen}
+        onStartDownload={async () => {
+          try {
+            await invoke('start_app_update_download');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onCancelDownload={async () => {
+          const next = await invoke<AppUpdateStatus>('cancel_app_update');
+          setUpdateStatus(next);
+          toast.info('已取消更新下载');
+        }}
+        onApplyUpdate={async () => {
+          try {
+            await invoke('apply_app_update');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onSkipVersion={async (version) => {
+          try {
+            const next = await invoke<AppUpdateStatus>('skip_app_update_version', { version });
+            setUpdateStatus(next);
+            toast.info(`已跳过 V${version}`);
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onExportManual={async () => {
+          try {
+            const savedPath = await invoke<string>('export_staged_windows_update');
+            toast.success(`已导出至 ${savedPath}`);
+            setUpdateDialogOpen(false);
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onRelaunchAdmin={async () => {
+          try {
+            await invoke('desktop_relaunch_admin');
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+        onRetryCheck={handleCheckUpdate}
       />
 
       <GlassToaster

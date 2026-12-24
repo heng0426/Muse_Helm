@@ -62,6 +62,7 @@ import com.musehelm.app.ui.components.SlidingCapsuleBar
 import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 import com.musehelm.app.update.AndroidUpdateManifest
+import com.musehelm.app.update.UpdateSource
 import java.util.Locale
 
 @Composable
@@ -776,6 +777,8 @@ fun SettingsBottomSheet(
     onSetKeepAliveGuideDismissed: (Boolean) -> Unit,
     availableUpdate: AndroidUpdateManifest?,
     updateChecking: Boolean,
+    autoCheckCloudUpdate: Boolean,
+    onChangeAutoCheckCloudUpdate: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onOpenPageSync: () -> Unit,
@@ -1185,7 +1188,8 @@ fun SettingsBottomSheet(
                         )
                         Text(
                             text = if (availableUpdate != null) {
-                                "可升级至 V${availableUpdate.versionName} · ${formatUpdateMb(availableUpdate.sizeBytes)}"
+                                val srcLabel = if (availableUpdate.source == UpdateSource.PC_LAN) "局域网" else "在线"
+                                "可升级至 V${availableUpdate.versionName} · $srcLabel · ${formatUpdateMb(availableUpdate.sizeBytes)}"
                             } else {
                                 "当前 V${BuildConfig.VERSION_NAME}"
                             },
@@ -1218,6 +1222,15 @@ fun SettingsBottomSheet(
                         }
                     }
                 }
+
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.CloudDownload,
+                    iconTint = p.accentPrimary,
+                    title = "每日自动检查云端更新",
+                    checked = autoCheckCloudUpdate,
+                    onCheckedChange = onChangeAutoCheckCloudUpdate,
+                )
 
                 // Quiet expandable entry once the top Keep-Alive setup card is dismissed/completed
                 AnimatedVisibility(

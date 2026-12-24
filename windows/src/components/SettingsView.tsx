@@ -4,6 +4,7 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
   Ban,
   Copy,
+  Download,
   FolderOpen,
   Globe,
   Monitor,
@@ -12,6 +13,7 @@ import {
   Save,
   Shield,
   SlidersHorizontal,
+  Smartphone,
   Sun,
 } from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
@@ -19,13 +21,20 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import type { AndroidUpdateManifest, AppConfig, ProxyConfig, ProxyMode } from '@/types';
+import type {
+  AndroidUpdateManifest,
+  AppConfig,
+  AppUpdateStatus,
+  ProxyConfig,
+  ProxyMode,
+} from '@/types';
 
 interface SettingsViewProps {
   config: AppConfig;
   configDir: string;
   appVersion: string;
   androidUpdate: AndroidUpdateManifest | null;
+  updateStatus: AppUpdateStatus | null;
   selfElevated: boolean;
   systemProxy: string | null;
   onScanSystemProxy: () => Promise<string | null>;
@@ -43,6 +52,13 @@ interface SettingsViewProps {
     blockRemotePairing: boolean;
     proxy: ProxyConfig;
   }) => Promise<void>;
+  onSaveUpdateSettings: (payload: {
+    autoCheck: boolean;
+    autoSyncAndroidOta: boolean;
+  }) => Promise<void>;
+  onCheckUpdate: () => Promise<void>;
+  onOpenUpdateDialog: () => void;
+  onSyncAndroidOta: () => Promise<void>;
   onRelaunchAdmin: () => Promise<void>;
 }
 
@@ -51,11 +67,16 @@ export function SettingsView({
   configDir,
   appVersion,
   androidUpdate,
+  updateStatus,
   selfElevated,
   systemProxy,
   onScanSystemProxy,
   onPreviewTheme,
   onSaveSettings,
+  onSaveUpdateSettings,
+  onCheckUpdate,
+  onOpenUpdateDialog,
+  onSyncAndroidOta,
   onRelaunchAdmin,
 }: SettingsViewProps) {
   const [serverName, setServerName] = useState(config.serverName);
@@ -407,44 +428,151 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Storage, Privilege & Version Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-5 py-4">
-        <div className="space-y-0.5 text-[12px]">
-          <div className="font-semibold">
-            Muse Helm <span className="font-mono text-[var(--accent)]">V{appVersion}</span>
-            {androidUpdate ? (
-              <span className="ml-2 font-mono text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
-                · Android OTA V{androidUpdate.versionName} ({(androidUpdate.sizeBytes / 1024 / 1024).toFixed(1)} MB)
+      {/* Storage, Privilege & Version Update Footer */}
+      <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1 text-[12px]">
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <span>
+                Muse Helm <span className="font-mono text-[var(--accent)]">V{appVersion}</span>
               </span>
-            ) : (
-              <span className="ml-2 text-[11px] font-normal text-[var(--text-muted)]">
-                · 未检测到本地 Android OTA 包
-              </span>
+              {updateStatus?.latestWindows ? (
+                <button
+                  type="button"
+                  onClick={onOpenUpdateDialog}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#007AFF]/14 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#007AFF] transition-colors hover:bg-[#007AFF]/22 dark:bg-[#0A84FF]/20 dark:text-[#60A5FA]"
+                >
+                  {updateStatus.phase === 'downloading'
+                    ? `下载中 ${updateStatus.percent}%`
+                    : updateStatus.phase === 'verifying'
+                      ? '校验中…'
+                      : updateStatus.phase === 'ready_to_install'
+                        ? `待重启更新 V${updateStatus.latestWindows.version}`
+                        : `发现新版 V${updateStatus.latestWindows.version}`}
+                </button>
+              ) : updateStatus?.phase === 'up_to_date' && !updateStatus.error ? (
+                <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                  已是最新
+                </span>
+              ) : null}
+
+              {androidUpdate ? (
+                <span className="font-mono text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
+                  · Android OTA V{androidUpdate.versionName} (
+                  {(androidUpdate.sizeBytes / 1024 / 1024).toFixed(1)} MB)
+                </span>
+              ) : (
+                <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                  · 未检测到本地 Android OTA 包
+                </span>
+              )}
+
+              {updateStatus?.androidSyncNeeded && updateStatus.latestAndroid && (
+                <button
+                  type="button"
+                  disabled={updateStatus.androidSyncing}
+                  onClick={() => void onSyncAndroidOta()}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-emerald-500/14 px-2 py-0.5 text-[11px] font-medium text-emerald-700 transition-colors hover:bg-emerald-500/22 disabled:opacity-50 dark:text-emerald-300"
+                >
+                  <Smartphone className="h-3 w-3" />
+                  {updateStatus.androidSyncing
+                    ? '同步手机包中…'
+                    : `同步手机包 V${updateStatus.latestAndroid.versionName}`}
+                </button>
+              )}
+            </div>
+            <div className="font-mono text-[11px] text-[var(--text-muted)]">
+              配置目录：{configDir}
+            </div>
+            {updateStatus?.androidSyncMessage && (
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                {updateStatus.androidSyncMessage}
+              </div>
             )}
           </div>
-          <div className="font-mono text-[11px] text-[var(--text-muted)]">
-            配置目录：{configDir}
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <GlassButton
-            size="sm"
-            onClick={() => void revealItemInDir(configDir)}
-            icon={<FolderOpen />}
-            iconPosition="start"
-          >
-            打开配置目录
-          </GlassButton>
-          {!selfElevated && (
+          <div className="flex flex-wrap items-center gap-2">
+            {updateStatus?.latestWindows &&
+            (!updateStatus.skipped ||
+              updateStatus.phase === 'downloading' ||
+              updateStatus.phase === 'verifying' ||
+              updateStatus.phase === 'ready_to_install') ? (
+              <GlassButton
+                size="sm"
+                material="tinted"
+                onClick={onOpenUpdateDialog}
+                icon={<Download />}
+                iconPosition="start"
+                className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+              >
+                {updateStatus.phase === 'downloading'
+                  ? `下载中 ${updateStatus.percent}%`
+                  : updateStatus.phase === 'ready_to_install'
+                    ? '重启并更新'
+                    : `升级至 V${updateStatus.latestWindows.version}`}
+              </GlassButton>
+            ) : (
+              <GlassButton
+                size="sm"
+                disabled={updateStatus?.phase === 'checking'}
+                onClick={() => void onCheckUpdate()}
+                icon={
+                  <RefreshCw
+                    className={updateStatus?.phase === 'checking' ? 'animate-spin' : ''}
+                  />
+                }
+                iconPosition="start"
+              >
+                {updateStatus?.phase === 'checking' ? '检查中...' : '检查更新'}
+              </GlassButton>
+            )}
             <GlassButton
               size="sm"
-              onClick={() => void onRelaunchAdmin()}
-              icon={<Shield />}
+              onClick={() => void revealItemInDir(configDir)}
+              icon={<FolderOpen />}
               iconPosition="start"
             >
-              以管理员权限重启
+              打开配置目录
             </GlassButton>
-          )}
+            {!selfElevated && (
+              <GlassButton
+                size="sm"
+                onClick={() => void onRelaunchAdmin()}
+                icon={<Shield />}
+                iconPosition="start"
+              >
+                以管理员权限重启
+              </GlassButton>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4 border-t border-[var(--hairline)] pt-3">
+          <Switch
+            size="sm"
+            color="#007AFF"
+            checked={config.update?.autoCheck ?? true}
+            onChange={(checked) =>
+              void onSaveUpdateSettings({
+                autoCheck: checked,
+                autoSyncAndroidOta: config.update?.autoSyncAndroidOta ?? true,
+              })
+            }
+            label="启动时自动检查更新"
+            description="每 6 小时静默检查 GitHub Release，仅红点轻提示"
+          />
+          <Switch
+            size="sm"
+            color="#10B981"
+            checked={config.update?.autoSyncAndroidOta ?? true}
+            onChange={(checked) =>
+              void onSaveUpdateSettings({
+                autoCheck: config.update?.autoCheck ?? true,
+                autoSyncAndroidOta: checked,
+              })
+            }
+            label="同步拉取手机局域网安装包"
+            description="更新电脑时顺带缓存同版 APK，手机连上电脑即享局域网秒升"
+          />
         </div>
       </div>
     </div>

@@ -459,6 +459,14 @@ class PrefsStore(context: Context) {
         prefs.edit().remove("skipped_update_version_code").apply()
     }
 
+    var autoCheckCloudUpdate: Boolean
+        get() = prefs.getBoolean("auto_check_cloud_update", true)
+        set(v) = prefs.edit().putBoolean("auto_check_cloud_update", v).apply()
+
+    var lastCloudUpdateCheckAt: Long
+        get() = prefs.getLong("last_cloud_update_check_at", 0L)
+        set(v) = prefs.edit().putLong("last_cloud_update_check_at", v).apply()
+
     companion object {
         private const val KEY_SAVED_SERVERS = "saved_servers_v2"
         private const val KEY_ACTIVE_SERVER_ID = "active_server_id"

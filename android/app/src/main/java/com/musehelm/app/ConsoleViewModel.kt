@@ -100,6 +100,9 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _keepAliveGuideDismissed = MutableStateFlow(prefs.keepAliveGuideDismissed)
     val keepAliveGuideDismissed = _keepAliveGuideDismissed.asStateFlow()
 
+    private val _autoCheckCloudUpdate = MutableStateFlow(prefs.autoCheckCloudUpdate)
+    val autoCheckCloudUpdate = _autoCheckCloudUpdate.asStateFlow()
+
     val savedServers = prefs.savedServersFlow
     val activeServerId = prefs.activeServerIdFlow
 
@@ -197,6 +200,12 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             client.snapshot.collect { snap ->
                 updater.onServerManifestObserved(snap.androidUpdate)
             }
+        }
+
+        // Daily silent cloud update check (works even when PC is offline)
+        viewModelScope.launch {
+            delay(3_000L)
+            updater.maybeAutoCheckCloud()
         }
 
         // Observe layout sync events: detect brand-new PC vs persist remembered local bundle
@@ -997,6 +1006,14 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         _draftText.value = null
     }
 
+    fun setAutoCheckCloudUpdate(enabled: Boolean) {
+        prefs.autoCheckCloudUpdate = enabled
+        _autoCheckCloudUpdate.value = enabled
+        if (enabled) {
+            updater.maybeAutoCheckCloud()
+        }
+    }
+
     fun checkAppUpdate() {
         updater.checkNow(
             host = prefs.host,
@@ -1022,6 +1039,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun onHostResumed(activityContext: Context) {
         appRuntime.isAppInForeground = true
         updater.onHostResumed(activityContext)
+        updater.maybeAutoCheckCloud()
         clipboardSync.onForegroundAttach()
         if (client.connectionState.value == ConnectionState.CONNECTED &&
             EndpointResolver.transportRank(client.transportMode.value) > EndpointResolver.transportRank(TransportMode.USB)

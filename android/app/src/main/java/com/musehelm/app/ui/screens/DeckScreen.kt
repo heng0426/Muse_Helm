@@ -96,6 +96,7 @@ fun DeckScreen(
     val hideStatusBar by vm.landscapeHideStatusBar.collectAsState()
     val keepAliveAutoStartConfirmed by vm.keepAliveAutoStartConfirmed.collectAsState()
     val keepAliveGuideDismissed by vm.keepAliveGuideDismissed.collectAsState()
+    val autoCheckCloudUpdate by vm.autoCheckCloudUpdate.collectAsState()
     val inStandby by vm.inStandby.collectAsState()
     val editMode by vm.editMode.collectAsState()
     val voiceHistory by vm.voiceHistory.collectAsState()
@@ -785,6 +786,8 @@ fun DeckScreen(
                 onSetKeepAliveGuideDismissed = { vm.setKeepAliveGuideDismissed(it) },
                 availableUpdate = availableUpdate,
                 updateChecking = updateState is UpdateUiState.Checking,
+                autoCheckCloudUpdate = autoCheckCloudUpdate,
+                onChangeAutoCheckCloudUpdate = { vm.setAutoCheckCloudUpdate(it) },
                 onCheckUpdate = {
                     showSettings = false
                     vm.checkAppUpdate()

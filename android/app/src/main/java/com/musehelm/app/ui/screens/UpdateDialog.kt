@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musehelm.app.ui.theme.LocalExpressivePalette
 import com.musehelm.app.update.AndroidUpdateManifest
+import com.musehelm.app.update.UpdateSource
 import com.musehelm.app.update.UpdateUiState
 import java.util.Locale
 
@@ -55,7 +56,14 @@ fun UpdateDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = buildString {
-                            append("局域网直推 · ${formatBytes(state.manifest.sizeBytes)}")
+                            append(
+                                if (state.manifest.source == UpdateSource.PC_LAN) {
+                                    "局域网 / USB 直推"
+                                } else {
+                                    "GitHub 在线下载"
+                                },
+                            )
+                            append(" · ${formatBytes(state.manifest.sizeBytes)}")
                             if (state.cachedReady) append(" · 已缓存")
                         },
                         fontSize = 12.sp,
@@ -115,7 +123,20 @@ fun UpdateDialog(
                         trackColor = p.deckBorder,
                     )
                     Text(
-                        text = "${formatBytes(state.downloadedBytes)} / ${formatBytes(state.totalBytes)} · ${state.percent}%",
+                        text = buildString {
+                            append(
+                                if (state.activeSource == UpdateSource.PC_LAN) {
+                                    "局域网直推 · "
+                                } else {
+                                    "在线下载 · "
+                                },
+                            )
+                            append("${formatBytes(state.downloadedBytes)} / ${formatBytes(state.totalBytes)}")
+                            if (state.speedBps > 0L) {
+                                append(" · ${formatSpeed(state.speedBps)}")
+                            }
+                            append(" · ${state.percent}%")
+                        },
                         fontSize = 12.5.sp,
                         color = p.inkSecondary,
                     )
@@ -315,4 +336,11 @@ private fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 MB"
     val mb = bytes / 1024.0 / 1024.0
     return String.format(Locale.US, "%.1f MB", mb)
+}
+
+private fun formatSpeed(bps: Long): String {
+    if (bps < 1024L) return "$bps B/s"
+    val kb = bps / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB/s", kb)
+    return String.format(Locale.US, "%.1f MB/s", kb / 1024.0)
 }
