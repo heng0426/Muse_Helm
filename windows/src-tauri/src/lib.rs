@@ -666,17 +666,24 @@ fn file_transfer_open_item(
 }
 
 #[tauri::command]
-fn file_transfer_reveal_item(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+async fn file_transfer_reveal_item(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<(), String> {
     let path = file_transfer::local_path_for_item(&state, &id)?;
-    file_transfer::reveal_path_in_explorer(&path)
+    tauri::async_runtime::spawn_blocking(move || file_transfer::reveal_path_in_explorer(&path))
+        .await
+        .map_err(|e| format!("打开资源管理器失败: {e}"))?
 }
 
 #[tauri::command]
-fn file_transfer_open_download_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn file_transfer_open_download_dir(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let cfg = state.config.read().unwrap().file_transfer.clone();
     let dir = file_transfer::effective_download_dir(&cfg);
     let _ = std::fs::create_dir_all(&dir);
-    file_transfer::reveal_path_in_explorer(&dir)
+    tauri::async_runtime::spawn_blocking(move || file_transfer::reveal_path_in_explorer(&dir))
+        .await
+        .map_err(|e| format!("打开接收目录失败: {e}"))?
 }
 
 #[tauri::command]

@@ -1202,6 +1202,44 @@ pub fn broadcast_file_transfer_state(state: &AppState) {
     state.emit_ui_event("file-transfer-updated");
 }
 
+/// Normalize a path for Windows Shell APIs (`ILCreateFromPathW`, `ShellExecuteExW`, `explorer.exe`).
+///
+/// Converts forward slashes to backslashes, resolves relative / `.` / `..` segments, and strips
+/// extended-length verbatim prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\host\share` -> `\\host\share`)
+/// which Win32 Shell APIs reject or fall back to opening Documents on.
+pub fn normalize_windows_shell_path(path: &Path) -> PathBuf {
+    fn strip_verbatim(raw: &str) -> String {
+        let slashed = raw.replace('/', "\\");
+        if let Some(rest) = slashed.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = slashed.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            slashed
+        }
+    }
+
+    let stripped = strip_verbatim(&path.to_string_lossy());
+    if stripped.is_empty() {
+        return PathBuf::new();
+    }
+    let candidate = PathBuf::from(&stripped);
+    match std::path::absolute(&candidate) {
+        Ok(abs) => PathBuf::from(strip_verbatim(&abs.to_string_lossy())),
+        Err(_) => candidate,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn explorer_select_raw_arg(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    // explorer.exe parses commas as switch delimiters and rejects embedded quotes.
+    if text.is_empty() || text.contains('"') || text.contains(',') {
+        return None;
+    }
+    Some(format!("/select,\"{text}\""))
+}
+
 pub fn local_path_for_item(state: &AppState, id: &str) -> Result<PathBuf, String> {
     let rec = state
         .file_transfer
@@ -1212,7 +1250,7 @@ pub fn local_path_for_item(state: &AppState, id: &str) -> Result<PathBuf, String
     let p = rec
         .local_path
         .ok_or_else(|| "该记录没有本地文件路径".to_string())?;
-    let path = PathBuf::from(p);
+    let path = normalize_windows_shell_path(&PathBuf::from(p));
     if !path.exists() {
         return Err("文件已被移动或删除".to_string());
     }
@@ -1222,18 +1260,7 @@ pub fn local_path_for_item(state: &AppState, id: &str) -> Result<PathBuf, String
 pub fn reveal_path_in_explorer(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        if path.is_file() {
-            std::process::Command::new("explorer.exe")
-                .arg(format!("/select,{}", path.to_string_lossy()))
-                .spawn()
-                .map_err(|e| format!("打开资源管理器失败: {e}"))?;
-        } else {
-            std::process::Command::new("explorer.exe")
-                .arg(path)
-                .spawn()
-                .map_err(|e| format!("打开文件夹失败: {e}"))?;
-        }
-        Ok(())
+        win_ft::reveal_path_in_explorer(path)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1268,7 +1295,8 @@ pub fn get_or_generate_thumbnail_png(state: &AppState, id: &str, device_key: &st
 mod win_ft {
     use super::*;
     use crate::clipboard::encode_rgba_to_png;
-    use windows::core::{Interface, HSTRING, PCWSTR};
+    use std::os::windows::process::CommandExt;
+    use windows::core::{w, Interface, HSTRING, PCWSTR};
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
@@ -1278,10 +1306,13 @@ mod win_ft {
         CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, ShellLink,
-        SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
+        ILCreateFromPathW, ILFindLastID, ILFree, IShellItemImageFactory, IShellLinkW,
+        SHCreateItemFromParsingName, SHOpenFolderAndSelectItems, ShellExecuteExW, ShellLink,
+        SHELLEXECUTEINFOW, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
     };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     struct ComGuard(bool);
     impl ComGuard {
@@ -1300,6 +1331,120 @@ mod win_ft {
                 }
             }
         }
+    }
+
+    pub(super) struct OwnedPidl(*mut ITEMIDLIST);
+
+    impl OwnedPidl {
+        pub(super) fn from_path(path: &Path) -> Option<Self> {
+            let wide = HSTRING::from(path);
+            let raw = unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) };
+            if raw.is_null() {
+                None
+            } else {
+                Some(Self(raw))
+            }
+        }
+
+        pub(super) fn as_const_ptr(&self) -> *const ITEMIDLIST {
+            self.0 as *const ITEMIDLIST
+        }
+
+        pub(super) fn last_id_ptr(&self) -> *const ITEMIDLIST {
+            unsafe { ILFindLastID(self.0 as *const ITEMIDLIST) as *const ITEMIDLIST }
+        }
+    }
+
+    impl Drop for OwnedPidl {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    ILFree(Some(self.0 as *const ITEMIDLIST));
+                }
+            }
+        }
+    }
+
+    fn shell_open_directory(dir: &Path) -> Result<(), String> {
+        let dir_wide = HSTRING::from(dir);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            nShow: SW_SHOWNORMAL.0,
+            lpVerb: w!("open"),
+            lpFile: PCWSTR(dir_wide.as_ptr()),
+            ..Default::default()
+        };
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok.is_ok() {
+            return Ok(());
+        }
+        let text = dir.to_string_lossy();
+        if !text.contains('"') {
+            std::process::Command::new("explorer.exe")
+                .raw_arg(format!("\"{text}\""))
+                .spawn()
+                .map_err(|e| format!("打开文件夹失败: {e}"))?;
+            return Ok(());
+        }
+        Err(format!("打开文件夹失败: {}", ok.unwrap_err()))
+    }
+
+    fn shell_select_file(file: &Path) -> Result<(), String> {
+        let _com = ComGuard::init();
+        if let Some(file_pidl) = OwnedPidl::from_path(file) {
+            let select_res = if let Some(parent_pidl) =
+                file.parent().and_then(OwnedPidl::from_path)
+            {
+                let child = file_pidl.last_id_ptr();
+                unsafe {
+                    SHOpenFolderAndSelectItems(parent_pidl.as_const_ptr(), Some(&[child]), 0)
+                }
+            } else {
+                unsafe { SHOpenFolderAndSelectItems(file_pidl.as_const_ptr(), None, 0) }
+            };
+            if select_res.is_ok() {
+                return Ok(());
+            }
+        }
+
+        // Fallback 1: properly quoted `/select,"<path>"` (never quoting `/select,` itself)
+        // when the path has no commas or quotes that explorer.exe would split on.
+        if let Some(raw_arg) = explorer_select_raw_arg(file) {
+            if std::process::Command::new("explorer.exe")
+                .raw_arg(raw_arg)
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+
+        // Fallback 2: open the containing folder directly via ShellExecuteExW.
+        if let Some(parent) = file.parent() {
+            if parent.exists() {
+                return shell_open_directory(parent);
+            }
+        }
+        Err("打开资源管理器失败".to_string())
+    }
+
+    pub fn reveal_path_in_explorer(path: &Path) -> Result<(), String> {
+        let normalized = normalize_windows_shell_path(path);
+        if !normalized.exists() {
+            return Err("文件或目录已被移动或删除".to_string());
+        }
+        let is_file = normalized.is_file();
+        // Run Shell COM API on a dedicated STA thread so it never collides with MTA/WebView threads.
+        std::thread::spawn(move || {
+            if is_file {
+                shell_select_file(&normalized)
+            } else {
+                let _com = ComGuard::init();
+                shell_open_directory(&normalized)
+            }
+        })
+        .join()
+        .map_err(|_| "打开资源管理器线程异常退出".to_string())?
     }
 
     pub fn sendto_shortcut_path() -> Option<PathBuf> {
@@ -1548,6 +1693,55 @@ mod tests {
         store.records[0].item.expires_at = Utc::now().timestamp_millis() - 1;
         assert!(store.prune_expired_in_place());
         assert_eq!(store.records[0].item.status, FileTransferItemStatus::Expired);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalizes_windows_shell_paths_and_quotes_explorer_fallback_safely() {
+        assert_eq!(
+            normalize_windows_shell_path(Path::new(r"\\?\C:\Users\Heng\Downloads\Muse_Helm\photo (1).jpg")),
+            PathBuf::from(r"C:\Users\Heng\Downloads\Muse_Helm\photo (1).jpg")
+        );
+        assert_eq!(
+            normalize_windows_shell_path(Path::new("C:/Users/Heng/Downloads/Muse_Helm/测试 文件,a=b.pdf")),
+            PathBuf::from(r"C:\Users\Heng\Downloads\Muse_Helm\测试 文件,a=b.pdf")
+        );
+        assert_eq!(
+            normalize_windows_shell_path(Path::new(r"\\?\UNC\nas\share\my folder\doc (2).txt")),
+            PathBuf::from(r"\\nas\share\my folder\doc (2).txt")
+        );
+
+        assert_eq!(
+            explorer_select_raw_arg(Path::new(r"C:\Users\Heng\Downloads\Muse_Helm\photo (1).jpg")),
+            Some(r#"/select,"C:\Users\Heng\Downloads\Muse_Helm\photo (1).jpg""#.to_string())
+        );
+        assert_eq!(
+            explorer_select_raw_arg(Path::new(r"C:\Users\Heng\Downloads\Muse_Helm\a,b.jpg")),
+            None
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn resolves_shell_pidl_for_filenames_with_spaces_commas_and_unicode() {
+        let dir = std::env::temp_dir().join(format!(
+            "muse ft shell {} (test)",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let tricky_file = dir.join("手机 照片 (1),a=b&c#1.txt");
+        fs::write(&tricky_file, b"hello").unwrap();
+
+        let normalized = normalize_windows_shell_path(&tricky_file);
+        assert!(normalized.is_file());
+        assert!(!normalized.to_string_lossy().starts_with(r"\\?\"));
+
+        let file_pidl = win_ft::OwnedPidl::from_path(&normalized);
+        let parent_pidl = normalized.parent().and_then(win_ft::OwnedPidl::from_path);
+        assert!(file_pidl.is_some(), "ILCreateFromPathW should parse spaces/commas/unicode");
+        assert!(parent_pidl.is_some(), "ILCreateFromPathW should parse parent dir with spaces");
+        assert!(!file_pidl.unwrap().last_id_ptr().is_null());
 
         let _ = fs::remove_dir_all(&dir);
     }
