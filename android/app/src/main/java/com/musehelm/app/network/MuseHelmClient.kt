@@ -52,6 +52,18 @@ private class NoDelaySocketFactory(
         createWithFallback { it.createSocket(address, port, localAddress, localPort) }
 }
 
+class TapPairUnsupportedException :
+    IllegalStateException("该电脑版本较旧，请使用扫码或配对码连接（升级电脑端后支持弹窗一键确认）")
+
+sealed interface PairPollOutcome {
+    data class Pending(val remainingSec: Int) : PairPollOutcome
+    data class Approved(val credentials: PairCredentials) : PairPollOutcome
+    data object Rejected : PairPollOutcome
+    data object Cancelled : PairPollOutcome
+    data object Expired : PairPollOutcome
+    data class Failed(val message: String) : PairPollOutcome
+}
+
 class MuseHelmClient(
     private val scope: CoroutineScope,
     private val clientKeyProvider: () -> String,
@@ -67,9 +79,12 @@ class MuseHelmClient(
     private val onNetworkHintObserved: (
         lanIps: List<String>,
         tailscaleIp: String?,
+        remoteUrl: String?,
         serverId: String,
         serverName: String,
-    ) -> Unit = { _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _ -> },
+    private val onServerAuthExpired: (serverId: String) -> Unit = {},
+    private val lanRediscoverProvider: suspend (expectedServerId: String, port: Int) -> DiscoveredHost? = { _, _ -> null },
 ) {
     private val client = OkHttpClient.Builder()
         .socketFactory(NoDelaySocketFactory())
@@ -109,6 +124,11 @@ class MuseHelmClient(
         .socketFactory(NoDelaySocketFactory { wifiNetworkProvider()?.socketFactory ?: SocketFactory.getDefault() })
         .connectTimeout(850, TimeUnit.MILLISECONDS)
         .readTimeout(900, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val pairPollClient = client.newBuilder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private val _connectionState = MutableStateFlow(ConnectionState.DISCONNECTED)
@@ -162,6 +182,7 @@ class MuseHelmClient(
     private val socketLock = Any()
     @Volatile
     private var ws: WebSocket? = null
+    private var currentServerId: String = ""
     private var currentHost: String = ""
     private var currentPort: Int = 28910
     private var currentRemoteUrl: String = ""
@@ -170,6 +191,8 @@ class MuseHelmClient(
     private var endpointIndex: Int = 0
     private var stickyEndpoint: ServerEndpoint? = null
     private var stickyRetriesLeft: Int = 0
+    private var failedAttemptsInCycle: Int = 0
+    private var lastRediscoverAtMs: Long = 0L
     @Volatile
     private var shouldReconnect = false
     private var reconnectJob: Job? = null
@@ -207,13 +230,45 @@ class MuseHelmClient(
         _snapshot.value = transform(_snapshot.value)
     }
 
+    private fun parsePairCredentials(
+        json: JSONObject,
+        fallbackHost: String,
+        fallbackPort: Int,
+    ): PairCredentials {
+        val token = json.getString("deviceToken")
+        val serverName = json.optString("serverName", fallbackHost).trim().ifBlank { fallbackHost }
+        val deviceId = json.optString("deviceId", "")
+        val serverId = json.optString("serverId").trim()
+        val port = json.optInt("port", fallbackPort).coerceIn(1, 65535)
+        val lanIps = ProtocolParsers.parseStringList(json.optJSONArray("lanIps"))
+            .filter { EndpointResolver.isLanHost(it) }
+            .ifEmpty {
+                if (EndpointResolver.isLanHost(fallbackHost)) listOf(fallbackHost.trim()) else emptyList()
+            }
+        val tsIp = if (json.isNull("tailscaleIp")) "" else json.optString("tailscaleIp").trim()
+        val remoteUrl = EndpointResolver.normalizeRemoteUrl(
+            json.optString("remoteUrl").trim(),
+            defaultPort = port,
+        )
+        return PairCredentials(
+            deviceId = deviceId,
+            deviceToken = token,
+            serverId = serverId,
+            serverName = serverName,
+            port = port,
+            lanIps = lanIps,
+            tailscaleIp = tsIp,
+            remoteUrl = remoteUrl,
+        )
+    }
+
     suspend fun pairWithCode(
         host: String,
         port: Int,
         code: String,
         clientKey: String = "",
         deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
-    ): Result<Triple<String, String, String>> = withContext(Dispatchers.IO) {
+    ): Result<PairCredentials> = withContext(Dispatchers.IO) {
         runCatching {
             val endpoint = EndpointResolver.resolveHostEndpoint(host, port)
                 ?: throw IllegalArgumentException("无效的主机地址")
@@ -232,12 +287,104 @@ class MuseHelmClient(
                 if (!resp.isSuccessful) {
                     throw IllegalStateException(text.ifBlank { "HTTP ${resp.code}" })
                 }
-                val json = JSONObject(text)
-                val token = json.getString("deviceToken")
-                val serverName = json.optString("serverName", host)
-                val deviceId = json.optString("deviceId", "")
-                Triple(token, serverName, deviceId)
+                parsePairCredentials(JSONObject(text), host, port)
             }
+        }
+    }
+
+    suspend fun requestTapPairing(
+        host: String,
+        port: Int,
+        clientKey: String,
+        deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+    ): Result<PendingPairConfirmation> = withContext(Dispatchers.IO) {
+        runCatching {
+            val endpoint = EndpointResolver.resolveHostEndpoint(host, port)
+                ?: throw IllegalArgumentException("无效的主机地址")
+            val httpClient = when (endpoint.transport) {
+                TransportMode.USB -> usbWsClient
+                TransportMode.LAN -> lanWsClient
+                else -> client
+            }
+            val bodyJson = JSONObject().apply {
+                put("deviceName", deviceName.ifBlank { "Android 手机" })
+                put("platform", "android")
+                if (clientKey.isNotBlank()) put("clientKey", clientKey)
+            }
+            val req = Request.Builder()
+                .url(endpoint.httpUrl("/api/pair/request"))
+                .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (resp.code == 404) {
+                    throw TapPairUnsupportedException()
+                }
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException(text.ifBlank { "请求失败 (HTTP ${resp.code})" })
+                }
+                val json = JSONObject(text)
+                val expiresInSec = json.optInt("expiresInSec", 60).coerceIn(10, 180)
+                PendingPairConfirmation(
+                    requestId = json.getString("requestId"),
+                    pollSecret = json.getString("pollSecret"),
+                    endpointBaseUrl = endpoint.httpBaseUrl,
+                    host = host.trim(),
+                    port = port,
+                    serverId = json.optString("serverId").trim(),
+                    serverName = json.optString("serverName", host).trim().ifBlank { host },
+                    verifyCode = json.getString("verifyCode"),
+                    expiresAtMs = System.currentTimeMillis() + expiresInSec * 1000L,
+                )
+            }
+        }
+    }
+
+    suspend fun pollTapPairing(
+        pending: PendingPairConfirmation,
+        waitMs: Long = 12_000L,
+    ): PairPollOutcome = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${pending.endpointBaseUrl}/api/pair/request/${pending.requestId}?waitMs=$waitMs")
+                .header("X-Muse-Poll-Secret", pending.pollSecret)
+                .header("Cache-Control", "no-store")
+                .get()
+                .build()
+            pairPollClient.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (resp.code == 404 || resp.code == 410) {
+                    return@use PairPollOutcome.Expired
+                }
+                if (!resp.isSuccessful) {
+                    return@use PairPollOutcome.Failed(text.ifBlank { "HTTP ${resp.code}" })
+                }
+                val json = JSONObject(text)
+                when (json.optString("status")) {
+                    "pending" -> PairPollOutcome.Pending(json.optInt("remainingSec", 0))
+                    "approved" -> PairPollOutcome.Approved(
+                        parsePairCredentials(json, pending.host, pending.port),
+                    )
+                    "rejected" -> PairPollOutcome.Rejected
+                    "cancelled" -> PairPollOutcome.Cancelled
+                    "expired" -> PairPollOutcome.Expired
+                    else -> PairPollOutcome.Failed("未知配对状态")
+                }
+            }
+        }.getOrElse { err ->
+            if (err is CancellationException) throw err
+            PairPollOutcome.Failed(err.message ?: "网络连接异常")
+        }
+    }
+
+    suspend fun cancelTapPairing(pending: PendingPairConfirmation) = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${pending.endpointBaseUrl}/api/pair/request/${pending.requestId}")
+                .header("X-Muse-Poll-Secret", pending.pollSecret)
+                .delete()
+                .build()
+            client.newCall(req).execute().close()
         }
     }
 
@@ -253,7 +400,14 @@ class MuseHelmClient(
         )
     }
 
-    fun connect(host: String, port: Int, remoteUrl: String, token: String) {
+    fun connect(
+        serverId: String,
+        host: String,
+        port: Int,
+        remoteUrl: String,
+        token: String,
+    ) {
+        val sid = serverId.trim()
         val h = host.trim()
         val r = EndpointResolver.normalizeRemoteUrl(remoteUrl, defaultPort = port)
         val t = token.trim()
@@ -267,12 +421,21 @@ class MuseHelmClient(
             preferRemote = preferRemoteProvider(),
         )
         if (plan.isEmpty() || t.isBlank()) return
+        var serverChanged = false
         synchronized(socketLock) {
-            val sameTarget = currentHost == h && currentPort == port && currentRemoteUrl == r && currentToken == t
+            val sameTarget = currentServerId == sid &&
+                currentHost == h &&
+                currentPort == port &&
+                currentRemoteUrl == r &&
+                currentToken == t
             val curState = _connectionState.value
             if (sameTarget && ws != null && (curState == ConnectionState.CONNECTED || curState == ConnectionState.CONNECTING)) {
                 return
             }
+            serverChanged = currentServerId != sid || currentToken != t
+            upgradeProbeJob?.cancel()
+            periodicUpgradeJob?.cancel()
+            currentServerId = sid
             currentHost = h
             currentPort = port
             currentRemoteUrl = r
@@ -281,8 +444,16 @@ class MuseHelmClient(
             endpointIndex = 0
             stickyEndpoint = null
             stickyRetriesLeft = 0
+            failedAttemptsInCycle = 0
+            lastRediscoverAtMs = 0L
             shouldReconnect = true
             backoffMs = 350L
+        }
+        if (serverChanged) {
+            _switchableWindows.value = emptyList()
+            _rttMs.value = null
+            _activeEndpoint.value = null
+            _transportMode.value = TransportMode.DISCONNECTED
         }
         openSocket()
     }
@@ -438,7 +609,7 @@ class MuseHelmClient(
         val candidates = freshPlan.filter { EndpointResolver.transportRank(it.transport) < curRank }
         if (candidates.isEmpty()) return null
 
-        val expectedServerId = serverIdProvider()
+        val expectedServerId = currentServerId.ifBlank { serverIdProvider() }
         for (candidate in candidates) {
             if (isInteractiveBusyProvider()) return null
             if (probeEndpointIdentity(candidate, expectedServerId)) {
@@ -497,8 +668,9 @@ class MuseHelmClient(
                 }
                 val lanIps = ProtocolParsers.parseStringList(json.optJSONArray("ips"))
                 val tsIp = if (json.isNull("tailscaleIp")) null else json.optString("tailscaleIp").ifBlank { null }
+                val remoteUrl = json.optString("remoteUrl").trim().ifBlank { null }
                 val srvName = json.optString("name")
-                onNetworkHintObserved(lanIps, tsIp, remoteServerId, srvName)
+                onNetworkHintObserved(lanIps, tsIp, remoteUrl, remoteServerId, srvName)
                 true
             }
         }.getOrDefault(false)
@@ -568,11 +740,66 @@ class MuseHelmClient(
         )
     }
 
+    private fun fetchEndpointServerId(endpoint: ServerEndpoint): String {
+        val probeClient = when (endpoint.transport) {
+            TransportMode.USB -> usbProbeClient
+            TransportMode.LAN -> lanProbeClient
+            else -> probeBaseClient
+        }
+        val req = Request.Builder()
+            .url(endpoint.httpUrl("/api/info"))
+            .header("Cache-Control", "no-store")
+            .get()
+            .build()
+        return runCatching {
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val body = resp.body?.string().orEmpty()
+                JSONObject(body).optString("serverId").trim()
+            }
+        }.getOrDefault("")
+    }
+
+    private fun handleUnauthorized401(
+        endpoint: ServerEndpoint,
+        sessionServerId: String,
+        sessionToken: String,
+        headerServerId: String,
+    ) {
+        scope.launch(Dispatchers.IO) {
+            val remoteServerId = headerServerId.ifBlank { fetchEndpointServerId(endpoint) }
+            val stillSameSession = synchronized(socketLock) {
+                shouldReconnect && currentToken == sessionToken && currentServerId == sessionServerId
+            }
+            if (!stillSameSession) return@launch
+
+            if (!EndpointResolver.shouldTreatUnauthorizedAsExpired(sessionServerId, remoteServerId)) {
+                // Reconnect accidentally reached a different PC (e.g. another computer on LAN/Tailscale).
+                // Never clear token or halt reconnect; skip this endpoint and keep hunting for the real target.
+                scheduleReconnect(advanceEndpoint = true)
+                return@launch
+            }
+
+            synchronized(socketLock) {
+                if (currentToken != sessionToken || currentServerId != sessionServerId) return@launch
+                shouldReconnect = false
+                reconnectJob?.cancel()
+                pingJob?.cancel()
+                upgradeProbeJob?.cancel()
+                periodicUpgradeJob?.cancel()
+            }
+            _connectionState.value = ConnectionState.AUTH_EXPIRED
+            onServerAuthExpired(sessionServerId)
+        }
+    }
+
     private fun openSocket() {
         val old: WebSocket?
         val req: Request
         val targetEndpoint: ServerEndpoint
         val chosenClient: OkHttpClient
+        val sessionServerId: String
+        val sessionToken: String
         synchronized(socketLock) {
             if (endpointPlan.isEmpty()) return
             reconnectJob?.cancel()
@@ -582,6 +809,8 @@ class MuseHelmClient(
 
             val idx = endpointIndex.coerceIn(0, endpointPlan.lastIndex)
             targetEndpoint = endpointPlan[idx]
+            sessionServerId = currentServerId
+            sessionToken = currentToken
             chosenClient = when (targetEndpoint.transport) {
                 TransportMode.USB -> usbWsClient
                 TransportMode.LAN -> lanWsClient
@@ -596,11 +825,11 @@ class MuseHelmClient(
                 ConnectionState.CONNECTING
             }
 
-            // Send device token via Authorization header so tokens never leak into Cloudflare URL access logs
+            // Send device token via Authorization header so tokens never leak into proxy URL access logs
             val url = targetEndpoint.wsUrl("/ws/console")
             req = Request.Builder()
                 .url(url)
-                .header("Authorization", "Bearer $currentToken")
+                .header("Authorization", "Bearer $sessionToken")
                 .build()
             ws = chosenClient.newWebSocket(
                 req,
@@ -612,14 +841,12 @@ class MuseHelmClient(
                         }
                         synchronized(socketLock) {
                             backoffMs = 350L
+                            failedAttemptsInCycle = 0
                             stickyEndpoint = targetEndpoint
-                            stickyRetriesLeft = if (
-                                targetEndpoint.transport == TransportMode.TAILSCALE ||
-                                targetEndpoint.transport == TransportMode.REMOTE_WSS
-                            ) {
-                                2
-                            } else {
-                                0
+                            stickyRetriesLeft = when (targetEndpoint.transport) {
+                                TransportMode.TAILSCALE, TransportMode.REMOTE_WSS -> 2
+                                TransportMode.LAN -> 1
+                                else -> 0
                             }
                         }
                         _activeEndpoint.value = targetEndpoint
@@ -651,8 +878,18 @@ class MuseHelmClient(
                         _loadingWindows.value = false
                         _transportMode.value = TransportMode.DISCONNECTED
                         if (code == 4401) {
-                            shouldReconnect = false
-                            _connectionState.value = ConnectionState.AUTH_EXPIRED
+                            val same = synchronized(socketLock) {
+                                if (currentToken == sessionToken && currentServerId == sessionServerId) {
+                                    shouldReconnect = false
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (same) {
+                                _connectionState.value = ConnectionState.AUTH_EXPIRED
+                                onServerAuthExpired(sessionServerId)
+                            }
                         } else {
                             scheduleReconnect(advanceEndpoint = false)
                         }
@@ -668,8 +905,13 @@ class MuseHelmClient(
                         _loadingWindows.value = false
                         _transportMode.value = TransportMode.DISCONNECTED
                         if (response?.code == 401) {
-                            shouldReconnect = false
-                            _connectionState.value = ConnectionState.AUTH_EXPIRED
+                            val headerServerId = response.header("X-Muse-Server-Id")?.trim().orEmpty()
+                            handleUnauthorized401(
+                                endpoint = targetEndpoint,
+                                sessionServerId = sessionServerId,
+                                sessionToken = sessionToken,
+                                headerServerId = headerServerId,
+                            )
                             return
                         }
                         scheduleReconnect(advanceEndpoint = true)
@@ -682,31 +924,36 @@ class MuseHelmClient(
 
     private fun startPingLoop(transport: TransportMode) {
         pingJob?.cancel()
-        val intervalMs = when (transport) {
-            TransportMode.REMOTE_WSS -> 20_000L
-            TransportMode.TAILSCALE -> 5_000L
-            else -> 3_000L
-        }
-        val timeoutMs = when (transport) {
-            TransportMode.REMOTE_WSS -> 45_000L
-            TransportMode.TAILSCALE -> 16_000L
-            else -> 9_500L
-        }
         pingJob = scope.launch(Dispatchers.IO) {
             while (isActive && _connectionState.value == ConnectionState.CONNECTED) {
+                val fg = isForegroundProvider()
+                val (intervalMs, timeoutMs) = when (transport) {
+                    TransportMode.REMOTE_WSS -> if (fg) 20_000L to 45_000L else 25_000L to 65_000L
+                    TransportMode.TAILSCALE -> if (fg) 5_000L to 18_000L else 15_000L to 45_000L
+                    else -> if (fg) 3_000L to 12_000L else 10_000L to 35_000L
+                }
                 val idleMs = System.currentTimeMillis() - lastServerActivityMs
                 if (lastServerActivityMs > 0L && idleMs > timeoutMs) {
-                    val stale = synchronized(socketLock) {
-                        val s = ws
-                        ws = null
-                        s
+                    // Two-step grace probe: after background sleep/jitter, send a ping first and
+                    // give the live socket 3.5s to reply before declaring it dead.
+                    val probeSentAt = System.currentTimeMillis()
+                    sendJson("ping", JSONObject().put("clientTs", probeSentAt))
+                    delay(3_500L)
+                    if (!isActive || _connectionState.value != ConnectionState.CONNECTED) break
+                    if (lastServerActivityMs < probeSentAt) {
+                        val stale = synchronized(socketLock) {
+                            val s = ws
+                            ws = null
+                            s
+                        }
+                        stale?.cancel()
+                        _transportMode.value = TransportMode.DISCONNECTED
+                        scheduleReconnect(advanceEndpoint = true)
+                        break
                     }
-                    stale?.cancel()
-                    _transportMode.value = TransportMode.DISCONNECTED
-                    scheduleReconnect(advanceEndpoint = true)
-                    break
+                } else {
+                    sendJson("ping", JSONObject().put("clientTs", System.currentTimeMillis()))
                 }
-                sendJson("ping", JSONObject().put("clientTs", System.currentTimeMillis()))
                 delay(intervalMs)
             }
         }
@@ -718,6 +965,9 @@ class MuseHelmClient(
             return
         }
         _connectionState.value = ConnectionState.RECONNECTING
+        var needLanRediscover = false
+        var rediscoverServerId = ""
+        var rediscoverPort = 28910
         val wait: Long = synchronized(socketLock) {
             val freshPlan = buildCurrentPlan(preferRemote = preferRemoteProvider())
             if (freshPlan.isNotEmpty()) {
@@ -728,11 +978,9 @@ class MuseHelmClient(
                 } else {
                     -1
                 }
-                if (remapped >= 0) endpointIndex = remapped else endpointIndex = 0
+                endpointIndex = if (remapped >= 0) remapped else 0
             }
 
-            // Sticky remote retry: retry the previously connected Tailscale/Remote endpoint
-            // before ever rolling back to an unreachable LAN IP.
             val sticky = stickyEndpoint
             val stickyIdx = if (sticky != null && stickyRetriesLeft > 0) {
                 endpointPlan.indexOfFirst { it.httpBaseUrl.equals(sticky.httpBaseUrl, ignoreCase = true) }
@@ -740,13 +988,29 @@ class MuseHelmClient(
                 -1
             }
             if (stickyIdx >= 0) {
-                val attempt = 3 - stickyRetriesLeft // 1st retry -> 350ms, 2nd retry -> 900ms
                 stickyRetriesLeft -= 1
                 endpointIndex = stickyIdx
-                if (attempt <= 1) 350L else 900L
+                if (stickyRetriesLeft > 0) 350L else 900L
             } else {
                 stickyEndpoint = null
                 stickyRetriesLeft = 0
+                if (advanceEndpoint) {
+                    failedAttemptsInCycle += 1
+                }
+                val now = System.currentTimeMillis()
+                if (hasWifiProvider() &&
+                    endpointPlan.isNotEmpty() &&
+                    failedAttemptsInCycle >= endpointPlan.size &&
+                    currentServerId.isNotBlank() &&
+                    !currentServerId.startsWith("legacy-") &&
+                    now - lastRediscoverAtMs >= 15_000L
+                ) {
+                    needLanRediscover = true
+                    rediscoverServerId = currentServerId
+                    rediscoverPort = currentPort
+                    lastRediscoverAtMs = now
+                    failedAttemptsInCycle = 0
+                }
                 val prevEp = endpointPlan.getOrNull(endpointIndex)
                 val immediateFallback = if (advanceEndpoint && endpointPlan.size > 1) {
                     endpointIndex = (endpointIndex + 1) % endpointPlan.size
@@ -759,14 +1023,41 @@ class MuseHelmClient(
                 if (immediateFallback) {
                     120L
                 } else {
+                    val maxBackoff = if (isForegroundProvider()) 3_500L else 10_000L
                     val cur = backoffMs
-                    backoffMs = (backoffMs * 2).coerceAtMost(3500L)
+                    backoffMs = (backoffMs * 2).coerceAtMost(maxBackoff)
                     cur
                 }
             }
         }
         reconnectJob?.cancel()
         reconnectJob = scope.launch(Dispatchers.IO) {
+            if (needLanRediscover) {
+                val found = runCatching {
+                    lanRediscoverProvider(rediscoverServerId, rediscoverPort)
+                }.getOrNull()
+                if (found != null && found.serverId == rediscoverServerId) {
+                    onNetworkHintObserved(
+                        found.lanIps.ifEmpty { listOf(found.host) },
+                        found.tailscaleIp,
+                        found.remoteUrl.ifBlank { null },
+                        found.serverId,
+                        found.name,
+                    )
+                    synchronized(socketLock) {
+                        if (shouldReconnect && currentServerId == rediscoverServerId) {
+                            currentHost = found.lanIps.firstOrNull() ?: found.host
+                            endpointPlan = buildCurrentPlan(preferRemote = preferRemoteProvider())
+                            endpointIndex = 0
+                            backoffMs = 350L
+                        }
+                    }
+                    if (shouldReconnect) {
+                        openSocket()
+                        return@launch
+                    }
+                }
+            }
             delay(wait)
             if (shouldReconnect) openSocket()
         }
@@ -786,10 +1077,32 @@ class MuseHelmClient(
             }
             "state.snapshot" -> {
                 val incoming = ProtocolParsers.parseSnapshot(payload)
+                val expectedId = currentServerId
+                if (expectedId.isNotBlank() &&
+                    !expectedId.startsWith("legacy-") &&
+                    incoming.serverId.isNotBlank() &&
+                    incoming.serverId != expectedId
+                ) {
+                    val wrong = synchronized(socketLock) {
+                        val s = ws
+                        ws = null
+                        s
+                    }
+                    wrong?.close(1000, "wrong_server")
+                    _transportMode.value = TransportMode.DISCONNECTED
+                    scheduleReconnect(advanceEndpoint = true)
+                    return
+                }
+                if (incoming.serverId.isNotBlank() && (expectedId.isBlank() || expectedId.startsWith("legacy-"))) {
+                    synchronized(socketLock) {
+                        if (currentServerId == expectedId) currentServerId = incoming.serverId
+                    }
+                }
                 _snapshot.value = incoming
                 onNetworkHintObserved(
                     incoming.lanIps,
                     incoming.tailscaleIp,
+                    null,
                     incoming.serverId,
                     incoming.serverName,
                 )
@@ -807,9 +1120,18 @@ class MuseHelmClient(
             }
             "network.hint" -> {
                 val hint = ProtocolParsers.parseNetworkHint(payload) ?: return
+                val expectedId = currentServerId
+                if (expectedId.isNotBlank() &&
+                    !expectedId.startsWith("legacy-") &&
+                    hint.serverId.isNotBlank() &&
+                    hint.serverId != expectedId
+                ) {
+                    return
+                }
                 onNetworkHintObserved(
                     hint.lanIps,
                     hint.tailscaleIp,
+                    hint.remoteUrl.ifBlank { null },
                     hint.serverId,
                     hint.serverName,
                 )

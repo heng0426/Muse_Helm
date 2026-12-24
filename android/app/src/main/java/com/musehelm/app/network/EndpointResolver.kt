@@ -182,6 +182,24 @@ object EndpointResolver {
     }
 
     /**
+     * Distinguishes "target PC revoked this phone's token" from "reconnect accidentally hit
+     * a different Muse Helm PC (e.g. another computer on LAN/Tailscale)".
+     * Only treats 401 as real auth expiry when the remote serverId matches (or cannot disprove)
+     * the expected target PC.
+     */
+    fun shouldTreatUnauthorizedAsExpired(
+        expectedServerId: String,
+        remoteServerId: String,
+    ): Boolean {
+        val exp = expectedServerId.trim()
+        val rem = remoteServerId.trim()
+        if (exp.isNotBlank() && !exp.startsWith("legacy-") && rem.isNotBlank() && exp != rem) {
+            return false
+        }
+        return true
+    }
+
+    /**
      * Build ordered connection plan strictly respecting:
      *   USB (127.0.0.1:port) > Wi-Fi LAN > Tailscale > Remote WSS.
      * On pure cellular (`preferRemote = true`), unreachable LAN IPs are skipped.

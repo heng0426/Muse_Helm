@@ -78,19 +78,22 @@ class MuseHelmApp : Application() {
                 client.voiceUiState.value == com.musehelm.app.model.VoiceUiState.LISTENING_PTT ||
                     client.voiceUiState.value == com.musehelm.app.model.VoiceUiState.LISTENING_LOCKED
             },
-            onNetworkHintObserved = { lanIps, tsIp, serverId, serverName ->
-                if (serverId.isNotBlank() && prefs.serverId != serverId) {
-                    prefs.serverId = serverId
+            onNetworkHintObserved = { lanIps, tsIp, remoteUrl, serverId, serverName ->
+                if (serverId.isNotBlank()) {
+                    prefs.updateServerNetworkHint(
+                        serverId = serverId,
+                        serverName = serverName,
+                        lanIps = lanIps,
+                        tailscaleIp = tsIp,
+                        remoteUrl = remoteUrl,
+                    )
                 }
-                if (serverName.isNotBlank() && prefs.serverName != serverName) {
-                    prefs.serverName = serverName
-                }
-                if (lanIps.isNotEmpty()) {
-                    prefs.recordLanHosts(lanIps)
-                }
-                if (!tsIp.isNullOrBlank()) {
-                    prefs.serverTailscaleIp = tsIp
-                }
+            },
+            onServerAuthExpired = { expiredServerId ->
+                prefs.markServerAuthExpired(expiredServerId)
+            },
+            lanRediscoverProvider = { expectedServerId, port ->
+                discovery.discoverByServerId(expectedServerId, defaultPort = port)
             },
         )
         clipboardSync = ClipboardSyncManager(
@@ -109,7 +112,7 @@ class MuseHelmApp : Application() {
         )
 
         if (prefs.hasCredentials()) {
-            client.connect(prefs.host, prefs.port, prefs.remoteUrl, prefs.token)
+            client.connect(prefs.serverId, prefs.host, prefs.port, prefs.remoteUrl, prefs.token)
         }
 
         // Reflect live connection transport & clipboard status on the KeepAlive foreground notification

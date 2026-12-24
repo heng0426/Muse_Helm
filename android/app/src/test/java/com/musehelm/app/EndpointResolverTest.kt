@@ -84,4 +84,32 @@ class EndpointResolverTest {
         assertEquals("https://helm.example.com", parsed.remoteUrl)
         assertEquals("ABC123", parsed.code)
     }
+
+    @Test
+    fun guards401ExpiryAgainstDifferentServerId() {
+        // Different PC responded 401 -> must NOT expire current PC token
+        assertEquals(
+            false,
+            EndpointResolver.shouldTreatUnauthorizedAsExpired(
+                expectedServerId = "office-pc-uuid",
+                remoteServerId = "home-pc-uuid",
+            ),
+        )
+        // Same PC responded 401 -> real revocation
+        assertEquals(
+            true,
+            EndpointResolver.shouldTreatUnauthorizedAsExpired(
+                expectedServerId = "office-pc-uuid",
+                remoteServerId = "office-pc-uuid",
+            ),
+        )
+        // Old server without serverId header/info -> fall back to expiry
+        assertEquals(
+            true,
+            EndpointResolver.shouldTreatUnauthorizedAsExpired(
+                expectedServerId = "office-pc-uuid",
+                remoteServerId = "",
+            ),
+        )
+    }
 }

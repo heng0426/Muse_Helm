@@ -218,12 +218,14 @@ pub fn start_discovery_services(state: Arc<AppState>) {
                 let cfg = state.config.read().unwrap();
                 let resp = serde_json::json!({
                     "service": "muse_helm",
+                    "serverId": cfg.server_id,
                     "name": cfg.server_name,
                     "version": APP_VERSION,
                     "protocolVersion": PROTOCOL_VERSION,
                     "port": cfg.port,
                     "ips": lan_ips,
                     "tailscaleIp": tailscale_ip,
+                    "remoteUrl": cfg.remote_url,
                 });
                 serde_json::to_vec(&resp).ok()
             };

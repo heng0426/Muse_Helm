@@ -27,7 +27,8 @@ use crate::layout::{
     DEFAULT_TEMPLATE_KEY,
 };
 use crate::state::{
-    AppState, HudStats, MediaState, ModelInstallProgress, NotifyPayload, VolumeState,
+    AppState, HudStats, MediaState, ModelInstallProgress, NotifyPayload, PairRequestStatus,
+    PendingPairRequestPublic, VolumeState,
 };
 use chrono::Utc;
 use serde::Serialize;
@@ -44,6 +45,7 @@ struct DashboardPayload {
     config: AppConfig,
     endpoints: NetworkEndpoints,
     devices: Vec<PairedDevicePublic>,
+    pending_pair_requests: Vec<PendingPairRequestPublic>,
     device_layout_summaries: Vec<DeviceLayoutSummary>,
     volume: VolumeState,
     media: MediaState,
@@ -66,6 +68,7 @@ fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> DashboardPayload {
     DashboardPayload {
         endpoints: build_network_endpoints(&state),
         devices: state.public_devices(),
+        pending_pair_requests: state.public_pending_pair_requests(),
         device_layout_summaries: state.available_device_layout_summaries(None),
         volume: state.volume.read().unwrap().clone(),
         media: state.media.read().unwrap().clone(),
@@ -92,6 +95,68 @@ fn scan_system_proxy() -> Option<String> {
 fn rotate_pair_code(state: State<'_, Arc<AppState>>) -> NetworkEndpoints {
     state.rotate_pairing();
     build_network_endpoints(&state)
+}
+
+#[tauri::command]
+fn respond_pair_request(
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+    approve: bool,
+) -> Result<Vec<PendingPairRequestPublic>, String> {
+    state.prune_expired_pair_requests();
+    let target = {
+        let map = state.pending_pair_requests.lock().unwrap();
+        map.get(&request_id).and_then(|r| {
+            if r.status == PairRequestStatus::Pending {
+                Some((
+                    r.client_key.clone(),
+                    r.device_name.clone(),
+                    r.platform.clone(),
+                    r.peer_ip.clone(),
+                ))
+            } else {
+                None
+            }
+        })
+    };
+
+    let Some((client_key, device_name, platform, peer_ip)) = target else {
+        state.emit_ui_event("pair-request-updated");
+        return Ok(state.public_pending_pair_requests());
+    };
+
+    if approve {
+        let creds = server::issue_device_credentials(&state, &client_key, &device_name, platform);
+        let mut map = state.pending_pair_requests.lock().unwrap();
+        if let Some(rec) = map.get_mut(&request_id) {
+            if rec.status == PairRequestStatus::Pending {
+                rec.credentials = Some(creds);
+                rec.status = PairRequestStatus::Approved;
+                let _ = rec.notify_tx.send(PairRequestStatus::Approved);
+            }
+        }
+    } else {
+        let cooldown_until = Utc::now() + chrono::Duration::seconds(15);
+        {
+            let mut cooldowns = state.pair_reject_cooldowns.lock().unwrap();
+            if !client_key.trim().is_empty() {
+                cooldowns.insert(client_key, cooldown_until);
+            }
+            if !peer_ip.trim().is_empty() {
+                cooldowns.insert(peer_ip, cooldown_until);
+            }
+        }
+        let mut map = state.pending_pair_requests.lock().unwrap();
+        if let Some(rec) = map.get_mut(&request_id) {
+            if rec.status == PairRequestStatus::Pending {
+                rec.status = PairRequestStatus::Rejected;
+                let _ = rec.notify_tx.send(PairRequestStatus::Rejected);
+            }
+        }
+    }
+
+    state.emit_ui_event("pair-request-updated");
+    Ok(state.public_pending_pair_requests())
 }
 
 #[tauri::command]
@@ -898,7 +963,17 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 while let Ok(evt_name) = rx_for_ui.recv().await {
                     let _ = app_handle_for_events.emit(&evt_name, ());
-                    if evt_name == "file-received" {
+                    if evt_name == "pair-request-incoming" {
+                        show_main_window(&app_handle_for_events);
+                        let _ = app_handle_for_events.emit("pair-request-updated", ());
+                        use tauri_plugin_notification::NotificationExt;
+                        let _ = app_handle_for_events
+                            .notification()
+                            .builder()
+                            .title("Muse Helm 新设备连接请求")
+                            .body("有手机请求连接此电脑，请确认核对码并选择允许或拒绝。")
+                            .show();
+                    } else if evt_name == "file-received" {
                         use tauri_plugin_notification::NotificationExt;
                         let _ = app_handle_for_events
                             .notification()
@@ -974,6 +1049,7 @@ pub fn run() {
             get_dashboard_state,
             scan_system_proxy,
             rotate_pair_code,
+            respond_pair_request,
             revoke_device,
             rename_paired_device,
             get_layout_templates,

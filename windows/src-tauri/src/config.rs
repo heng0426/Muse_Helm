@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.4.0";
+pub const APP_VERSION: &str = "2.6.0";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -772,6 +772,9 @@ pub fn load_config() -> AppConfig {
 
 /// Atomic write (`.tmp -> rename`) with 3 rotating backups in `backups/`.
 pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
     let root = config_root_dir();
     fs::create_dir_all(&root).map_err(|e| format!("创建配置目录失败: {e}"))?;
 

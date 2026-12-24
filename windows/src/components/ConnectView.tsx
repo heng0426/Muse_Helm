@@ -263,7 +263,7 @@ export function ConnectView({
                 </div>
               </div>
               <div className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                在手机打开 Muse Helm App 扫码或自动发现局域网主机，配对后自动保持长连。
+                局域网内可在手机端直接点击本机并在电脑弹窗确认；跨网也可扫码配对。
               </div>
             </div>
           </div>

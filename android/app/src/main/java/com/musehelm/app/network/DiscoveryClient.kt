@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import com.musehelm.app.model.DiscoveredHost
+import com.musehelm.app.model.ProtocolParsers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -24,20 +25,58 @@ class DiscoveryClient(private val context: Context) {
      * Discover Muse_Helm PC hubs via:
      * 1) Local USB ADB reverse tunnel (`127.0.0.1:28910`)
      * 2) UDP LAN broadcast (`255.255.255.255:28911`)
+     * Deduplicates by `serverId` when the same PC is reachable over both USB and LAN.
      */
     suspend fun discoverAll(defaultPort: Int = 28910): List<DiscoveredHost> = withContext(Dispatchers.IO) {
-        val results = linkedMapOf<String, DiscoveredHost>()
+        val byKey = linkedMapOf<String, DiscoveredHost>()
 
-        // 1. Check USB ADB reverse tunnel first (< 2ms latency!)
-        probeUsbTunnel(defaultPort)?.let {
-            results["usb:${it.host}:${it.port}"] = it
+        // 1. Check USB ADB reverse tunnel first (< 2ms latency)
+        probeUsbTunnel(defaultPort)?.let { usbHost ->
+            val key = if (usbHost.serverId.isNotBlank()) "id:${usbHost.serverId}" else "usb:${usbHost.host}:${usbHost.port}"
+            byKey[key] = usbHost
         }
 
         // 2. UDP LAN Broadcast probe
+        scanUdpLan(defaultPort = defaultPort, listenMs = 1100L).forEach { lanHost ->
+            val idKey = if (lanHost.serverId.isNotBlank()) "id:${lanHost.serverId}" else ""
+            val existing = if (idKey.isNotBlank()) byKey[idKey] else null
+            if (existing != null && existing.viaUsb) {
+                val mergedLanIps = (lanHost.lanIps + existing.lanIps).distinct()
+                byKey[idKey] = existing.copy(
+                    lanIps = mergedLanIps,
+                    tailscaleIp = lanHost.tailscaleIp ?: existing.tailscaleIp,
+                    remoteUrl = lanHost.remoteUrl.ifBlank { existing.remoteUrl },
+                )
+            } else {
+                val key = idKey.ifBlank { "lan:${lanHost.host}:${lanHost.port}" }
+                byKey[key] = lanHost
+            }
+        }
+
+        byKey.values.toList()
+    }
+
+    /** Fast targeted UDP rediscovery used when a known PC's LAN IP may have changed via DHCP. */
+    suspend fun discoverByServerId(
+        targetServerId: String,
+        defaultPort: Int = 28910,
+    ): DiscoveredHost? = withContext(Dispatchers.IO) {
+        val cleanId = targetServerId.trim()
+        if (cleanId.isBlank()) return@withContext null
+        scanUdpLan(defaultPort = defaultPort, listenMs = 850L, stopOnServerId = cleanId)
+            .firstOrNull { it.serverId == cleanId }
+    }
+
+    private fun scanUdpLan(
+        defaultPort: Int,
+        listenMs: Long,
+        stopOnServerId: String? = null,
+    ): List<DiscoveredHost> {
+        val found = linkedMapOf<String, DiscoveredHost>()
         runCatching {
             DatagramSocket().use { sock ->
                 sock.broadcast = true
-                sock.soTimeout = 900
+                sock.soTimeout = listenMs.coerceIn(300L, 1200L).toInt()
                 val payload = "MUSE_HELM_DISCOVER_V1".toByteArray(Charsets.UTF_8)
                 val packet = DatagramPacket(
                     payload,
@@ -47,32 +86,49 @@ class DiscoveryClient(private val context: Context) {
                 )
                 sock.send(packet)
 
-                val recvBuf = ByteArray(1024)
-                val deadline = System.currentTimeMillis() + 1100
+                val recvBuf = ByteArray(2048)
+                val deadline = System.currentTimeMillis() + listenMs
                 while (System.currentTimeMillis() < deadline) {
+                    val remaining = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                    sock.soTimeout = remaining
                     val resp = DatagramPacket(recvBuf, recvBuf.size)
                     try {
                         sock.receive(resp)
                         val text = String(resp.data, 0, resp.length, Charsets.UTF_8)
                         val json = JSONObject(text)
-                        if (json.optString("service") == "muse_helm") {
-                            val name = json.optString("name", "Windows PC")
-                            val port = json.optInt("port", defaultPort)
-                            val ips = json.optJSONArray("ips")
-                            val primaryIp = if (ips != null && ips.length() > 0) {
-                                ips.optString(0)
-                            } else {
-                                resp.address.hostAddress ?: ""
+                        if (json.optString("service") != "muse_helm") continue
+
+                        val serverId = json.optString("serverId").trim()
+                        val name = json.optString("name", "Windows PC").trim().ifBlank { "Windows PC" }
+                        val port = json.optInt("port", defaultPort).coerceIn(1, 65535)
+                        val senderIp = resp.address?.hostAddress?.trim().orEmpty()
+                        val reportedIps = ProtocolParsers.parseStringList(json.optJSONArray("ips"))
+                        val lanIps = buildList {
+                            if (EndpointResolver.isLanHost(senderIp)) add(senderIp)
+                            reportedIps.forEach { ip ->
+                                if (EndpointResolver.isLanHost(ip) && !contains(ip)) add(ip)
                             }
-                            val ts = json.optString("tailscaleIp").ifBlank { null }
-                            if (primaryIp.isNotBlank()) {
-                                results["lan:$primaryIp:$port"] = DiscoveredHost(
-                                    name = name,
-                                    host = primaryIp,
-                                    port = port,
-                                    tailscaleIp = ts,
-                                    viaUsb = false,
-                                )
+                        }
+                        val primaryIp = lanIps.firstOrNull()
+                            ?: reportedIps.firstOrNull()
+                            ?: senderIp
+                        val ts = if (json.isNull("tailscaleIp")) null else json.optString("tailscaleIp").trim().ifBlank { null }
+                        val remoteUrl = json.optString("remoteUrl").trim()
+                        if (primaryIp.isNotBlank()) {
+                            val hostObj = DiscoveredHost(
+                                serverId = serverId,
+                                name = name,
+                                host = primaryIp,
+                                port = port,
+                                lanIps = lanIps.ifEmpty { listOf(primaryIp) },
+                                tailscaleIp = ts,
+                                remoteUrl = remoteUrl,
+                                viaUsb = false,
+                            )
+                            val key = serverId.ifBlank { "$primaryIp:$port" }
+                            found[key] = hostObj
+                            if (!stopOnServerId.isNullOrBlank() && serverId == stopOnServerId) {
+                                break
                             }
                         }
                     } catch (_: Exception) {
@@ -81,24 +137,32 @@ class DiscoveryClient(private val context: Context) {
                 }
             }
         }
-
-        results.values.toList()
+        return found.values.toList()
     }
 
     private fun probeUsbTunnel(port: Int): DiscoveredHost? {
         return runCatching {
             val req = Request.Builder()
                 .url("http://127.0.0.1:$port/api/info")
+                .header("Cache-Control", "no-store")
                 .get()
                 .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null
                 val json = JSONObject(body)
+                if (!json.has("protocolVersion")) return@use null
+                val lanIps = ProtocolParsers.parseStringList(json.optJSONArray("ips"))
+                    .filter { EndpointResolver.isLanHost(it) }
+                val ts = if (json.isNull("tailscaleIp")) null else json.optString("tailscaleIp").trim().ifBlank { null }
                 DiscoveredHost(
-                    name = "${json.optString("name", "Windows PC")} (USB 极速隧道)",
+                    serverId = json.optString("serverId").trim(),
+                    name = json.optString("name", "Windows PC").trim().ifBlank { "Windows PC" },
                     host = "127.0.0.1",
-                    port = port,
+                    port = json.optInt("port", port).coerceIn(1, 65535),
+                    lanIps = lanIps,
+                    tailscaleIp = ts,
+                    remoteUrl = json.optString("remoteUrl").trim(),
                     viaUsb = true,
                 )
             }
@@ -124,6 +188,7 @@ class DiscoveryClient(private val context: Context) {
                                     name = info.serviceName ?: "Windows PC",
                                     host = ip,
                                     port = info.port,
+                                    lanIps = listOf(ip),
                                 ),
                             )
                         }

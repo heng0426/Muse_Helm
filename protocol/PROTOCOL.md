@@ -4,7 +4,7 @@
 
 - **HTTP + WebSocket Server (PC)**: `0.0.0.0:28910` (configurable)
 - **Remote Direct / Tunnel (Optional)**: Prefers private Tailscale P2P direct links (`100.64.0.0/10` or `.ts.net`, e.g., `http://100.116.7.63:28910` / `ws://...`, auto-normalized from bare IP) and also supports HTTPS/WSS reverse proxies (`https://<domain>` / `wss://<domain>`). Android automatically prioritizes Tailscale/Remote on cellular networks, probes LAN quietly on Wi-Fi transitions, and retries the sticky remote endpoint before rolling back to LAN.
-- **UDP LAN Discovery (PC)**: `0.0.0.0:28911` (responds to `MUSE_HELM_DISCOVER_V1`)
+- **UDP LAN Discovery (PC)**: `0.0.0.0:28911` (responds to `MUSE_HELM_DISCOVER_V1` with `serverId`, `name`, `port`, `ips`, `tailscaleIp`, `remoteUrl`)
 - **mDNS Service**: `_musehelm._tcp.local.` (TXT: `v=2`, `port=28910`, `name=<hostname>`)
 - **USB Tunnel**: `adb reverse tcp:28910 tcp:28910` → Android connects directly to `127.0.0.1:28910`
 
@@ -15,7 +15,10 @@
 | `GET` | `/` | Public | Lightweight companion Web Console (`web-lite`) |
 | `GET` | `/api/info` | Public | Server metadata (`serverId`, LAN/Tailscale IPs, `protocolVersion: 2`, capability list) |
 | `GET` | `/api/auth/verify` | Bearer / Query / Cookie | Verify persistent `deviceToken` validity |
-| `POST` | `/api/pair/exchange` | One-time 6-char code (blocked on proxied remote by default) | Exchange QR/pairing code for persistent `deviceToken` (with stable `clientKey`) |
+| `POST` | `/api/pair/exchange` | One-time 6-char code (blocked on proxied remote by default) | Exchange QR/pairing code for persistent `deviceToken` + full server network profile (`serverId`, `lanIps`, `tailscaleIp`, `remoteUrl`) |
+| `POST` | `/api/pair/request` | Direct LAN / USB only (remote/proxied rejected `403`) | Request zero-code pairing confirmation on PC (pops confirmation dialog with 4-digit visual `verifyCode`, 60s TTL, 15s rejection cooldown) |
+| `GET` | `/api/pair/request/{id}` | `X-Muse-Poll-Secret` | Long-poll pairing confirmation result (`pending` / one-time `approved` credentials / `rejected` / `cancelled` / `expired`) |
+| `DELETE` | `/api/pair/request/{id}` | `X-Muse-Poll-Secret` | Cancel an in-flight LAN/USB pairing confirmation request and dismiss the PC dialog |
 | `POST` | `/api/notify` | Direct Loopback `127.0.0.1` (non-proxied), or Bearer token if LAN enabled | Push wake/vibrate alert to connected consoles |
 | `GET` | `/api/android/update` | Device Token | Query LAN/Remote OTA Android update manifest |
 | `GET` | `/api/android/apk` | Device Token | Stream verified APK for OTA update |
@@ -31,7 +34,7 @@
 
 ## Console WebSocket (`WS /ws/console`)
 
-Authentication accepts `Authorization: Bearer <deviceToken>` (preferred so tokens never enter proxy URL access logs), with `?token=<deviceToken>` and `Cookie: muse_helm_token=<deviceToken>` retained for browser `web-lite`.
+Authentication accepts `Authorization: Bearer <deviceToken>` (preferred so tokens never enter proxy URL access logs), with `?token=<deviceToken>` and `Cookie: muse_helm_token=<deviceToken>` retained for browser `web-lite`. Unauthorized (`401`) responses include `X-Muse-Server-Id: <serverId>` so multi-PC clients never mistake a cross-PC endpoint mismatch for target token revocation.
 
 Connections are tracked per device (`deviceKey = clientKey`), so layout snapshots, layout edits, and foreground auto-switching are routed strictly per phone without cross-device interference.
 
