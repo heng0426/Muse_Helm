@@ -520,7 +520,7 @@ async fn api_files_get_item(
     Query(q): Query<WsTokenQuery>,
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let Some((_dev_id, device_key, _device_name)) =
+    let Some((_dev_id, device_key, device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
         return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
@@ -577,20 +577,45 @@ async fn api_files_get_item(
         return (StatusCode::INTERNAL_SERVER_ERROR, "定位文件读取偏移失败").into_response();
     }
 
-    let chunk_stream = stream::try_unfold((file, len), |(mut f, mut rem)| async move {
-        if rem == 0 {
-            return Ok::<_, std::io::Error>(None);
-        }
-        let to_read = (rem.min(64 * 1024)) as usize;
-        let mut buf = vec![0u8; to_read];
-        let n = f.read(&mut buf).await?;
-        if n == 0 {
-            return Ok(None);
-        }
-        buf.truncate(n);
-        rem = rem.saturating_sub(n as u64);
-        Ok(Some((Bytes::from(buf), (f, rem))))
-    });
+    let progress_guard = file_transfer::ActiveTransferGuard::start(
+        Arc::clone(&state),
+        file_transfer::FileTransferProgress {
+            transfer_id: Uuid::new_v4().to_string(),
+            item_id: rec.item.id.clone(),
+            direction: file_transfer::FileTransferDirection::PcToPhone,
+            mode: rec.item.mode.clone(),
+            file_name: rec.item.file_name.clone(),
+            mime_type: rec.item.mime_type.clone(),
+            peer_device_name: device_name,
+            bytes_transferred: start,
+            total_bytes: total,
+            speed_bps: 0,
+            started_at: Utc::now().timestamp_millis(),
+        },
+        None,
+    );
+
+    let chunk_stream = stream::try_unfold(
+        (file, len, start, progress_guard),
+        |(mut f, mut rem, mut pos, mut guard)| async move {
+            if rem == 0 {
+                guard.finish();
+                return Ok::<_, std::io::Error>(None);
+            }
+            let to_read = (rem.min(64 * 1024)) as usize;
+            let mut buf = vec![0u8; to_read];
+            let n = f.read(&mut buf).await?;
+            if n == 0 {
+                guard.finish();
+                return Ok(None);
+            }
+            buf.truncate(n);
+            rem = rem.saturating_sub(n as u64);
+            pos = pos.saturating_add(n as u64);
+            guard.record_bytes(n as u64, pos);
+            Ok(Some((Bytes::from(buf), (f, rem, pos, guard))))
+        },
+    );
 
     let mut resp_headers = HeaderMap::new();
     let mime = if rec.item.mime_type.trim().is_empty() {
@@ -763,7 +788,29 @@ async fn api_files_upload(
             .into_response();
     }
 
+    let item_id = Uuid::new_v4().to_string();
     let part_path = dest_dir.join(format!(".muse_upload_{}.part", Uuid::new_v4().simple()));
+
+    // Declare progress_guard BEFORE part_file so Rust drops part_file (closing the Windows
+    // handle) before progress_guard removes the temporary .part file on error or cancellation.
+    let mut progress_guard = file_transfer::ActiveTransferGuard::start(
+        Arc::clone(&state),
+        file_transfer::FileTransferProgress {
+            transfer_id: Uuid::new_v4().to_string(),
+            item_id: item_id.clone(),
+            direction: file_transfer::FileTransferDirection::PhoneToPc,
+            mode: file_transfer::FileTransferMode::PhoneUpload,
+            file_name: clean_name.clone(),
+            mime_type: mime_type.clone(),
+            peer_device_name: device_name.clone(),
+            bytes_transferred: 0,
+            total_bytes: expected_size.unwrap_or(0),
+            speed_bps: 0,
+            started_at: Utc::now().timestamp_millis(),
+        },
+        Some(part_path.clone()),
+    );
+
     let mut part_file = match tokio::fs::File::create(&part_path).await {
         Ok(f) => f,
         Err(e) => {
@@ -781,13 +828,9 @@ async fn api_files_upload(
 
     while let Some(chunk_res) = data_stream.next().await {
         let Ok(chunk) = chunk_res else {
-            drop(part_file);
-            let _ = tokio::fs::remove_file(&part_path).await;
             return (StatusCode::BAD_REQUEST, "文件上传流中断").into_response();
         };
         if let Err(e) = part_file.write_all(&chunk).await {
-            drop(part_file);
-            let _ = tokio::fs::remove_file(&part_path).await;
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("写入文件失败: {e}"),
@@ -796,11 +839,10 @@ async fn api_files_upload(
         }
         hasher.update(&chunk);
         received = received.saturating_add(chunk.len() as u64);
+        progress_guard.record_bytes(chunk.len() as u64, received);
     }
 
     if let Err(e) = part_file.flush().await {
-        drop(part_file);
-        let _ = tokio::fs::remove_file(&part_path).await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("刷新文件缓冲失败: {e}"),
@@ -811,7 +853,6 @@ async fn api_files_upload(
 
     if let Some(exp) = expected_size {
         if received != exp {
-            let _ = tokio::fs::remove_file(&part_path).await;
             return (
                 StatusCode::BAD_REQUEST,
                 format!("文件大小校验失败（预期 {exp}，实际 {received}）"),
@@ -827,7 +868,6 @@ async fn api_files_upload(
         .collect();
     if let Some(ref exp_sha) = expected_sha {
         if &actual_sha != exp_sha {
-            let _ = tokio::fs::remove_file(&part_path).await;
             return (StatusCode::BAD_REQUEST, "文件 SHA-256 校验失败").into_response();
         }
     }
@@ -839,16 +879,19 @@ async fn api_files_upload(
         .unwrap_or(&clean_name)
         .to_string();
     if let Err(e) = tokio::fs::rename(&part_path, &final_path).await {
-        let _ = tokio::fs::remove_file(&part_path).await;
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("保存文件失败: {e}"),
         )
             .into_response();
     }
+    progress_guard.disarm_cleanup();
 
+    let transfer_id = progress_guard.transfer_id().to_string();
     let item = file_transfer::record_received_upload(
         &state,
+        item_id,
+        Some(&transfer_id),
         batch_id,
         batch_count,
         batch_index,
@@ -860,6 +903,7 @@ async fn api_files_upload(
         device_key,
         device_name,
     );
+    progress_guard.mark_finished_without_emit();
     (StatusCode::OK, Json(item)).into_response()
 }
 
@@ -3765,5 +3809,149 @@ mod tests {
         assert!(state.public_pending_pair_requests().is_empty());
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn file_transfer_emits_progress_for_push_and_upload_and_cleans_up_on_error() {
+        let tmp_dir = std::env::temp_dir().join(format!("muse_ft_prog_{}", Uuid::new_v4().simple()));
+        let dl_dir = tmp_dir.join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let src_path = tmp_dir.join("video.bin");
+        let content: Vec<u8> = (0..180_000usize).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src_path, &content).unwrap();
+
+        let mut cfg = crate::config::AppConfig::default();
+        cfg.file_transfer.enabled = true;
+        cfg.file_transfer.download_dir = dl_dir.to_string_lossy().to_string();
+        cfg.paired_devices.push(PairedDevice {
+            id: "dev-prog".to_string(),
+            client_key: "and-prog-test".to_string(),
+            name: "Xiaomi 14".to_string(),
+            model_name: "Xiaomi 14".to_string(),
+            custom_name: None,
+            platform: DevicePlatform::Android,
+            token: "prog-token-xyz".to_string(),
+            paired_at: "2026-12-24T00:00:00Z".to_string(),
+            last_seen_at: "2026-12-24T00:00:00Z".to_string(),
+        });
+        let state = AppState::new(cfg);
+        let mut progress_rx = state.file_progress_tx.subscribe();
+
+        let prepared = file_transfer::prepare_drag_send(&state, vec![src_path.clone()])
+            .expect("prepare drag send");
+        let offer_id = prepared.items[0].id.clone();
+
+        let app = build_http_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. PC -> Phone push with Range resume emits PcToPhone progress starting at offset and clears at EOF
+        let resp = client
+            .get(format!("http://{addr}/api/files/item/{offer_id}"))
+            .header("Authorization", "Bearer prog-token-xyz")
+            .header("Range", "bytes=65536-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        let body = resp.bytes().await.unwrap();
+        assert_eq!(body.len(), content.len() - 65536);
+
+        let mut push_events = Vec::new();
+        while let Ok(ev) = progress_rx.try_recv() {
+            push_events.push(ev);
+        }
+        assert!(
+            push_events.iter().any(|snap| snap.iter().any(|p| {
+                p.item_id == offer_id
+                    && p.direction == file_transfer::FileTransferDirection::PcToPhone
+                    && p.bytes_transferred >= 65536
+                    && p.total_bytes == content.len() as u64
+                    && p.peer_device_name == "Xiaomi 14"
+            })),
+            "expected PcToPhone progress snapshot with Range offset"
+        );
+        assert!(
+            state
+                .file_transfer
+                .lock()
+                .unwrap()
+                .snapshot_active_transfers()
+                .is_empty(),
+            "active transfers should be empty after download completes"
+        );
+
+        // 2. Phone -> PC upload emits PhoneToPc progress matching returned item.id and clears on completion
+        let up = client
+            .post(format!("http://{addr}/api/files/upload"))
+            .header("Authorization", "Bearer prog-token-xyz")
+            .header("X-Muse-File-Name", "clip.bin")
+            .header("X-Muse-File-Size", content.len().to_string())
+            .body(content.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up.status(), StatusCode::OK);
+        let uploaded: file_transfer::FileTransferItem = up.json().await.unwrap();
+
+        let mut up_events = Vec::new();
+        while let Ok(ev) = progress_rx.try_recv() {
+            up_events.push(ev);
+        }
+        assert!(
+            up_events.iter().any(|snap| snap.iter().any(|p| {
+                p.item_id == uploaded.id
+                    && p.direction == file_transfer::FileTransferDirection::PhoneToPc
+                    && p.total_bytes == content.len() as u64
+                    && p.file_name == "clip.bin"
+            })),
+            "expected PhoneToPc progress snapshot matching canonical item id"
+        );
+        assert!(
+            state
+                .file_transfer
+                .lock()
+                .unwrap()
+                .snapshot_active_transfers()
+                .is_empty()
+        );
+
+        // 3. Failed upload (size mismatch) cleans up both active transfer state and temporary .part file
+        let bad_up = client
+            .post(format!("http://{addr}/api/files/upload"))
+            .header("Authorization", "Bearer prog-token-xyz")
+            .header("X-Muse-File-Name", "broken.bin")
+            .header("X-Muse-File-Size", "9999999")
+            .body(vec![1u8; 4096])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_up.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            state
+                .file_transfer
+                .lock()
+                .unwrap()
+                .snapshot_active_transfers()
+                .is_empty()
+        );
+        let lingering_parts: Vec<_> = std::fs::read_dir(&dl_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(lingering_parts.is_empty(), "expected no lingering .part files");
+
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

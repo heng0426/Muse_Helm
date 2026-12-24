@@ -14,10 +14,17 @@ import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import type { FileTransferConfig, FileTransferItem, FileTransferState, PairedDevice } from '@/types';
+import type {
+  FileTransferConfig,
+  FileTransferItem,
+  FileTransferProgress,
+  FileTransferState,
+  PairedDevice,
+} from '@/types';
 
 interface FileTransferViewProps {
   fileTransfer: FileTransferState;
+  activeTransfers: FileTransferProgress[];
   onlineDevices: PairedDevice[];
   onSaveConfig: (next: FileTransferConfig) => Promise<void>;
   onChooseAndSendFiles: () => Promise<void>;
@@ -74,8 +81,58 @@ function modeLabel(mode: FileTransferItem['mode']): string {
   }
 }
 
+function TransferProgressBar({
+  progress,
+  tone,
+  showPeer = false,
+}: {
+  progress: FileTransferProgress;
+  tone: 'incoming' | 'outgoing';
+  showPeer?: boolean;
+}) {
+  const hasTotal = progress.totalBytes > 0;
+  const pct = hasTotal
+    ? Math.min(100, Math.max(0, (progress.bytesTransferred / progress.totalBytes) * 100))
+    : null;
+  const fillCls =
+    tone === 'incoming'
+      ? 'bg-emerald-500 dark:bg-emerald-400'
+      : 'bg-[#007AFF] dark:bg-[#0A84FF]';
+  const pctCls =
+    tone === 'incoming'
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : 'text-[#007AFF] dark:text-[#60A5FA]';
+
+  return (
+    <div className="space-y-1 pt-0.5">
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
+        {pct !== null ? (
+          <div
+            className={`h-full rounded-full transition-[width] duration-150 ease-out ${fillCls}`}
+            style={{ width: `${pct}%` }}
+          />
+        ) : (
+          <div className={`h-full w-2/5 animate-pulse rounded-full ${fillCls}`} />
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className="truncate font-mono tabular-nums text-[var(--text-muted)]">
+          {showPeer && progress.peerDeviceName ? `→ ${progress.peerDeviceName} · ` : ''}
+          {formatBytes(progress.bytesTransferred)}
+          {hasTotal ? ` / ${formatBytes(progress.totalBytes)}` : ''}
+          {progress.speedBps > 0 ? ` · ${formatBytes(progress.speedBps)}/s` : ''}
+        </span>
+        <span className={`shrink-0 font-mono font-medium tabular-nums ${pctCls}`}>
+          {pct !== null ? `${Math.round(pct)}%` : '传输中'}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function FileTransferView({
   fileTransfer,
+  activeTransfers,
   onlineDevices,
   onSaveConfig,
   onChooseAndSendFiles,
@@ -92,6 +149,19 @@ export function FileTransferView({
   const [thresholdInput, setThresholdInput] = useState(String(cfg.autoReceiveMaxMb));
   const [busyId, setBusyId] = useState<string | null>(null);
   const [togglingSendTo, setTogglingSendTo] = useState(false);
+
+  const itemIds = new Set(fileTransfer.items.map((item) => item.id));
+  const incomingActive = activeTransfers.filter(
+    (t) => t.direction === 'phone_to_pc' && !itemIds.has(t.itemId),
+  );
+  const outgoingByItemId = new Map<string, FileTransferProgress[]>();
+  for (const t of activeTransfers) {
+    if (t.direction === 'pc_to_phone') {
+      const list = outgoingByItemId.get(t.itemId);
+      if (list) list.push(t);
+      else outgoingByItemId.set(t.itemId, [t]);
+    }
+  }
 
   useEffect(() => {
     setThresholdInput(String(cfg.autoReceiveMaxMb));
@@ -275,29 +345,89 @@ export function FileTransferView({
 
       <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex items-center justify-between gap-3">
-          <span className="text-[14px] font-semibold">
-            传输记录（{fileTransfer.items.length}/{cfg.maxHistory}）
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[14px] font-semibold">
+              传输记录（{fileTransfer.items.length}/{cfg.maxHistory}）
+            </span>
+            {activeTransfers.length > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#007AFF]/12 px-2 py-0.5 text-[11px] font-medium text-[#007AFF] dark:bg-[#0A84FF]/20 dark:text-[#60A5FA]">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+                {activeTransfers.length} 项传输中
+              </span>
+            )}
+          </div>
           <span className="text-[11.5px] text-[var(--text-muted)]">
             任意页面可直接拖入文件发送
           </span>
         </div>
 
-        {fileTransfer.items.length === 0 ? (
+        {incomingActive.length === 0 && fileTransfer.items.length === 0 ? (
           <div className="py-12 text-center text-[13px] text-[var(--text-muted)]">
             复制电脑文件（不默认发送）或直接拖入窗口发送，手机分享的文件也会出现在这里
           </div>
         ) : (
           <div className="space-y-2.5">
+            {incomingActive.map((transfer) => {
+              const isImage = transfer.mimeType.startsWith('image/');
+              return (
+                <div
+                  key={transfer.itemId}
+                  className="flex items-start justify-between gap-3 rounded-2xl border border-emerald-500/45 bg-emerald-500/[0.04] p-3.5 transition dark:border-emerald-400/45 dark:bg-emerald-400/[0.06]"
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+                      {isImage ? (
+                        <ImageIcon className="h-4 w-4" />
+                      ) : (
+                        <FileIcon className="h-4 w-4" />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
+                        {transfer.fileName}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-black/5 px-2 py-0.5 dark:bg-white/10">
+                          <ArrowDownLeft className="h-3 w-3 text-emerald-500" />
+                          {modeLabel(transfer.mode)}
+                        </span>
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-600 dark:text-emerald-400">
+                          接收中
+                        </span>
+                        {transfer.totalBytes > 0 && (
+                          <span className="font-mono">{formatBytes(transfer.totalBytes)}</span>
+                        )}
+                        <span>·</span>
+                        <span>{transfer.peerDeviceName}</span>
+                      </div>
+                      <TransferProgressBar progress={transfer} tone="incoming" />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
             {fileTransfer.items.map((item) => {
-              const badge = statusBadge(item.status);
+              const activeList = outgoingByItemId.get(item.id) ?? [];
+              const isActivelySending = activeList.length > 0;
+              const badge = isActivelySending
+                ? {
+                    label: '发送中',
+                    cls: 'bg-[#007AFF]/15 text-[#007AFF] dark:bg-[#0A84FF]/20 dark:text-[#60A5FA]',
+                  }
+                : statusBadge(item.status);
               const isIncoming = item.direction === 'phone_to_pc';
               const isBusy = busyId === item.id;
               const isImage = item.mimeType.startsWith('image/');
               return (
                 <div
                   key={item.id}
-                  className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-black/[0.025] p-3.5 transition hover:border-[var(--accent)]/40 dark:bg-white/[0.03]"
+                  className={`flex items-start justify-between gap-3 rounded-2xl border p-3.5 transition ${
+                    isActivelySending
+                      ? 'border-[#007AFF]/45 bg-[#007AFF]/[0.04] dark:border-[#0A84FF]/45 dark:bg-[#0A84FF]/[0.06]'
+                      : 'border-[var(--hairline)] bg-black/[0.025] hover:border-[var(--accent)]/40 dark:bg-white/[0.03]'
+                  }`}
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-3">
                     <div
@@ -336,7 +466,19 @@ export function FileTransferView({
                         <span>·</span>
                         <span>{formatTime(item.createdAt)}</span>
                       </div>
-                      {item.error && (
+                      {isActivelySending && (
+                        <div className="space-y-1.5">
+                          {activeList.map((progress) => (
+                            <TransferProgressBar
+                              key={progress.transferId}
+                              progress={progress}
+                              tone="outgoing"
+                              showPeer={Boolean(progress.peerDeviceName)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {item.error && !isActivelySending && (
                         <div className="text-[11.5px] text-rose-500">{item.error}</div>
                       )}
                     </div>
@@ -344,6 +486,7 @@ export function FileTransferView({
 
                   <div className="flex shrink-0 items-center gap-1.5">
                     {!isIncoming &&
+                      !isActivelySending &&
                       (item.status === 'pending' || item.status === 'queued') &&
                       onlineDevices.length > 0 && (
                         <GlassButton

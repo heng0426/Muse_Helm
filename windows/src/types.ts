@@ -250,11 +250,26 @@ export interface FileTransferItem {
   error?: string | null;
 }
 
+export interface FileTransferProgress {
+  transferId: string;
+  itemId: string;
+  direction: FileTransferDirection;
+  mode: FileTransferMode;
+  fileName: string;
+  mimeType: string;
+  peerDeviceName: string;
+  bytesTransferred: number;
+  totalBytes: number;
+  speedBps: number;
+  startedAt: number;
+}
+
 export interface FileTransferState {
   config: FileTransferConfig;
   items: FileTransferItem[];
   sendToInstalled: boolean;
   effectiveDownloadDir: string;
+  activeTransfers?: FileTransferProgress[];
 }
 
 export interface PreparedFileSend {

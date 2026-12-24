@@ -22,6 +22,7 @@ import type {
   ClipboardConfig,
   DashboardPayload,
   FileTransferConfig,
+  FileTransferProgress,
   PreparedFileSend,
 } from '@/types';
 
@@ -40,6 +41,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('connect');
   const [transferSubTab, setTransferSubTab] = useState<'clipboard' | 'files'>('clipboard');
   const [data, setData] = useState<DashboardPayload | null>(null);
+  const [activeTransfers, setActiveTransfers] = useState<FileTransferProgress[]>([]);
   const [dragHovering, setDragHovering] = useState(false);
   const [pendingSendBatch, setPendingSendBatch] = useState<PreparedFileSend | null>(null);
   const lastThemeRef = useRef<string | null>(null);
@@ -48,7 +50,18 @@ export function App() {
   const dataRef = useRef<DashboardPayload | null>(null);
   dataRef.current = data;
   const lastRenderKeyRef = useRef<string>('');
+  const lastProgressKeyRef = useRef<string>('');
+  const hasHydratedProgressRef = useRef(false);
+  const lastProgressEventAtRef = useRef(0);
   const fetchSeqRef = useRef(0);
+
+  const syncActiveTransfers = useCallback((list: FileTransferProgress[]) => {
+    const key = JSON.stringify(list);
+    if (key !== lastProgressKeyRef.current) {
+      lastProgressKeyRef.current = key;
+      setActiveTransfers(list);
+    }
+  }, []);
 
   const fetchState = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
@@ -59,16 +72,27 @@ export function App() {
         lastThemeRef.current = payload.config.theme;
         applyTheme(payload.config.theme);
       }
+      if (
+        !hasHydratedProgressRef.current ||
+        Date.now() - lastProgressEventAtRef.current > 800
+      ) {
+        hasHydratedProgressRef.current = true;
+        syncActiveTransfers(payload.fileTransfer.activeTransfers ?? []);
+      }
       // Scope renderKey to fields used by the active tab so 1Hz HUD/media ticks never trigger
       // unrelated full-tree rerenders (avoids periodic Switch WebGL2 texture re-uploads).
+      const payloadForKey = {
+        ...payload,
+        fileTransfer: { ...payload.fileTransfer, activeTransfers: [] },
+      };
       const renderKey =
         activeTabRef.current === 'connect'
-          ? JSON.stringify({ ...payload, media: null, volume: null })
+          ? JSON.stringify({ ...payloadForKey, media: null, volume: null })
           : activeTabRef.current === 'media'
-            ? JSON.stringify({ ...payload, hud: null })
+            ? JSON.stringify({ ...payloadForKey, hud: null })
             : activeTabRef.current === 'layout'
-              ? JSON.stringify(payload)
-              : JSON.stringify({ ...payload, hud: null, media: null, volume: null });
+              ? JSON.stringify(payloadForKey)
+              : JSON.stringify({ ...payloadForKey, hud: null, media: null, volume: null });
       if (renderKey !== lastRenderKeyRef.current) {
         lastRenderKeyRef.current = renderKey;
         setData(payload);
@@ -76,7 +100,7 @@ export function App() {
     } catch (e) {
       console.error('Failed to load state:', e);
     }
-  }, []);
+  }, [syncActiveTransfers]);
 
   const initiateFileSendFromPaths = useCallback(
     async (paths: string[]) => {
@@ -138,6 +162,7 @@ export function App() {
     let unlistenMedia: (() => void) | null = null;
     let unlistenClipboard: (() => void) | null = null;
     let unlistenFileTransfer: (() => void) | null = null;
+    let unlistenFileProgress: (() => void) | null = null;
     let unlistenFileReceived: (() => void) | null = null;
     let unlistenSendRequested: (() => void) | null = null;
     let unlistenSendDispatched: (() => void) | null = null;
@@ -186,6 +211,13 @@ export function App() {
       }
     }).then((fn) => {
       unlistenFileTransfer = fn;
+    });
+    void listen<FileTransferProgress[]>('file-transfer-progress', (evt) => {
+      hasHydratedProgressRef.current = true;
+      lastProgressEventAtRef.current = Date.now();
+      syncActiveTransfers(evt.payload ?? []);
+    }).then((fn) => {
+      unlistenFileProgress = fn;
     });
     void listen('file-received', () => {
       toast.success('已收到手机发来的文件');
@@ -248,13 +280,14 @@ export function App() {
       unlistenMedia?.();
       unlistenClipboard?.();
       unlistenFileTransfer?.();
+      unlistenFileProgress?.();
       unlistenFileReceived?.();
       unlistenSendRequested?.();
       unlistenSendDispatched?.();
       unlistenSendError?.();
       unlistenDragDrop?.();
     };
-  }, [fetchState, initiateFileSendFromPaths]);
+  }, [fetchState, initiateFileSendFromPaths, syncActiveTransfers]);
 
   useEffect(() => {
     if (
@@ -296,10 +329,14 @@ export function App() {
 
   const onlineDevices = data?.devices.filter((d) => d.online) ?? [];
   const onlineCount = onlineDevices.length;
+  const knownFileIds = new Set(data?.fileTransfer.items.map((i) => i.id) ?? []);
+  const activeIncomingCount = activeTransfers.filter(
+    (t) => t.direction === 'phone_to_pc' && !knownFileIds.has(t.itemId),
+  ).length;
   const pendingFileCount =
-    data?.fileTransfer.items.filter(
+    (data?.fileTransfer.items.filter(
       (i) => i.status === 'pending' || i.status === 'queued',
-    ).length ?? 0;
+    ).length ?? 0) + activeIncomingCount;
 
   return (
     <div className="app-ambient-bg flex h-full w-full flex-col overflow-hidden">
@@ -420,6 +457,7 @@ export function App() {
                 ) : (
                   <FileTransferView
                     fileTransfer={data.fileTransfer}
+                    activeTransfers={activeTransfers}
                     onlineDevices={onlineDevices}
                     onSaveConfig={async (next: FileTransferConfig) => {
                       await invoke('save_file_transfer_config', { fileTransferCfg: next });

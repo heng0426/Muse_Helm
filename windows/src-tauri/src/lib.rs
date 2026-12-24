@@ -985,6 +985,14 @@ pub fn run() {
                 }
             });
 
+            let app_handle_for_progress = app.handle().clone();
+            let mut rx_for_progress = state_for_setup.file_progress_tx.subscribe();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(snapshot) = rx_for_progress.recv().await {
+                    let _ = app_handle_for_progress.emit("file-transfer-progress", &snapshot);
+                }
+            });
+
             tauri::async_runtime::spawn({
                 let st = Arc::clone(&state_for_setup);
                 async move {

@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const OFFER_TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -83,11 +83,29 @@ pub struct FileTransferRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FileTransferProgress {
+    pub transfer_id: String,
+    pub item_id: String,
+    pub direction: FileTransferDirection,
+    pub mode: FileTransferMode,
+    pub file_name: String,
+    pub mime_type: String,
+    pub peer_device_name: String,
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub speed_bps: u64,
+    pub started_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileTransferState {
     pub config: FileTransferConfig,
     pub items: Vec<FileTransferItem>,
     pub send_to_installed: bool,
     pub effective_download_dir: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_transfers: Vec<FileTransferProgress>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +122,7 @@ pub struct FileTransferStore {
     records: VecDeque<FileTransferRecord>,
     thumb_cache: HashMap<String, Vec<u8>>,
     thumb_order: VecDeque<String>,
+    active_transfers: HashMap<String, FileTransferProgress>,
 }
 
 impl FileTransferStore {
@@ -123,12 +142,16 @@ impl FileTransferStore {
             records: VecDeque::from(records),
             thumb_cache: HashMap::new(),
             thumb_order: VecDeque::new(),
+            active_transfers: HashMap::new(),
         };
         store.prune_expired_in_place();
         store
     }
 
     fn persist(&self) {
+        if cfg!(test) {
+            return;
+        }
         let root = file_transfer_root_dir();
         if fs::create_dir_all(&root).is_err() {
             return;
@@ -180,6 +203,39 @@ impl FileTransferStore {
             })
             .map(|rec| rec.item.clone())
             .collect()
+    }
+
+    pub fn snapshot_active_transfers(&self) -> Vec<FileTransferProgress> {
+        let mut list: Vec<FileTransferProgress> = self.active_transfers.values().cloned().collect();
+        list.sort_by(|a, b| {
+            b.started_at
+                .cmp(&a.started_at)
+                .then_with(|| a.transfer_id.cmp(&b.transfer_id))
+        });
+        list
+    }
+
+    pub fn begin_active_transfer(&mut self, progress: FileTransferProgress) -> Vec<FileTransferProgress> {
+        self.active_transfers
+            .insert(progress.transfer_id.clone(), progress);
+        self.snapshot_active_transfers()
+    }
+
+    pub fn update_active_transfer(
+        &mut self,
+        transfer_id: &str,
+        bytes_transferred: u64,
+        speed_bps: u64,
+    ) -> Option<Vec<FileTransferProgress>> {
+        let entry = self.active_transfers.get_mut(transfer_id)?;
+        entry.bytes_transferred = bytes_transferred;
+        entry.speed_bps = speed_bps;
+        Some(self.snapshot_active_transfers())
+    }
+
+    pub fn finish_active_transfer(&mut self, transfer_id: &str) -> Option<Vec<FileTransferProgress>> {
+        self.active_transfers.remove(transfer_id)?;
+        Some(self.snapshot_active_transfers())
     }
 
     pub fn get_record(&mut self, id: &str) -> Option<FileTransferRecord> {
@@ -858,8 +914,116 @@ pub fn flush_queued_batches_for_device(state: &AppState, device_key: &str) {
     broadcast_file_transfer_state(state);
 }
 
+pub struct ActiveTransferGuard {
+    state: Arc<AppState>,
+    transfer_id: String,
+    active: bool,
+    cleanup_part_path: Option<PathBuf>,
+    last_emit: Instant,
+    win_start: Instant,
+    win_bytes: u64,
+    speed_bps: u64,
+}
+
+impl ActiveTransferGuard {
+    pub fn start(
+        state: Arc<AppState>,
+        mut progress: FileTransferProgress,
+        cleanup_part_path: Option<PathBuf>,
+    ) -> Self {
+        if progress.transfer_id.is_empty() {
+            progress.transfer_id = Uuid::new_v4().to_string();
+        }
+        let transfer_id = progress.transfer_id.clone();
+        let snap = state
+            .file_transfer
+            .lock()
+            .unwrap()
+            .begin_active_transfer(progress);
+        state.emit_file_transfer_progress(snap);
+        let now = Instant::now();
+        Self {
+            state,
+            transfer_id,
+            active: true,
+            cleanup_part_path,
+            last_emit: now,
+            win_start: now,
+            win_bytes: 0,
+            speed_bps: 0,
+        }
+    }
+
+    pub fn transfer_id(&self) -> &str {
+        &self.transfer_id
+    }
+
+    pub fn record_bytes(&mut self, delta: u64, absolute_bytes: u64) {
+        if !self.active {
+            return;
+        }
+        self.win_bytes = self.win_bytes.saturating_add(delta);
+        let now = Instant::now();
+        if now.duration_since(self.last_emit).as_millis() >= 100 {
+            let win_ms = now.duration_since(self.win_start).as_millis() as u64;
+            if win_ms >= 350 {
+                self.speed_bps = self.win_bytes.saturating_mul(1000) / win_ms;
+                self.win_bytes = 0;
+                self.win_start = now;
+            } else if self.speed_bps == 0 && win_ms >= 100 {
+                self.speed_bps = self.win_bytes.saturating_mul(1000) / win_ms;
+            }
+            self.last_emit = now;
+            if let Some(snap) = self.state.file_transfer.lock().unwrap().update_active_transfer(
+                &self.transfer_id,
+                absolute_bytes,
+                self.speed_bps,
+            ) {
+                self.state.emit_file_transfer_progress(snap);
+            }
+        }
+    }
+
+    pub fn disarm_cleanup(&mut self) {
+        self.cleanup_part_path = None;
+    }
+
+    pub fn mark_finished_without_emit(&mut self) {
+        self.active = false;
+    }
+
+    pub fn finish(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        if let Some(snap) = self
+            .state
+            .file_transfer
+            .lock()
+            .unwrap()
+            .finish_active_transfer(&self.transfer_id)
+        {
+            self.state.emit_file_transfer_progress(snap);
+        }
+    }
+}
+
+impl Drop for ActiveTransferGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.finish();
+        }
+        if let Some(part) = self.cleanup_part_path.take() {
+            let _ = fs::remove_file(part);
+        }
+    }
+}
+
 pub fn record_received_upload(
     state: &AppState,
+    item_id: String,
+    active_transfer_id: Option<&str>,
     batch_id: String,
     batch_count: usize,
     batch_index: usize,
@@ -874,7 +1038,11 @@ pub fn record_received_upload(
     let max_history = state.config.read().unwrap().file_transfer.max_history;
     let now = Utc::now().timestamp_millis();
     let item = FileTransferItem {
-        id: Uuid::new_v4().to_string(),
+        id: if item_id.trim().is_empty() {
+            Uuid::new_v4().to_string()
+        } else {
+            item_id
+        },
         batch_id,
         direction: FileTransferDirection::PhoneToPc,
         mode: FileTransferMode::PhoneUpload,
@@ -904,11 +1072,14 @@ pub fn record_received_upload(
         source_mtime_ms: None,
         completed_by: vec![PC_SOURCE_DEVICE_KEY.to_string()],
     };
-    state
-        .file_transfer
-        .lock()
-        .unwrap()
-        .push_records(vec![rec], max_history);
+    let progress_snap = {
+        let mut store = state.file_transfer.lock().unwrap();
+        store.push_records(vec![rec], max_history);
+        active_transfer_id.and_then(|tid| store.finish_active_transfer(tid))
+    };
+    if let Some(snap) = progress_snap {
+        state.emit_file_transfer_progress(snap);
+    }
     broadcast_file_transfer_state(state);
     state.emit_ui_event("file-received");
     item
@@ -998,13 +1169,23 @@ pub fn validate_downloadable_item(
 
 pub fn build_state_payload(state: &AppState, device_key: Option<&str>) -> FileTransferState {
     let cfg = state.config.read().unwrap().file_transfer.clone();
-    let items = state.file_transfer.lock().unwrap().snapshot_items(device_key);
+    let (items, active_transfers) = {
+        let mut store = state.file_transfer.lock().unwrap();
+        let items = store.snapshot_items(device_key);
+        let active = if device_key.is_none() {
+            store.snapshot_active_transfers()
+        } else {
+            Vec::new()
+        };
+        (items, active)
+    };
     let effective = effective_download_dir(&cfg).to_string_lossy().to_string();
     FileTransferState {
         config: cfg,
         items,
         send_to_installed: is_sendto_installed(),
         effective_download_dir: effective,
+        active_transfers,
     }
 }
 
@@ -1362,6 +1543,7 @@ mod tests {
             records: VecDeque::from(recs),
             thumb_cache: HashMap::new(),
             thumb_order: VecDeque::new(),
+            active_transfers: HashMap::new(),
         };
         store.records[0].item.expires_at = Utc::now().timestamp_millis() - 1;
         assert!(store.prune_expired_in_place());
