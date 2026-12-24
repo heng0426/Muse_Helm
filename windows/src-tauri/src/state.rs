@@ -1,5 +1,7 @@
 use crate::clipboard::{ClipboardStore, ClipboardSyncState, PC_SOURCE_DEVICE_KEY};
-use crate::file_transfer::{FileTransferState, FileTransferStore, PreparedFileSend};
+use crate::file_transfer::{
+    FileTransferProgress, FileTransferState, FileTransferStore, PreparedFileSend,
+};
 use crate::config::{
     AppConfig, ConnectionTransport, DevicePlatform, PairedDevicePublic, PROTOCOL_VERSION,
 };
@@ -247,6 +249,7 @@ pub struct AppState {
     pub last_foreground_stem: RwLock<String>,
     pub extension_tx: RwLock<HashMap<String, mpsc::UnboundedSender<String>>>,
     pub ui_event_tx: broadcast::Sender<String>,
+    pub file_progress_tx: broadcast::Sender<Vec<FileTransferProgress>>,
     pub model_progress: RwLock<ModelInstallProgress>,
     pub clipboard: Mutex<ClipboardStore>,
     pub file_transfer: Mutex<FileTransferStore>,
@@ -258,6 +261,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: AppConfig) -> Arc<Self> {
         let (ui_event_tx, _) = broadcast::channel(128);
+        let (file_progress_tx, _) = broadcast::channel(64);
         let clip_store = ClipboardStore::load(config.clipboard.max_history);
         let ft_store = FileTransferStore::load(config.file_transfer.max_history);
 
@@ -273,6 +277,7 @@ impl AppState {
             last_foreground_stem: RwLock::new(String::new()),
             extension_tx: RwLock::new(HashMap::new()),
             ui_event_tx,
+            file_progress_tx,
             model_progress: RwLock::new(ModelInstallProgress::default()),
             clipboard: Mutex::new(clip_store),
             file_transfer: Mutex::new(ft_store),
@@ -357,6 +362,10 @@ impl AppState {
 
     pub fn emit_ui_event(&self, event_name: &str) {
         let _ = self.ui_event_tx.send(event_name.to_string());
+    }
+
+    pub fn emit_file_transfer_progress(&self, snapshot: Vec<FileTransferProgress>) {
+        let _ = self.file_progress_tx.send(snapshot);
     }
 
     pub fn register_console_client(&self, handle: ConsoleClientHandle) {
@@ -633,6 +642,7 @@ impl AppState {
             effective_download_dir: crate::file_transfer::effective_download_dir(&cfg.file_transfer)
                 .to_string_lossy()
                 .to_string(),
+            active_transfers: Vec::new(),
         };
         let android_update = crate::android_update::resolve_android_update().map(|(m, _)| m);
         let summaries = self.available_device_layout_summaries(Some(device_key));
