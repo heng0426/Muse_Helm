@@ -46,11 +46,113 @@ enum class ThemeMode {
 
 @Immutable
 data class DiscoveredHost(
+    val serverId: String = "",
     val name: String,
     val host: String,
     val port: Int,
+    val lanIps: List<String> = emptyList(),
     val tailscaleIp: String? = null,
+    val remoteUrl: String = "",
     val viaUsb: Boolean = false,
+)
+
+@Immutable
+data class SavedServerProfile(
+    val serverId: String,
+    val serverName: String,
+    val token: String,
+    val port: Int = 28910,
+    val lanHosts: List<String> = emptyList(),
+    val tailscaleIp: String = "",
+    val remoteUrl: String = "",
+    val lastConnectedAt: Long = 0L,
+    val authExpired: Boolean = false,
+) {
+    val primaryLanHost: String
+        get() = lanHosts.firstOrNull().orEmpty()
+
+    val hasValidToken: Boolean
+        get() = token.isNotBlank() && !authExpired
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("serverId", serverId)
+        put("serverName", serverName)
+        put("token", token)
+        put("port", port)
+        put("lanHosts", JSONArray(lanHosts))
+        put("tailscaleIp", tailscaleIp)
+        put("remoteUrl", remoteUrl)
+        put("lastConnectedAt", lastConnectedAt)
+        put("authExpired", authExpired)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): SavedServerProfile? {
+            if (obj == null) return null
+            val serverId = obj.optString("serverId").trim()
+            if (serverId.isBlank()) return null
+            val lanArr = obj.optJSONArray("lanHosts")
+            val lanList = buildList {
+                if (lanArr != null) {
+                    for (i in 0 until lanArr.length()) {
+                        val ip = lanArr.optString(i).trim()
+                        if (ip.isNotBlank() && !contains(ip)) add(ip)
+                    }
+                }
+            }
+            return SavedServerProfile(
+                serverId = serverId,
+                serverName = obj.optString("serverName").trim().ifBlank { "Windows PC" },
+                token = obj.optString("token").trim(),
+                port = obj.optInt("port", 28910).coerceIn(1, 65535),
+                lanHosts = lanList,
+                tailscaleIp = obj.optString("tailscaleIp").trim(),
+                remoteUrl = obj.optString("remoteUrl").trim(),
+                lastConnectedAt = obj.optLong("lastConnectedAt", 0L),
+                authExpired = obj.optBoolean("authExpired", false),
+            )
+        }
+
+        fun listToJson(list: List<SavedServerProfile>): String {
+            val arr = JSONArray()
+            list.forEach { arr.put(it.toJson()) }
+            return arr.toString()
+        }
+
+        fun listFromJson(raw: String?): List<SavedServerProfile> {
+            if (raw.isNullOrBlank()) return emptyList()
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    fromJson(arr.optJSONObject(i))?.let { add(it) }
+                }
+            }
+        }
+    }
+}
+
+data class PairCredentials(
+    val deviceId: String,
+    val deviceToken: String,
+    val serverId: String,
+    val serverName: String,
+    val port: Int,
+    val lanIps: List<String> = emptyList(),
+    val tailscaleIp: String = "",
+    val remoteUrl: String = "",
+)
+
+@Immutable
+data class PendingPairConfirmation(
+    val requestId: String,
+    val pollSecret: String,
+    val endpointBaseUrl: String,
+    val host: String,
+    val port: Int,
+    val serverId: String,
+    val serverName: String,
+    val verifyCode: String,
+    val expiresAtMs: Long,
 )
 
 data class PairQrPayload(

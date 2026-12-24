@@ -11,6 +11,7 @@ import { ConnectView } from '@/components/ConnectView';
 import { ClipboardView } from '@/components/ClipboardView';
 import { FileTransferView } from '@/components/FileTransferView';
 import { FileDropOverlay } from '@/components/FileDropOverlay';
+import { PairRequestDialog } from '@/components/PairRequestDialog';
 import { LayoutStudioView } from '@/components/layout/LayoutStudioView';
 import { VoiceView } from '@/components/VoiceView';
 import { MediaView } from '@/components/MediaView';
@@ -132,6 +133,8 @@ export function App() {
     document.addEventListener('visibilitychange', onVisibilityChange);
     let unlistenLayout: (() => void) | null = null;
     let unlistenDevices: (() => void) | null = null;
+    let unlistenPairRequests: (() => void) | null = null;
+    let unlistenPairIncoming: (() => void) | null = null;
     let unlistenMedia: (() => void) | null = null;
     let unlistenClipboard: (() => void) | null = null;
     let unlistenFileTransfer: (() => void) | null = null;
@@ -149,6 +152,16 @@ export function App() {
       void fetchState();
     }).then((fn) => {
       unlistenDevices = fn;
+    });
+    void listen('pair-request-updated', () => {
+      void fetchState();
+    }).then((fn) => {
+      unlistenPairRequests = fn;
+    });
+    void listen('pair-request-incoming', () => {
+      void fetchState();
+    }).then((fn) => {
+      unlistenPairIncoming = fn;
     });
     void listen('media-updated', () => {
       if (
@@ -230,6 +243,8 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       unlistenLayout?.();
       unlistenDevices?.();
+      unlistenPairRequests?.();
+      unlistenPairIncoming?.();
       unlistenMedia?.();
       unlistenClipboard?.();
       unlistenFileTransfer?.();
@@ -554,6 +569,23 @@ export function App() {
             await invoke('file_transfer_dispatch_batch', { batchId, targetDeviceKeys });
             toast.success(`已发送至 ${targetDeviceKeys.length} 台设备`);
             setPendingSendBatch(null);
+            await fetchState();
+          } catch (e) {
+            toast.error(String(e));
+          }
+        }}
+      />
+
+      <PairRequestDialog
+        requests={data?.pendingPairRequests ?? []}
+        onRespond={async (requestId, approve) => {
+          try {
+            await invoke('respond_pair_request', { requestId, approve });
+            if (approve) {
+              toast.success('已允许设备连接');
+            } else {
+              toast.info('已拒绝配对请求');
+            }
             await fetchState();
           } catch (e) {
             toast.error(String(e));

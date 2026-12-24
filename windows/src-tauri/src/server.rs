@@ -16,7 +16,8 @@ use crate::layout::{
 };
 use crate::media;
 use crate::state::{
-    ActiveVoiceSession, AppState, BrowserTabMedia, ConsoleClientHandle, NotifyPayload,
+    ActiveVoiceSession, AppState, ApprovedPairCredentials, BrowserTabMedia, ConsoleClientHandle,
+    NotifyPayload, PairRequestStatus, PendingPairRequestRecord,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -32,7 +33,7 @@ use axum::Router;
 use chrono::Utc;
 use futures_util::stream;
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -54,6 +55,11 @@ fn build_http_router(state: Arc<AppState>) -> Router {
         .route("/api/info", get(api_info))
         .route("/api/auth/verify", get(api_auth_verify))
         .route("/api/pair/exchange", post(api_pair_exchange))
+        .route("/api/pair/request", post(api_pair_request))
+        .route(
+            "/api/pair/request/{id}",
+            get(api_pair_request_status).delete(api_pair_request_cancel),
+        )
         .route("/api/notify", post(api_notify))
         .route("/api/android/update", get(api_android_update))
         .route("/api/android/apk", get(api_android_apk))
@@ -108,6 +114,7 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
         "port": cfg.port,
         "ips": lan_ips,
         "tailscaleIp": tailscale_ip,
+        "remoteUrl": cfg.remote_url,
         "pairingRequired": true,
         "capabilities": [
             "layout.v2",
@@ -125,7 +132,8 @@ async fn api_info(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
             "clipboard.routing_v1",
             "network.hint_v1",
             "files.v1",
-            "remote.wss_v1"
+            "remote.wss_v1",
+            "pairing.confirm_v1"
         ]
     }))
 }
@@ -140,13 +148,29 @@ struct PairExchangeReq {
     client_key: String,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PairExchangeResp {
-    device_id: String,
-    device_token: String,
-    server_name: String,
-    protocol_version: u32,
+struct PairRequestCreateReq {
+    device_name: String,
+    platform: DevicePlatform,
+    #[serde(default)]
+    client_key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairRequestPollQuery {
+    secret: Option<String>,
+    wait_ms: Option<u64>,
+}
+
+fn unauthorized_with_server_id(state: &AppState, msg: &'static str) -> Response {
+    let server_id = state.config.read().unwrap().server_id.clone();
+    let mut headers = HeaderMap::new();
+    if let Ok(hv) = HeaderValue::from_str(&server_id) {
+        headers.insert("x-muse-server-id", hv);
+    }
+    (StatusCode::UNAUTHORIZED, headers, msg).into_response()
 }
 
 fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
@@ -300,7 +324,7 @@ async fn api_clipboard_history(
     let Some((_dev_id, device_key, _device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     Json(state.clipboard_sync_state_for_viewer(&device_key)).into_response()
 }
@@ -322,7 +346,7 @@ async fn api_clipboard_post_text(
     let Some((_dev_id, device_key, device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     let clip_cfg = state.config.read().unwrap().clipboard.clone();
     if !clip_cfg.enabled {
@@ -354,7 +378,7 @@ async fn api_clipboard_post_blob(
     let Some((_dev_id, device_key, device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     let clip_cfg = state.config.read().unwrap().clipboard.clone();
     if !clip_cfg.enabled {
@@ -418,7 +442,7 @@ async fn api_clipboard_get_blob(
     let Some((_dev_id, device_key, _device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     let entry = {
         let store = state.clipboard.lock().unwrap();
@@ -485,7 +509,7 @@ async fn api_files_state(
     let Some((_dev_id, device_key, _device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     Json(file_transfer::build_state_payload(&state, Some(&device_key))).into_response()
 }
@@ -499,7 +523,7 @@ async fn api_files_get_item(
     let Some((_dev_id, device_key, _device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     if !state.config.read().unwrap().file_transfer.enabled {
         return (StatusCode::FORBIDDEN, "电脑端已关闭文件传输").into_response();
@@ -615,7 +639,7 @@ async fn api_files_get_thumb(
     let Some((_dev_id, device_key, _device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     let st = Arc::clone(&state);
     let res = tokio::task::spawn_blocking(move || {
@@ -656,7 +680,7 @@ async fn api_files_ack_item(
     let Some((_dev_id, device_key, _device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     let changed = state
         .file_transfer
@@ -680,7 +704,7 @@ async fn api_files_upload(
     let Some((_dev_id, device_key, device_name)) =
         resolve_authorized_device(&headers, q.token.as_deref(), &state)
     else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
     let ft_cfg = state.config.read().unwrap().file_transfer.clone();
     if !ft_cfg.enabled {
@@ -845,7 +869,7 @@ async fn api_android_update(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
     if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     }
     let manifest = android_update::resolve_android_update().map(|(m, _)| m);
     Json(serde_json::json!({
@@ -896,7 +920,7 @@ async fn api_android_apk(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
     if !is_authorized_device_token(&headers, q.token.as_deref(), &state) {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     }
     let Some((manifest, apk_path)) = android_update::resolve_android_update() else {
         return (StatusCode::NOT_FOUND, "PC 端未放置可用的 Android 安装包").into_response();
@@ -999,6 +1023,58 @@ async fn api_auth_verify(
     }
 }
 
+pub fn issue_device_credentials(
+    state: &AppState,
+    client_key: &str,
+    device_name: &str,
+    platform: DevicePlatform,
+) -> ApprovedPairCredentials {
+    let now = Utc::now().to_rfc3339();
+    let (lan_ips, tailscale_ip) = list_local_ips();
+    let (device_id, device_token, server_id, server_name, port, remote_url) = {
+        let mut cfg = state.config.write().unwrap();
+        let (id, token) = upsert_paired_device(
+            &mut cfg.paired_devices,
+            client_key,
+            device_name,
+            platform,
+            &now,
+        );
+        let is_first = cfg.paired_devices.len() == 1;
+        let effective_key = cfg
+            .paired_devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.effective_key())
+            .unwrap_or_else(|| format!("dev-{id}"));
+        clipboard::init_route_for_new_device(&mut cfg, &effective_key, is_first);
+        let _ = save_config(&cfg);
+        (
+            id,
+            token,
+            cfg.server_id.clone(),
+            cfg.server_name.clone(),
+            cfg.port,
+            cfg.remote_url.clone(),
+        )
+    };
+
+    state.emit_ui_event("devices-updated");
+    clipboard::broadcast_clipboard_state(state);
+
+    ApprovedPairCredentials {
+        device_id,
+        device_token,
+        server_id,
+        server_name,
+        port,
+        lan_ips,
+        tailscale_ip,
+        remote_url,
+        protocol_version: PROTOCOL_VERSION,
+    }
+}
+
 async fn api_pair_exchange(
     headers: HeaderMap,
     State(state): State<Arc<AppState>>,
@@ -1022,51 +1098,284 @@ async fn api_pair_exchange(
         return (StatusCode::UNAUTHORIZED, "配对码错误").into_response();
     }
 
-    let now = Utc::now().to_rfc3339();
-    let (device_id, device_token, server_name) = {
-        let mut cfg = state.config.write().unwrap();
-        let (id, token) = upsert_paired_device(
-            &mut cfg.paired_devices,
-            &req.client_key,
-            &req.device_name,
-            req.platform,
-            &now,
-        );
-        let is_first = cfg.paired_devices.len() == 1;
-        let effective_key = cfg
-            .paired_devices
-            .iter()
-            .find(|d| d.id == id)
-            .map(|d| d.effective_key())
-            .unwrap_or_else(|| format!("dev-{id}"));
-        clipboard::init_route_for_new_device(&mut cfg, &effective_key, is_first);
-        let _ = save_config(&cfg);
-        (id, token, cfg.server_name.clone())
-    };
-
+    let creds = issue_device_credentials(&state, &req.client_key, &req.device_name, req.platform);
     state.rotate_pairing();
-    state.emit_ui_event("devices-updated");
-    clipboard::broadcast_clipboard_state(&state);
 
     let mut resp_headers = HeaderMap::new();
     let cookie = format!(
-        "muse_helm_token={device_token}; Path=/; Max-Age=31536000; SameSite=Lax"
+        "muse_helm_token={}; Path=/; Max-Age=31536000; SameSite=Lax",
+        creds.device_token
     );
     if let Ok(hv) = HeaderValue::from_str(&cookie) {
         resp_headers.insert(SET_COOKIE, hv);
     }
 
-    (
-        StatusCode::OK,
-        resp_headers,
-        Json(PairExchangeResp {
-            device_id,
-            device_token,
-            server_name,
-            protocol_version: PROTOCOL_VERSION,
-        }),
-    )
-        .into_response()
+    (StatusCode::OK, resp_headers, Json(creds)).into_response()
+}
+
+fn extract_poll_secret(headers: &HeaderMap, query_secret: Option<&str>) -> Option<String> {
+    headers
+        .get("x-muse-poll-secret")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            query_secret
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+}
+
+async fn api_pair_request(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<PairRequestCreateReq>,
+) -> impl IntoResponse {
+    let (transport, peer_ip) = classify_connection_transport(addr, &headers);
+    if !matches!(transport, ConnectionTransport::Usb | ConnectionTransport::Lan) {
+        return (
+            StatusCode::FORBIDDEN,
+            "仅支持局域网或 USB 直连发起弹窗确认，跨网请使用扫码或配对码",
+        )
+            .into_response();
+    }
+
+    state.prune_expired_pair_requests();
+    let now = Utc::now();
+    let clean_key = req.client_key.trim().to_string();
+    let clean_name = if req.device_name.trim().is_empty() {
+        "Android 手机".to_string()
+    } else {
+        req.device_name.trim().chars().take(64).collect()
+    };
+
+    {
+        let cooldowns = state.pair_reject_cooldowns.lock().unwrap();
+        let blocked = (!clean_key.is_empty()
+            && cooldowns.get(&clean_key).map(|t| *t > now).unwrap_or(false))
+            || cooldowns
+                .get(&peer_ip)
+                .map(|t| *t > now)
+                .unwrap_or(false);
+        if blocked {
+            return (StatusCode::TOO_MANY_REQUESTS, "电脑端刚才已拒绝连接，请稍后再试")
+                .into_response();
+        }
+    }
+
+    let (server_id, server_name) = {
+        let cfg = state.config.read().unwrap();
+        (cfg.server_id.clone(), cfg.server_name.clone())
+    };
+    let expires_at = now + chrono::Duration::seconds(60);
+
+    let (request_id, poll_secret, verify_code) = {
+        let mut map = state.pending_pair_requests.lock().unwrap();
+        let existing_id = map
+            .values()
+            .find(|r| {
+                r.status == PairRequestStatus::Pending
+                    && r.expires_at > now
+                    && ((!clean_key.is_empty() && r.client_key == clean_key)
+                        || (clean_key.is_empty()
+                            && r.peer_ip == peer_ip
+                            && r.device_name == clean_name))
+            })
+            .map(|r| r.id.clone());
+
+        if let Some(eid) = existing_id {
+            let rec = map.get_mut(&eid).unwrap();
+            rec.device_name = clean_name.clone();
+            rec.transport = transport;
+            rec.peer_ip = peer_ip;
+            rec.expires_at = expires_at;
+            rec.poll_secret = Uuid::new_v4().simple().to_string();
+            (rec.id.clone(), rec.poll_secret.clone(), rec.verify_code.clone())
+        } else {
+            let active_pending = map
+                .values()
+                .filter(|r| r.status == PairRequestStatus::Pending && r.expires_at > now)
+                .count();
+            if active_pending >= 3 {
+                return (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "电脑端待确认的配对请求过多，请先处理当前弹窗",
+                )
+                    .into_response();
+            }
+            let id = Uuid::new_v4().to_string();
+            let secret = Uuid::new_v4().simple().to_string();
+            let code_num = (Uuid::new_v4().as_u128() % 10_000) as u32;
+            let verify_code = format!("{code_num:04}");
+            let (notify_tx, _) = tokio::sync::watch::channel(PairRequestStatus::Pending);
+            map.insert(
+                id.clone(),
+                PendingPairRequestRecord {
+                    id: id.clone(),
+                    poll_secret: secret.clone(),
+                    client_key: clean_key,
+                    device_name: clean_name,
+                    platform: req.platform,
+                    transport,
+                    peer_ip,
+                    verify_code: verify_code.clone(),
+                    created_at: now,
+                    expires_at,
+                    status: PairRequestStatus::Pending,
+                    credentials: None,
+                    notify_tx,
+                },
+            );
+            (id, secret, verify_code)
+        }
+    };
+
+    state.emit_ui_event("pair-request-incoming");
+
+    Json(serde_json::json!({
+        "requestId": request_id,
+        "pollSecret": poll_secret,
+        "verifyCode": verify_code,
+        "serverId": server_id,
+        "serverName": server_name,
+        "expiresInSec": 60,
+    }))
+    .into_response()
+}
+
+async fn api_pair_request_status(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<PairRequestPollQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let Some(secret) = extract_poll_secret(&headers, q.secret.as_deref()) else {
+        return (StatusCode::FORBIDDEN, "缺少配对请求凭据").into_response();
+    };
+    state.prune_expired_pair_requests();
+
+    let wait_rx = {
+        let map = state.pending_pair_requests.lock().unwrap();
+        let Some(rec) = map.get(&id) else {
+            return (StatusCode::NOT_FOUND, "配对请求不存在或已失效").into_response();
+        };
+        if rec.poll_secret != secret {
+            return (StatusCode::FORBIDDEN, "配对请求凭据不匹配").into_response();
+        }
+        if rec.status == PairRequestStatus::Pending {
+            let rem_ms = (rec.expires_at - Utc::now()).num_milliseconds().max(0) as u64;
+            let req_wait = q.wait_ms.unwrap_or(15_000).min(15_000).min(rem_ms);
+            if req_wait > 0 {
+                Some((rec.notify_tx.subscribe(), std::time::Duration::from_millis(req_wait)))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some((mut rx, dur)) = wait_rx {
+        let _ = tokio::time::timeout(dur, rx.changed()).await;
+        state.prune_expired_pair_requests();
+    }
+
+    let mut map = state.pending_pair_requests.lock().unwrap();
+    let Some(rec) = map.get_mut(&id) else {
+        return (StatusCode::NOT_FOUND, "配对请求不存在或已失效").into_response();
+    };
+    if rec.poll_secret != secret {
+        return (StatusCode::FORBIDDEN, "配对请求凭据不匹配").into_response();
+    }
+
+    match rec.status {
+        PairRequestStatus::Pending => {
+            let remaining = (rec.expires_at - Utc::now()).num_seconds().max(0);
+            Json(serde_json::json!({
+                "status": "pending",
+                "remainingSec": remaining,
+            }))
+            .into_response()
+        }
+        PairRequestStatus::Approved => {
+            let creds = rec.credentials.take();
+            map.remove(&id);
+            let Some(creds) = creds else {
+                return (StatusCode::GONE, "配对凭据已被领取").into_response();
+            };
+            let mut resp_headers = HeaderMap::new();
+            let cookie = format!(
+                "muse_helm_token={}; Path=/; Max-Age=31536000; SameSite=Lax",
+                creds.device_token
+            );
+            if let Ok(hv) = HeaderValue::from_str(&cookie) {
+                resp_headers.insert(SET_COOKIE, hv);
+            }
+            (
+                StatusCode::OK,
+                resp_headers,
+                Json(serde_json::json!({
+                    "status": "approved",
+                    "deviceId": creds.device_id,
+                    "deviceToken": creds.device_token,
+                    "serverId": creds.server_id,
+                    "serverName": creds.server_name,
+                    "port": creds.port,
+                    "lanIps": creds.lan_ips,
+                    "tailscaleIp": creds.tailscale_ip,
+                    "remoteUrl": creds.remote_url,
+                    "protocolVersion": creds.protocol_version,
+                })),
+            )
+                .into_response()
+        }
+        PairRequestStatus::Rejected => {
+            map.remove(&id);
+            Json(serde_json::json!({ "status": "rejected" })).into_response()
+        }
+        PairRequestStatus::Cancelled => {
+            map.remove(&id);
+            Json(serde_json::json!({ "status": "cancelled" })).into_response()
+        }
+        PairRequestStatus::Expired => {
+            map.remove(&id);
+            Json(serde_json::json!({ "status": "expired" })).into_response()
+        }
+    }
+}
+
+async fn api_pair_request_cancel(
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<PairRequestPollQuery>,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let Some(secret) = extract_poll_secret(&headers, q.secret.as_deref()) else {
+        return (StatusCode::FORBIDDEN, "缺少配对请求凭据").into_response();
+    };
+    let changed = {
+        let mut map = state.pending_pair_requests.lock().unwrap();
+        let Some(rec) = map.get_mut(&id) else {
+            return Json(serde_json::json!({ "ok": true })).into_response();
+        };
+        if rec.poll_secret != secret {
+            return (StatusCode::FORBIDDEN, "配对请求凭据不匹配").into_response();
+        }
+        if rec.status == PairRequestStatus::Pending {
+            rec.status = PairRequestStatus::Cancelled;
+            let _ = rec.notify_tx.send(PairRequestStatus::Cancelled);
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        state.emit_ui_event("pair-request-updated");
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1175,7 +1484,7 @@ async fn ws_console_upgrade(
     };
 
     let Some((device_id, device_key, device_name)) = matched_device else {
-        return (StatusCode::UNAUTHORIZED, "设备未授权或令牌已撤销").into_response();
+        return unauthorized_with_server_id(&state, "设备未授权或令牌已撤销");
     };
 
     ws.on_upgrade(move |socket| {
@@ -3290,5 +3599,171 @@ mod tests {
         }
         server_task.abort();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn lan_confirm_pairing_flow_and_unauthorized_server_id_header() {
+        let cfg = crate::config::AppConfig::default();
+        let expected_server_id = cfg.server_id.clone();
+        let state = AppState::new(cfg);
+
+        let app = build_http_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // 1. Unauthorized WS upgrade returns 401 + X-Muse-Server-Id header so Android avoids cross-PC false expiry
+        let unauth_ws = client
+            .get(format!("http://{addr}/ws/console"))
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header("Authorization", "Bearer wrong-pc-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_ws.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauth_ws
+                .headers()
+                .get("x-muse-server-id")
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_server_id.as_str())
+        );
+
+        // Unauthorized HTTP API also carries X-Muse-Server-Id
+        let unauth_http = client
+            .get(format!("http://{addr}/api/clipboard/history"))
+            .header("Authorization", "Bearer wrong-pc-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_http.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauth_http
+                .headers()
+                .get("x-muse-server-id")
+                .and_then(|v| v.to_str().ok()),
+            Some(expected_server_id.as_str())
+        );
+
+        // 2. Proxied remote request must be rejected with 403
+        let proxied_req = client
+            .post(format!("http://{addr}/api/pair/request"))
+            .header("CF-Connecting-IP", "203.0.113.55")
+            .json(&serde_json::json!({
+                "clientKey": "and-evil",
+                "deviceName": "Remote Phone",
+                "platform": "android"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proxied_req.status(), StatusCode::FORBIDDEN);
+
+        // 3. Direct LAN/USB pair request -> approve -> long-poll receives token once, second poll is 404
+        let created: serde_json::Value = client
+            .post(format!("http://{addr}/api/pair/request"))
+            .json(&serde_json::json!({
+                "clientKey": "and-tap-1",
+                "deviceName": "Xiaomi 11",
+                "platform": "android"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let req_id = created["requestId"].as_str().unwrap().to_string();
+        let secret = created["pollSecret"].as_str().unwrap().to_string();
+        assert_eq!(created["verifyCode"].as_str().unwrap().len(), 4);
+        assert_eq!(created["serverId"].as_str(), Some(expected_server_id.as_str()));
+
+        // Wrong poll secret rejected
+        let bad_secret = client
+            .get(format!("http://{addr}/api/pair/request/{req_id}?waitMs=0"))
+            .header("X-Muse-Poll-Secret", "wrong")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_secret.status(), StatusCode::FORBIDDEN);
+
+        // Approve on server side while client long-polls
+        let st_approve = Arc::clone(&state);
+        let id_approve = req_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            let creds = issue_device_credentials(
+                &st_approve,
+                "and-tap-1",
+                "Xiaomi 11",
+                DevicePlatform::Android,
+            );
+            let mut map = st_approve.pending_pair_requests.lock().unwrap();
+            if let Some(rec) = map.get_mut(&id_approve) {
+                rec.credentials = Some(creds);
+                rec.status = PairRequestStatus::Approved;
+                let _ = rec.notify_tx.send(PairRequestStatus::Approved);
+            }
+        });
+
+        let approved: serde_json::Value = client
+            .get(format!("http://{addr}/api/pair/request/{req_id}?waitMs=3000"))
+            .header("X-Muse-Poll-Secret", &secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(approved["status"].as_str(), Some("approved"));
+        assert!(!approved["deviceToken"].as_str().unwrap().is_empty());
+        assert_eq!(approved["serverId"].as_str(), Some(expected_server_id.as_str()));
+
+        // Credentials are single-use
+        let second_poll = client
+            .get(format!("http://{addr}/api/pair/request/{req_id}?waitMs=0"))
+            .header("X-Muse-Poll-Secret", &secret)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second_poll.status(), StatusCode::NOT_FOUND);
+
+        // 4. Client cancel removes pending request
+        let created2: serde_json::Value = client
+            .post(format!("http://{addr}/api/pair/request"))
+            .json(&serde_json::json!({
+                "clientKey": "and-tap-2",
+                "deviceName": "Xiaomi 14",
+                "platform": "android"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let req_id2 = created2["requestId"].as_str().unwrap().to_string();
+        let secret2 = created2["pollSecret"].as_str().unwrap().to_string();
+        let cancel_resp = client
+            .delete(format!("http://{addr}/api/pair/request/{req_id2}"))
+            .header("X-Muse-Poll-Secret", &secret2)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cancel_resp.status(), StatusCode::OK);
+        assert!(state.public_pending_pair_requests().is_empty());
+
+        server_task.abort();
     }
 }

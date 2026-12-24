@@ -9,19 +9,24 @@ import com.musehelm.app.audio.VoiceRecorderEngine
 import com.musehelm.app.clipboard.ClipboardSyncManager
 import com.musehelm.app.data.PhoneLayoutStore
 import com.musehelm.app.data.PrefsStore
+import com.musehelm.app.data.ServerProfileStoreLogic
 import com.musehelm.app.files.FileTransferManager
 import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.*
 import com.musehelm.app.network.DiscoveryClient
 import com.musehelm.app.network.EndpointResolver
 import com.musehelm.app.network.MuseHelmClient
+import com.musehelm.app.network.PairPollOutcome
+import com.musehelm.app.network.TapPairUnsupportedException
 import com.musehelm.app.ui.canvas.GridMath
 import com.musehelm.app.update.AndroidUpdateManifest
 import com.musehelm.app.update.AppUpdateController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
@@ -95,8 +100,19 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     private val _keepAliveGuideDismissed = MutableStateFlow(prefs.keepAliveGuideDismissed)
     val keepAliveGuideDismissed = _keepAliveGuideDismissed.asStateFlow()
 
+    val savedServers = prefs.savedServersFlow
+    val activeServerId = prefs.activeServerIdFlow
+
     private val _remoteUrl = MutableStateFlow(prefs.remoteUrl)
     val remoteUrl = _remoteUrl.asStateFlow()
+
+    private val _pendingTapPair = MutableStateFlow<PendingPairConfirmation?>(null)
+    val pendingTapPair = _pendingTapPair.asStateFlow()
+
+    private val _manualExpandRequest = MutableStateFlow<Pair<String, Int>?>(null)
+    val manualExpandRequest = _manualExpandRequest.asStateFlow()
+
+    private var tapPairJob: Job? = null
 
     private val _inStandby = MutableStateFlow(false)
     val inStandby = _inStandby.asStateFlow()
@@ -169,7 +185,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
 
         if (prefs.hasCredentials()) {
-            client.connect(prefs.host, prefs.port, prefs.remoteUrl, prefs.token)
+            client.connect(prefs.serverId, prefs.host, prefs.port, prefs.remoteUrl, prefs.token)
         }
 
         updater.consumePostUpdateNotice()?.let { notice ->
@@ -566,8 +582,206 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun scanLanHosts() {
         viewModelScope.launch {
             _scanningLan.value = true
-            _discoveredHosts.value = discovery.discoverAll(prefs.port)
+            val found = discovery.discoverAll(prefs.port)
+            prefs.syncDiscoveredHosts(found)
+            _discoveredHosts.value = found
             _scanningLan.value = false
+        }
+    }
+
+    fun consumeManualExpandRequest() {
+        _manualExpandRequest.value = null
+    }
+
+    private fun applyPairedCredentials(
+        creds: PairCredentials,
+        fallbackHost: String,
+        fallbackIps: List<String> = emptyList(),
+        explicitRemoteUrl: String = "",
+    ) {
+        val resolvedServerId = creds.serverId.trim().ifBlank {
+            ServerProfileStoreLogic.makeLegacyId(fallbackHost, creds.port)
+        }
+        val lanHosts = ServerProfileStoreLogic.sanitizeLanHosts(
+            buildList {
+                addAll(creds.lanIps)
+                addAll(fallbackIps)
+                add(fallbackHost)
+            },
+        )
+        val normalizedExplicit = EndpointResolver.normalizeRemoteUrl(explicitRemoteUrl, defaultPort = creds.port)
+        val normalizedFromHost = if (EndpointResolver.isTailscaleHost(fallbackHost)) {
+            EndpointResolver.normalizeRemoteUrl(fallbackHost, defaultPort = creds.port)
+        } else {
+            ""
+        }
+        val resolvedRemoteUrl = creds.remoteUrl.ifBlank {
+            normalizedExplicit.ifBlank { normalizedFromHost }
+        }
+        val resolvedTailscale = creds.tailscaleIp.trim().ifBlank {
+            if (EndpointResolver.isTailscaleHost(fallbackHost)) fallbackHost.trim() else ""
+        }
+        val profile = SavedServerProfile(
+            serverId = resolvedServerId,
+            serverName = creds.serverName.ifBlank { fallbackHost },
+            token = creds.deviceToken,
+            port = creds.port,
+            lanHosts = lanHosts,
+            tailscaleIp = resolvedTailscale,
+            remoteUrl = resolvedRemoteUrl,
+            lastConnectedAt = System.currentTimeMillis(),
+            authExpired = false,
+        )
+        val saved = prefs.upsertServer(profile, makeActive = true)
+        _remoteUrl.value = saved.remoteUrl
+        _pairError.value = null
+        promptedNewPcServerId = null
+        client.connect(saved.serverId, saved.primaryLanHost, saved.port, saved.remoteUrl, saved.token)
+    }
+
+    fun switchToSavedServer(serverId: String, onDone: () -> Unit = {}) {
+        cancelTapPairing()
+        val target = prefs.findServerById(serverId) ?: return
+        haptics.buttonClick()
+        if (!target.hasValidToken) {
+            val discoveredMatch = _discoveredHosts.value.firstOrNull { it.serverId == target.serverId }
+            val tapHost = discoveredMatch?.host
+                ?: target.primaryLanHost.ifBlank { "" }
+            val tapPort = discoveredMatch?.port ?: target.port
+            if (tapHost.isNotBlank()) {
+                startTapPairing(tapHost, tapPort, target.serverName, onDone)
+            } else {
+                _pairError.value = "${target.serverName} 授权已失效，请在同局域网点击扫描或扫码重新配对"
+            }
+            return
+        }
+
+        val switched = prefs.switchActiveServer(serverId) ?: return
+        _remoteUrl.value = switched.remoteUrl
+        _pairError.value = null
+        promptedNewPcServerId = null
+        client.connect(switched.serverId, switched.primaryLanHost, switched.port, switched.remoteUrl, switched.token)
+        showBanner("正在连接 ${switched.serverName}", BannerLevel.INFO, 2000L)
+        onDone()
+    }
+
+    fun removeSavedServer(serverId: String) {
+        val wasActive = prefs.activeServerId == serverId
+        if (wasActive) {
+            client.disconnect()
+        }
+        val next = prefs.removeServer(serverId)
+        _remoteUrl.value = next?.remoteUrl.orEmpty()
+        haptics.buttonClick()
+        if (wasActive && next != null && next.hasValidToken) {
+            client.connect(next.serverId, next.primaryLanHost, next.port, next.remoteUrl, next.token)
+            showBanner("已移除旧电脑并切换至 ${next.serverName}", BannerLevel.INFO, 2400L)
+        } else {
+            showBanner("已移除该电脑记录", BannerLevel.INFO, 2000L)
+        }
+    }
+
+    fun connectOrPairDiscoveredHost(item: DiscoveredHost, onDone: () -> Unit) {
+        if (item.serverId.isNotBlank()) {
+            val existing = prefs.findServerById(item.serverId)
+            if (existing != null && existing.hasValidToken) {
+                prefs.syncDiscoveredHosts(listOf(item))
+                switchToSavedServer(existing.serverId, onDone)
+                return
+            }
+        }
+        startTapPairing(item.host, item.port, item.name, onDone)
+    }
+
+    fun startTapPairing(
+        host: String,
+        port: Int,
+        displayName: String = host,
+        onSuccess: () -> Unit = {},
+    ) {
+        cancelTapPairing()
+        tapPairJob = viewModelScope.launch {
+            _pairingBusy.value = true
+            _pairError.value = null
+            val reqRes = client.requestTapPairing(
+                host = host,
+                port = port,
+                clientKey = prefs.clientKey,
+            )
+            _pairingBusy.value = false
+            reqRes.onFailure { err ->
+                if (err is TapPairUnsupportedException) {
+                    _manualExpandRequest.value = host to port
+                    _pairError.value = err.message
+                } else {
+                    _pairError.value = err.message ?: "无法联系 $displayName，请确认电脑端已开启"
+                }
+                return@launch
+            }
+
+            val pending = reqRes.getOrThrow()
+            _pendingTapPair.value = pending
+            haptics.buttonClick()
+
+            var transientFailures = 0
+            while (isActive && System.currentTimeMillis() < pending.expiresAtMs + 2_000L) {
+                when (val outcome = client.pollTapPairing(pending, waitMs = 12_000L)) {
+                    is PairPollOutcome.Pending -> {
+                        transientFailures = 0
+                        if (outcome.remainingSec <= 0) break
+                    }
+                    is PairPollOutcome.Approved -> {
+                        _pendingTapPair.value = null
+                        applyPairedCredentials(
+                            creds = outcome.credentials,
+                            fallbackHost = host,
+                        )
+                        haptics.voiceDone()
+                        showBanner("已连接至 ${outcome.credentials.serverName}", BannerLevel.INFO, 2400L)
+                        onSuccess()
+                        return@launch
+                    }
+                    PairPollOutcome.Rejected -> {
+                        _pendingTapPair.value = null
+                        _pairError.value = "「${pending.serverName}」已拒绝此次连接请求"
+                        return@launch
+                    }
+                    PairPollOutcome.Cancelled -> {
+                        _pendingTapPair.value = null
+                        return@launch
+                    }
+                    PairPollOutcome.Expired -> {
+                        _pendingTapPair.value = null
+                        _pairError.value = "电脑端确认超时，请重新点击连接"
+                        return@launch
+                    }
+                    is PairPollOutcome.Failed -> {
+                        transientFailures += 1
+                        if (transientFailures >= 3) {
+                            _pendingTapPair.value = null
+                            _pairError.value = "等待确认中断：${outcome.message}"
+                            return@launch
+                        }
+                        delay(700L)
+                    }
+                }
+            }
+            if (_pendingTapPair.value?.requestId == pending.requestId) {
+                _pendingTapPair.value = null
+                _pairError.value = "电脑端确认超时，请重新点击连接"
+            }
+        }
+    }
+
+    fun cancelTapPairing() {
+        tapPairJob?.cancel()
+        tapPairJob = null
+        val active = _pendingTapPair.value
+        _pendingTapPair.value = null
+        if (active != null) {
+            viewModelScope.launch {
+                client.cancelTapPairing(active)
+            }
         }
     }
 
@@ -575,33 +789,22 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         host: String,
         port: Int,
         code: String,
-        remoteUrlInput: String = prefs.remoteUrl,
+        remoteUrlInput: String = "",
         onSuccess: () -> Unit,
     ) {
+        cancelTapPairing()
         viewModelScope.launch {
             _pairingBusy.value = true
             _pairError.value = null
-            val cleanRemote = EndpointResolver.normalizeRemoteUrl(remoteUrlInput, defaultPort = port)
             val res = client.pairWithCode(host, port, code, clientKey = prefs.clientKey)
             _pairingBusy.value = false
-            res.onSuccess { (token, serverName, _) ->
-                if (EndpointResolver.isLanHost(host)) {
-                    prefs.host = host
-                    prefs.recordLanHosts(listOf(host))
-                } else if (EndpointResolver.isTailscaleHost(host) && cleanRemote.isBlank()) {
-                    prefs.remoteUrl = EndpointResolver.normalizeRemoteUrl(host, defaultPort = port)
-                    _remoteUrl.value = prefs.remoteUrl
-                }
-                prefs.port = port
-                if (cleanRemote.isNotBlank()) {
-                    prefs.remoteUrl = cleanRemote
-                    _remoteUrl.value = cleanRemote
-                }
-                prefs.serverId = ""
-                prefs.token = token
-                prefs.serverName = serverName
-                promptedNewPcServerId = null
-                client.connect(prefs.host, port, prefs.remoteUrl, token)
+            res.onSuccess { creds ->
+                applyPairedCredentials(
+                    creds = creds,
+                    fallbackHost = host,
+                    explicitRemoteUrl = remoteUrlInput,
+                )
+                haptics.voiceDone()
                 onSuccess()
             }.onFailure { err ->
                 _pairError.value = "配对失败：${err.message ?: "请检查局域网连接与配对码"}"
@@ -609,28 +812,31 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun saveRemoteUrlAndReconnect(rawRemoteUrl: String) {
-        val clean = EndpointResolver.normalizeRemoteUrl(rawRemoteUrl, defaultPort = prefs.port)
+    fun saveRemoteUrlForServer(serverId: String, rawRemoteUrl: String) {
+        val target = prefs.findServerById(serverId) ?: return
+        val clean = EndpointResolver.normalizeRemoteUrl(rawRemoteUrl, defaultPort = target.port)
         if (rawRemoteUrl.isNotBlank() && clean.isBlank()) {
             _pairError.value = "跨网地址格式无效，可填 Tailscale IP（如 100.116.7.63）或 https://..."
             return
         }
         _pairError.value = null
-        prefs.remoteUrl = clean
-        _remoteUrl.value = clean
-        if (prefs.hasCredentials()) {
-            client.connect(prefs.host, prefs.port, clean, prefs.token)
-            showBanner(
-                if (clean.isBlank()) "已清除跨网直连地址" else "已保存跨网地址并尝试连接",
-                BannerLevel.INFO,
-                2600L,
-            )
-        } else {
-            showBanner("已保存跨网地址，请先扫码配对", BannerLevel.INFO, 2400L)
+        prefs.updateServerRemoteUrl(serverId, clean)
+        if (prefs.activeServerId == serverId) {
+            _remoteUrl.value = clean
+            val refreshed = prefs.activeServer
+            if (refreshed != null && refreshed.hasValidToken) {
+                client.connect(refreshed.serverId, refreshed.primaryLanHost, refreshed.port, refreshed.remoteUrl, refreshed.token)
+            }
         }
+        showBanner(
+            if (clean.isBlank()) "已清除「${target.serverName}」的跨网地址" else "已保存「${target.serverName}」跨网地址",
+            BannerLevel.INFO,
+            2400L,
+        )
     }
 
     fun pairFromQr(raw: String, onSuccess: () -> Unit) {
+        cancelTapPairing()
         val parsed = PairQrPayload.parse(raw)
         if (parsed == null) {
             _pairError.value = "无法识别该二维码，请扫描 PC 端 Muse Helm 配对码"
@@ -650,19 +856,16 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             for (candidateHost in candidates) {
                 val res = client.pairWithCode(candidateHost, parsed.port, parsed.code, clientKey = prefs.clientKey)
                 if (res.isSuccess) {
-                    val (token, serverName, _) = res.getOrThrow()
-                    prefs.recordLanHosts(parsed.ips)
-                    prefs.port = parsed.port
-                    if (cleanRemote.isNotBlank()) {
-                        prefs.remoteUrl = cleanRemote
-                        _remoteUrl.value = cleanRemote
-                    }
-                    prefs.serverId = ""
-                    prefs.token = token
-                    prefs.serverName = serverName
-                    promptedNewPcServerId = null
-                    client.connect(prefs.host, parsed.port, prefs.remoteUrl, token)
+                    val creds = res.getOrThrow()
+                    applyPairedCredentials(
+                        creds = creds,
+                        fallbackHost = candidateHost,
+                        fallbackIps = parsed.ips,
+                        explicitRemoteUrl = cleanRemote,
+                    )
                     _pairingBusy.value = false
+                    haptics.voiceDone()
+                    showBanner("已配对并连接 ${creds.serverName}", BannerLevel.INFO, 2400L)
                     onSuccess()
                     return@launch
                 } else {
@@ -901,6 +1104,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        cancelTapPairing()
         updater.cancelActiveTask()
         recorder.stop()
         // Do NOT disconnect process-scoped client here so KeepAliveService continues receiving PC clipboard in background

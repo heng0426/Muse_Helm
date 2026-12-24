@@ -379,10 +379,23 @@ export interface AndroidUpdateManifest {
   publishedAt: string | null;
 }
 
+export interface PendingPairRequest {
+  id: string;
+  clientKey: string;
+  deviceName: string;
+  platform: DevicePlatform;
+  transport: ConnectionTransport;
+  peerIp: string;
+  verifyCode: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface DashboardPayload {
   config: AppConfig;
   endpoints: NetworkEndpoints;
   devices: PairedDevice[];
+  pendingPairRequests: PendingPairRequest[];
   deviceLayoutSummaries: DeviceLayoutSummary[];
   volume: VolumeState;
   media: MediaState;

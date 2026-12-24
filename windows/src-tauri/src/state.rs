@@ -1,6 +1,8 @@
 use crate::clipboard::{ClipboardStore, ClipboardSyncState, PC_SOURCE_DEVICE_KEY};
 use crate::file_transfer::{FileTransferState, FileTransferStore, PreparedFileSend};
-use crate::config::{AppConfig, ConnectionTransport, PairedDevicePublic, PROTOCOL_VERSION};
+use crate::config::{
+    AppConfig, ConnectionTransport, DevicePlatform, PairedDevicePublic, PROTOCOL_VERSION,
+};
 use crate::layout::{DeviceLayoutSummary, DeviceScreenInfo};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -120,6 +122,77 @@ pub struct PairingSession {
     pub expires_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PairRequestStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Cancelled,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingPairRequestPublic {
+    pub id: String,
+    pub client_key: String,
+    pub device_name: String,
+    pub platform: DevicePlatform,
+    pub transport: ConnectionTransport,
+    pub peer_ip: String,
+    pub verify_code: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedPairCredentials {
+    pub device_id: String,
+    pub device_token: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub port: u16,
+    pub lan_ips: Vec<String>,
+    pub tailscale_ip: Option<String>,
+    pub remote_url: String,
+    pub protocol_version: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingPairRequestRecord {
+    pub id: String,
+    pub poll_secret: String,
+    pub client_key: String,
+    pub device_name: String,
+    pub platform: DevicePlatform,
+    pub transport: ConnectionTransport,
+    pub peer_ip: String,
+    pub verify_code: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub status: PairRequestStatus,
+    pub credentials: Option<ApprovedPairCredentials>,
+    pub notify_tx: watch::Sender<PairRequestStatus>,
+}
+
+impl PendingPairRequestRecord {
+    pub fn to_public(&self) -> PendingPairRequestPublic {
+        PendingPairRequestPublic {
+            id: self.id.clone(),
+            client_key: self.client_key.clone(),
+            device_name: self.device_name.clone(),
+            platform: self.platform.clone(),
+            transport: self.transport.clone(),
+            peer_ip: self.peer_ip.clone(),
+            verify_code: self.verify_code.clone(),
+            created_at: self.created_at.timestamp_millis(),
+            expires_at: self.expires_at.timestamp_millis(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ActiveVoiceSession {
     pub session_id: u32,
@@ -178,6 +251,8 @@ pub struct AppState {
     pub clipboard: Mutex<ClipboardStore>,
     pub file_transfer: Mutex<FileTransferStore>,
     pub pending_send_batch: Mutex<Option<PreparedFileSend>>,
+    pub pending_pair_requests: Mutex<HashMap<String, PendingPairRequestRecord>>,
+    pub pair_reject_cooldowns: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
 impl AppState {
@@ -202,6 +277,8 @@ impl AppState {
             clipboard: Mutex::new(clip_store),
             file_transfer: Mutex::new(ft_store),
             pending_send_batch: Mutex::new(None),
+            pending_pair_requests: Mutex::new(HashMap::new()),
+            pair_reject_cooldowns: Mutex::new(HashMap::new()),
         })
     }
 
@@ -235,6 +312,47 @@ impl AppState {
         let fresh = Self::generate_pairing_session();
         *self.pairing.write().unwrap() = fresh.clone();
         fresh
+    }
+
+    pub fn prune_expired_pair_requests(&self) -> bool {
+        let now = Utc::now();
+        let mut changed = false;
+        {
+            let mut map = self.pending_pair_requests.lock().unwrap();
+            for rec in map.values_mut() {
+                if rec.status == PairRequestStatus::Pending && rec.expires_at <= now {
+                    rec.status = PairRequestStatus::Expired;
+                    let _ = rec.notify_tx.send(PairRequestStatus::Expired);
+                    changed = true;
+                }
+            }
+            let retain_cutoff = now - Duration::minutes(2);
+            map.retain(|_, rec| {
+                rec.status == PairRequestStatus::Pending || rec.expires_at > retain_cutoff
+            });
+        }
+        {
+            let mut cooldowns = self.pair_reject_cooldowns.lock().unwrap();
+            cooldowns.retain(|_, until| *until > now);
+        }
+        changed
+    }
+
+    pub fn public_pending_pair_requests(&self) -> Vec<PendingPairRequestPublic> {
+        let expired_any = self.prune_expired_pair_requests();
+        if expired_any {
+            self.emit_ui_event("pair-request-updated");
+        }
+        let mut list: Vec<PendingPairRequestPublic> = self
+            .pending_pair_requests
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|r| r.status == PairRequestStatus::Pending)
+            .map(PendingPairRequestRecord::to_public)
+            .collect();
+        list.sort_by_key(|r| r.created_at);
+        list
     }
 
     pub fn emit_ui_event(&self, event_name: &str) {

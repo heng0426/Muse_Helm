@@ -50,9 +50,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.musehelm.app.BuildConfig
 import com.musehelm.app.model.ConnectionState
 import com.musehelm.app.model.DiscoveredHost
+import com.musehelm.app.model.PendingPairConfirmation
+import com.musehelm.app.model.SavedServerProfile
 import com.musehelm.app.model.ThemeMode
 import com.musehelm.app.model.TransportMode
 import com.musehelm.app.network.EndpointResolver
+import kotlinx.coroutines.delay
 import com.musehelm.app.ui.components.CapsuleTabItem
 import com.musehelm.app.ui.components.ChunkyCapsuleFader
 import com.musehelm.app.ui.components.SlidingCapsuleBar
@@ -63,10 +66,8 @@ import java.util.Locale
 
 @Composable
 fun ConnectBottomSheet(
-    initialHost: String,
-    initialPort: Int,
-    initialRemoteUrl: String,
-    hasPairedToken: Boolean,
+    savedServers: List<SavedServerProfile>,
+    activeServerId: String,
     connectionState: ConnectionState,
     transportMode: TransportMode,
     activeEndpointLabel: String?,
@@ -74,22 +75,51 @@ fun ConnectBottomSheet(
     discovered: List<DiscoveredHost>,
     scanning: Boolean,
     pairingBusy: Boolean,
+    pendingTapPair: PendingPairConfirmation?,
+    manualExpandRequest: Pair<String, Int>?,
     errorText: String?,
+    onConsumeManualExpand: () -> Unit,
     onOptimizeLink: () -> Unit,
     onScanLan: () -> Unit,
     onOpenQrScanner: () -> Unit,
-    onPair: (host: String, port: Int, code: String, remoteUrl: String) -> Unit,
-    onSaveRemoteUrl: (remoteUrl: String) -> Unit,
+    onSwitchServer: (serverId: String) -> Unit,
+    onRemoveServer: (serverId: String) -> Unit,
+    onSaveServerRemoteUrl: (serverId: String, remoteUrl: String) -> Unit,
+    onTapDiscoveredHost: (DiscoveredHost) -> Unit,
+    onCancelTapPair: () -> Unit,
+    onPairManual: (host: String, port: Int, code: String, remoteUrl: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var host by remember(initialHost) { mutableStateOf(initialHost) }
-    var portStr by remember(initialPort) { mutableStateOf(initialPort.toString()) }
-    var remoteUrl by remember(initialRemoteUrl) { mutableStateOf(initialRemoteUrl) }
+
+    var showManual by remember { mutableStateOf(false) }
+    var host by remember { mutableStateOf("") }
+    var portStr by remember { mutableStateOf("28910") }
+    var manualRemoteUrl by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var expandedServerId by remember { mutableStateOf<String?>(null) }
+
+    val discoveredByServerId = remember(discovered) {
+        discovered.filter { it.serverId.isNotBlank() }.associateBy { it.serverId }
+    }
+    val savedIdSet = remember(savedServers) {
+        savedServers.map { it.serverId }.toSet()
+    }
+    val discoveredNewHosts = remember(discovered, savedIdSet) {
+        discovered.filter { it.serverId.isBlank() || it.serverId !in savedIdSet }
+    }
 
     LaunchedEffect(Unit) { onScanLan() }
+
+    LaunchedEffect(manualExpandRequest) {
+        if (manualExpandRequest != null) {
+            host = manualExpandRequest.first
+            portStr = manualExpandRequest.second.toString()
+            showManual = true
+            onConsumeManualExpand()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -105,110 +135,20 @@ fun ConnectBottomSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "连接到电脑端 Muse Helm",
-                fontSize = 18.sp,
+                text = "电脑连接",
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = p.inkPrimary,
             )
 
-            if (hasPairedToken) {
-                val connected = connectionState == ConnectionState.CONNECTED
-                val linkIcon = when (transportMode) {
-                    TransportMode.USB -> Icons.Rounded.Usb
-                    TransportMode.LAN -> Icons.Rounded.Wifi
-                    TransportMode.TAILSCALE -> Icons.Rounded.Hub
-                    TransportMode.REMOTE_WSS -> Icons.Rounded.CloudDone
-                    TransportMode.DISCONNECTED -> Icons.Rounded.LinkOff
-                }
-                val linkColor = when {
-                    !connected -> p.accentCoral
-                    transportMode == TransportMode.USB -> p.accentPrimary
-                    transportMode == TransportMode.LAN || transportMode == TransportMode.TAILSCALE -> p.accentMint
-                    else -> p.accentCoral
-                }
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = p.deckSurface,
-                    border = BorderStroke(1.dp, if (connected) linkColor.copy(alpha = 0.45f) else p.deckBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = linkIcon,
-                                contentDescription = null,
-                                tint = linkColor,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = if (connected) {
-                                            EndpointResolver.transportDisplayName(transportMode)
-                                        } else if (connectionState == ConnectionState.RECONNECTING ||
-                                            connectionState == ConnectionState.CONNECTING
-                                        ) {
-                                            "正在重连..."
-                                        } else {
-                                            "当前未连接"
-                                        },
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = p.inkPrimary,
-                                    )
-                                    if (connected && rttMs != null) {
-                                        Text(
-                                            text = "${rttMs}ms",
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = linkColor,
-                                        )
-                                    }
-                                }
-                                if (connected && !activeEndpointLabel.isNullOrBlank()) {
-                                    Text(
-                                        text = activeEndpointLabel,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = p.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = onOptimizeLink,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text("优选链路", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
+            Spacer(Modifier.height(14.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = onOpenQrScanner,
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
                     shape = RoundedCornerShape(16.dp),
                 ) {
                     Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -218,24 +158,394 @@ fun ConnectBottomSheet(
                 FilledTonalButton(
                     onClick = onScanLan,
                     enabled = !scanning,
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
                     shape = RoundedCornerShape(16.dp),
                 ) {
                     Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (scanning) "搜索中..." else "扫描局域网", fontWeight = FontWeight.Bold)
+                    Text(if (scanning) "搜索中..." else "扫描附近", fontWeight = FontWeight.Bold)
                 }
             }
 
-            if (discovered.isNotEmpty()) {
-                Text("附近已发现的电脑", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.inkMuted)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    discovered.forEach { item ->
+            // Active PC-side popup confirmation waiting card (padding INSIDE AnimatedVisibility)
+            AnimatedVisibility(
+                visible = pendingTapPair != null,
+                enter = expandVertically(ExpressiveMotion.layoutSmooth()) + fadeIn(tween(180)),
+                exit = shrinkVertically(ExpressiveMotion.layoutExit()) + fadeOut(tween(140)),
+            ) {
+                pendingTapPair?.let { pending ->
+                    var remainingSec by remember(pending.requestId) {
+                        mutableIntStateOf(
+                            ((pending.expiresAtMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0),
+                        )
+                    }
+                    LaunchedEffect(pending.requestId) {
+                        while (true) {
+                            val sec = ((pending.expiresAtMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+                            remainingSec = sec
+                            if (sec <= 0) break
+                            delay(500L)
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = p.deckSurface,
+                        border = BorderStroke(1.5.dp, p.accentPrimary.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.2.dp,
+                                        color = p.accentPrimary,
+                                    )
+                                    Text(
+                                        text = "请在「${pending.serverName}」点击允许",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "${remainingSec}s",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = p.inkMuted,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(p.pillTrack)
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "核对码",
+                                        fontSize = 11.sp,
+                                        color = p.inkMuted,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = pending.verifyCode.toCharArray().joinToString(" "),
+                                        fontSize = 28.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 4.sp,
+                                        color = p.accentPrimary,
+                                    )
+                                }
+                            }
+
+                            FilledTonalButton(
+                                onClick = onCancelTapPair,
+                                modifier = Modifier.fillMaxWidth().height(40.dp),
+                                shape = RoundedCornerShape(13.dp),
+                            ) {
+                                Text("取消请求", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!errorText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = p.accentDanger.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                ) {
+                    Text(
+                        text = errorText,
+                        fontSize = 12.sp,
+                        color = p.accentDanger,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
+                }
+            }
+
+            // Section 1: Saved PCs (one-tap switch, isolated per serverId)
+            if (savedServers.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "已保存的电脑",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.inkMuted,
+                    modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    savedServers.forEach { server ->
+                        val isActive = server.serverId == activeServerId
+                        val isConnected = isActive && connectionState == ConnectionState.CONNECTED
+                        val isConnecting = isActive && (connectionState == ConnectionState.CONNECTING ||
+                            connectionState == ConnectionState.RECONNECTING)
+                        val nearby = discoveredByServerId[server.serverId]
+                        val expanded = expandedServerId == server.serverId
+
+                        val statusColor = when {
+                            server.authExpired -> p.accentCoral
+                            isConnected && transportMode == TransportMode.USB -> p.accentPrimary
+                            isConnected && (transportMode == TransportMode.LAN || transportMode == TransportMode.TAILSCALE) -> p.accentMint
+                            isConnected -> p.accentCoral
+                            nearby != null -> p.accentMint
+                            else -> p.inkMuted
+                        }
+                        val leadingIcon = when {
+                            server.authExpired -> Icons.Rounded.GppMaybe
+                            isConnected && transportMode == TransportMode.USB -> Icons.Rounded.Usb
+                            isConnected && transportMode == TransportMode.LAN -> Icons.Rounded.Wifi
+                            isConnected && transportMode == TransportMode.TAILSCALE -> Icons.Rounded.Hub
+                            isConnected && transportMode == TransportMode.REMOTE_WSS -> Icons.Rounded.CloudDone
+                            nearby?.viaUsb == true -> Icons.Rounded.Usb
+                            nearby != null -> Icons.Rounded.Wifi
+                            else -> Icons.Rounded.Computer
+                        }
+                        val statusBadge = when {
+                            server.authExpired -> "需重新授权"
+                            isConnected -> buildString {
+                                append(EndpointResolver.transportDisplayName(transportMode))
+                                if (rttMs != null) append(" ${rttMs}ms")
+                            }
+                            isConnecting -> "连接中..."
+                            nearby?.viaUsb == true -> "USB 就绪"
+                            nearby != null -> "局域网在线"
+                            isActive -> "未连接"
+                            else -> "点此切换"
+                        }
+                        val addressSummary = when {
+                            isConnected && !activeEndpointLabel.isNullOrBlank() -> activeEndpointLabel
+                            nearby != null -> if (nearby.viaUsb) "USB 隧道" else "${nearby.host}:${nearby.port}"
+                            server.primaryLanHost.isNotBlank() && server.remoteUrl.isNotBlank() ->
+                                "${server.primaryLanHost} · 已配跨网"
+                            server.primaryLanHost.isNotBlank() -> "${server.primaryLanHost}:${server.port}"
+                            server.remoteUrl.isNotBlank() -> server.remoteUrl.removePrefix("http://").removePrefix("https://")
+                            server.tailscaleIp.isNotBlank() -> "Tailscale ${server.tailscaleIp}"
+                            else -> "端口 ${server.port}"
+                        }
+
                         Surface(
-                            onClick = {
-                                host = item.host
-                                portStr = item.port.toString()
-                            },
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isActive) p.deckSurface else p.keySecondary.face,
+                            border = BorderStroke(
+                                width = if (isActive) 1.3.dp else 1.dp,
+                                color = if (isConnected) statusColor.copy(alpha = 0.5f)
+                                else if (isActive) p.accentPrimary.copy(alpha = 0.35f)
+                                else p.deckBorder,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable(
+                                            enabled = !pairingBusy,
+                                            onClick = {
+                                                if (isConnected) {
+                                                    onOptimizeLink()
+                                                } else {
+                                                    onSwitchServer(server.serverId)
+                                                }
+                                            },
+                                        )
+                                        .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColor.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = leadingIcon,
+                                            contentDescription = null,
+                                            tint = statusColor,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = server.serverName,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = p.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(statusColor.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = statusBadge,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = statusColor,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = addressSummary,
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = p.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+
+                                    if (isConnected) {
+                                        FilledTonalButton(
+                                            onClick = onOptimizeLink,
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(32.dp),
+                                        ) {
+                                            Text("优选", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                expandedServerId = if (expanded) null else server.serverId
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                                            contentDescription = "配置该电脑",
+                                            tint = p.inkSecondary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = expanded,
+                                    enter = expandVertically(ExpressiveMotion.layoutSmooth()) + fadeIn(tween(160)),
+                                    exit = shrinkVertically(ExpressiveMotion.layoutExit()) + fadeOut(tween(130)),
+                                ) {
+                                    var remoteDraft by remember(server.serverId, server.remoteUrl) {
+                                        mutableStateOf(server.remoteUrl)
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        HorizontalDivider(color = p.deckBorder.copy(alpha = 0.6f))
+                                        OutlinedTextField(
+                                            value = remoteDraft,
+                                            onValueChange = { remoteDraft = it },
+                                            label = { Text("跨网地址（Tailscale IP，选填）") },
+                                            placeholder = { Text("100.116.7.63") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(14.dp),
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    onSaveServerRemoteUrl(server.serverId, remoteDraft.trim())
+                                                    expandedServerId = null
+                                                },
+                                                modifier = Modifier.weight(1f).height(40.dp),
+                                                shape = RoundedCornerShape(13.dp),
+                                            ) {
+                                                Text("保存地址", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    expandedServerId = null
+                                                    onRemoveServer(server.serverId)
+                                                },
+                                                border = BorderStroke(1.dp, p.accentDanger.copy(alpha = 0.45f)),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    contentColor = p.accentDanger,
+                                                ),
+                                                modifier = Modifier.height(40.dp),
+                                                shape = RoundedCornerShape(13.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.DeleteOutline,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("移除", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 2: Nearby newly discovered PCs (tap -> PC popup confirmation, zero code typing)
+            if (discoveredNewHosts.isNotEmpty()) {
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = if (savedServers.isEmpty()) "附近发现的电脑" else "附近新电脑",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = p.inkMuted,
+                    modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    discoveredNewHosts.forEach { item ->
+                        Surface(
+                            onClick = { onTapDiscoveredHost(item) },
+                            enabled = !pairingBusy,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(18.dp),
                             color = if (item.viaUsb) p.keyTertiary.face else p.keySecondary.face,
@@ -246,82 +556,188 @@ fun ConnectBottomSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Column {
-                                    Text(item.name, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = p.inkPrimary)
-                                    Text("${item.host}:${item.port}", fontSize = 11.5.sp, color = p.inkSecondary)
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(p.accentPrimary.copy(alpha = 0.13f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (item.viaUsb) Icons.Rounded.Usb else Icons.Rounded.Wifi,
+                                            contentDescription = null,
+                                            tint = p.accentPrimary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.name,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = p.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = if (item.viaUsb) "USB 极速隧道" else "${item.host}:${item.port}",
+                                            fontSize = 11.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = p.inkSecondary,
+                                        )
+                                    }
                                 }
-                                Icon(
-                                    imageVector = if (item.viaUsb) Icons.Rounded.Usb else Icons.Rounded.Wifi,
-                                    contentDescription = null,
-                                    tint = p.accentPrimary,
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(p.accentPrimary.copy(alpha = 0.14f))
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = "点击连接",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = p.accentPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (savedServers.isEmpty() && !scanning) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = p.deckSurface,
+                    border = BorderStroke(1.dp, p.deckBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp),
+                ) {
+                    Text(
+                        text = "暂未发现附近电脑，请确认同处局域网并打开 PC 端，或点击上方扫码配对",
+                        fontSize = 12.sp,
+                        color = p.inkMuted,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                }
+            }
+
+            // Section 3: Collapsible Manual IP / Pairing Code Fallback
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = p.deckSurface,
+                border = BorderStroke(1.dp, p.deckBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable { showManual = !showManual }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Dialpad,
+                                contentDescription = null,
+                                tint = p.inkSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "手动输入地址 / 配对码",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = p.inkSecondary,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showManual) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = p.inkMuted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showManual,
+                        enter = expandVertically(ExpressiveMotion.layoutSmooth()) + fadeIn(tween(160)),
+                        exit = shrinkVertically(ExpressiveMotion.layoutExit()) + fadeOut(tween(130)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = host,
+                                    onValueChange = { host = it },
+                                    label = { Text("电脑 IP / Tailscale") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(2f),
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                OutlinedTextField(
+                                    value = portStr,
+                                    onValueChange = { portStr = it },
+                                    label = { Text("端口") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                            }
+                            OutlinedTextField(
+                                value = manualRemoteUrl,
+                                onValueChange = { manualRemoteUrl = it },
+                                label = { Text("跨网直连地址（Tailscale IP，选填）") },
+                                placeholder = { Text("100.116.7.63") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            OutlinedTextField(
+                                value = code,
+                                onValueChange = { code = it.uppercase() },
+                                label = { Text("PC 端 6 位配对码") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            Button(
+                                onClick = {
+                                    onPairManual(
+                                        host.trim(),
+                                        portStr.toIntOrNull() ?: 28910,
+                                        code.trim(),
+                                        manualRemoteUrl.trim(),
+                                    )
+                                },
+                                enabled = !pairingBusy && host.isNotBlank() && code.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth().height(46.dp),
+                                shape = RoundedCornerShape(16.dp),
+                            ) {
+                                Text(
+                                    if (pairingBusy) "正在配对..." else "配对并连接",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                         }
                     }
                 }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = { host = it },
-                    label = { Text("电脑 IP / Tailscale") },
-                    singleLine = true,
-                    modifier = Modifier.weight(2f),
-                    shape = RoundedCornerShape(16.dp),
-                )
-                OutlinedTextField(
-                    value = portStr,
-                    onValueChange = { portStr = it },
-                    label = { Text("端口") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(16.dp),
-                )
-            }
-
-            OutlinedTextField(
-                value = remoteUrl,
-                onValueChange = { remoteUrl = it },
-                label = { Text("跨网直连地址（Tailscale IP，选填）") },
-                placeholder = { Text("100.116.7.63") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-            )
-
-            if (hasPairedToken) {
-                FilledTonalButton(
-                    onClick = { onSaveRemoteUrl(remoteUrl.trim()) },
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("保存跨网地址并重连（免重新配对）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.uppercase() },
-                label = { Text("PC 端 6 位配对码") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-            )
-
-            if (!errorText.isNullOrBlank()) {
-                Text(errorText, fontSize = 12.sp, color = p.accentDanger, fontWeight = FontWeight.Medium)
-            }
-
-            Button(
-                onClick = { onPair(host.trim(), portStr.toIntOrNull() ?: 28910, code.trim(), remoteUrl.trim()) },
-                enabled = !pairingBusy && host.isNotBlank() && code.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Text(if (pairingBusy) "正在配对..." else "配对并连接", fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

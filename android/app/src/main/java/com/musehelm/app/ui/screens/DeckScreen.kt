@@ -81,7 +81,6 @@ fun DeckScreen(
     val pendingFileCount by vm.fileTransfer.pendingCount.collectAsState()
     val pendingConfirmBatch by vm.fileTransfer.pendingConfirmBatch.collectAsState()
     val openFilesSignal by vm.openFilesSheetSignal.collectAsState()
-    val remoteUrl by vm.remoteUrl.collectAsState()
     val voiceState by vm.client.voiceUiState.collectAsState()
     val voiceErr by vm.client.voiceError.collectAsState()
     val amp by vm.recorder.amplitude.collectAsState()
@@ -105,6 +104,10 @@ fun DeckScreen(
     val draftText by vm.draftText.collectAsState()
 
     val discovered by vm.discoveredHosts.collectAsState()
+    val savedServers by vm.savedServers.collectAsState()
+    val activeServerId by vm.activeServerId.collectAsState()
+    val pendingTapPair by vm.pendingTapPair.collectAsState()
+    val manualExpandRequest by vm.manualExpandRequest.collectAsState()
     val scanning by vm.scanningLan.collectAsState()
     val pairingBusy by vm.pairingBusy.collectAsState()
     val pairError by vm.pairError.collectAsState()
@@ -138,9 +141,9 @@ fun DeckScreen(
             showWindowSwitcher = false
         }
         if (connState == ConnectionState.AUTH_EXPIRED) {
-            vm.prefs.clearToken()
             showConnect = true
-            vm.showBanner("设备授权已失效，请重新扫码配对", BannerLevel.WARNING)
+            val name = vm.prefs.serverName.ifBlank { "当前电脑" }
+            vm.showBanner("「$name」授权已失效，点击电脑卡片即可重新确认配对", BannerLevel.WARNING)
         }
     }
 
@@ -705,10 +708,8 @@ fun DeckScreen(
 
         if (showConnect) {
             ConnectBottomSheet(
-                initialHost = vm.prefs.host,
-                initialPort = vm.prefs.port,
-                initialRemoteUrl = remoteUrl,
-                hasPairedToken = vm.prefs.token.isNotBlank(),
+                savedServers = savedServers,
+                activeServerId = activeServerId,
                 connectionState = connState,
                 transportMode = transportMode,
                 activeEndpointLabel = activeEndpoint?.label,
@@ -716,21 +717,35 @@ fun DeckScreen(
                 discovered = discovered,
                 scanning = scanning,
                 pairingBusy = pairingBusy,
+                pendingTapPair = pendingTapPair,
+                manualExpandRequest = manualExpandRequest,
                 errorText = pairError,
+                onConsumeManualExpand = { vm.consumeManualExpandRequest() },
                 onOptimizeLink = { vm.optimizeConnectionLink() },
                 onScanLan = { vm.scanLanHosts() },
                 onOpenQrScanner = {
+                    vm.cancelTapPairing()
                     showConnect = false
                     onRequestQrScan()
                 },
-                onPair = { h, port, c, rUrl ->
+                onSwitchServer = { sid ->
+                    vm.switchToSavedServer(sid) { showConnect = false }
+                },
+                onRemoveServer = { sid -> vm.removeSavedServer(sid) },
+                onSaveServerRemoteUrl = { sid, rUrl ->
+                    vm.saveRemoteUrlForServer(sid, rUrl)
+                },
+                onTapDiscoveredHost = { item ->
+                    vm.connectOrPairDiscoveredHost(item) { showConnect = false }
+                },
+                onCancelTapPair = { vm.cancelTapPairing() },
+                onPairManual = { h, port, c, rUrl ->
                     vm.pairAndConnect(h, port, c, rUrl) { showConnect = false }
                 },
-                onSaveRemoteUrl = { rUrl ->
-                    vm.saveRemoteUrlAndReconnect(rUrl)
+                onDismiss = {
+                    vm.cancelTapPairing()
                     showConnect = false
                 },
-                onDismiss = { showConnect = false },
             )
         }
 
