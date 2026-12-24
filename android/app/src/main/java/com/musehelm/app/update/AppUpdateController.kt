@@ -2,6 +2,7 @@ package com.musehelm.app.update
 
 import android.content.Context
 import android.os.Build
+import com.musehelm.app.BuildConfig
 import com.musehelm.app.data.PrefsStore
 import com.musehelm.app.network.EndpointResolver
 import com.musehelm.app.network.ServerEndpoint
@@ -9,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +24,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 sealed interface UpdateUiState {
@@ -33,6 +37,8 @@ sealed interface UpdateUiState {
         val percent: Int,
         val downloadedBytes: Long,
         val totalBytes: Long,
+        val speedBps: Long = 0L,
+        val activeSource: UpdateSource = manifest.source,
     ) : UpdateUiState
     data class Verifying(val manifest: AndroidUpdateManifest) : UpdateUiState
     data class NeedsPermission(val manifest: AndroidUpdateManifest) : UpdateUiState
@@ -45,7 +51,12 @@ sealed interface UpdateUiState {
 }
 
 /**
- * Coordinates LAN OTA checks, cancellable OkHttp downloads, full pre-install verification,
+ * Coordinates dual-source OTA updates:
+ * - PC LAN/USB direct OTA (fast & proxy-free when connected to an updated PC)
+ * - GitHub Releases cloud OTA (api.github.com asset stream + latest/download fallback + mirrors),
+ *   so Android can check and update even when disconnected from PC or ahead of PC.
+ *
+ * Keeps full 4-point pre-install verification, cancellable OkHttp downloads,
  * permission continuation, and MIUI-friendly installation.
  */
 class AppUpdateController(
@@ -57,9 +68,11 @@ class AppUpdateController(
     private val appContext = context.applicationContext
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private val _uiState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
@@ -68,7 +81,15 @@ class AppUpdateController(
     private val _availableUpdate = MutableStateFlow<AndroidUpdateManifest?>(null)
     val availableUpdate = _availableUpdate.asStateFlow()
 
+    @Volatile
+    private var observedPcManifest: AndroidUpdateManifest? = null
+
+    @Volatile
+    private var observedCloudManifest: AndroidUpdateManifest? = null
+
     private var activeJob: Job? = null
+    private val autoCloudChecking = AtomicBoolean(false)
+
     @Volatile
     private var activeCall: Call? = null
     private var notifiedVersionCode: Long = -1L
@@ -90,17 +111,71 @@ class AppUpdateController(
 
     /** Passive notification whenever PC pushes a fresh state.snapshot. */
     fun onServerManifestObserved(manifest: AndroidUpdateManifest?) {
-        val current = ApkInstaller.currentVersionCode(appContext)
-        if (manifest == null || manifest.versionCode <= current || manifest.minSdk > Build.VERSION.SDK_INT) {
-            _availableUpdate.value = null
+        observedPcManifest = manifest?.copy(source = UpdateSource.PC_LAN)
+        recomputeAvailableUpdate(notifyBanner = true)
+    }
+
+    /** Daily silent cloud update check (respects toggle & 24h cooldown). */
+    fun maybeAutoCheckCloud() {
+        val now = System.currentTimeMillis()
+        if (!UpdateResolutionLogic.shouldRunAutoCloudCheck(
+                enabled = prefs.autoCheckCloudUpdate,
+                lastCheckedAtMs = prefs.lastCloudUpdateCheckAt,
+                nowMs = now,
+            )
+        ) {
             return
         }
-        _availableUpdate.value = manifest
-        if (manifest.versionCode != notifiedVersionCode &&
-            manifest.versionCode != prefs.skippedUpdateVersionCode
+        if (_uiState.value is UpdateUiState.Checking ||
+            _uiState.value is UpdateUiState.Downloading ||
+            _uiState.value is UpdateUiState.Verifying
         ) {
-            notifiedVersionCode = manifest.versionCode
-            onBanner("发现电脑端新版本 V${manifest.versionName}，可在设置中一键升级", false)
+            return
+        }
+        if (!autoCloudChecking.compareAndSet(false, true)) return
+
+        scope.launch {
+            try {
+                when (val res = fetchCloudManifest()) {
+                    is CloudFetchResult.Found -> {
+                        prefs.lastCloudUpdateCheckAt = System.currentTimeMillis()
+                        observedCloudManifest = res.manifest
+                        recomputeAvailableUpdate(notifyBanner = true)
+                    }
+                    CloudFetchResult.NoRelease,
+                    CloudFetchResult.NoAndroidAsset,
+                    -> {
+                        prefs.lastCloudUpdateCheckAt = System.currentTimeMillis()
+                    }
+                    is CloudFetchResult.Error -> {
+                        // Silent background check ignores transient network failures
+                    }
+                }
+            } catch (_: CancellationException) {
+                // ignore
+            } finally {
+                autoCloudChecking.set(false)
+            }
+        }
+    }
+
+    private fun recomputeAvailableUpdate(notifyBanner: Boolean) {
+        val current = ApkInstaller.currentVersionCode(appContext)
+        val best = UpdateResolutionLogic.pickBestUpdate(
+            currentVersionCode = current,
+            currentSdkInt = Build.VERSION.SDK_INT,
+            pcManifest = observedPcManifest,
+            cloudManifest = observedCloudManifest,
+        )
+        _availableUpdate.value = best
+        if (best != null &&
+            notifyBanner &&
+            best.versionCode != notifiedVersionCode &&
+            best.versionCode != prefs.skippedUpdateVersionCode
+        ) {
+            notifiedVersionCode = best.versionCode
+            val sourceTag = if (best.source == UpdateSource.PC_LAN) "电脑端" else "在线"
+            onBanner("发现${sourceTag}新版本 V${best.versionName}，可在设置中一键升级", false)
         }
     }
 
@@ -110,6 +185,10 @@ class AppUpdateController(
         _uiState.value = UpdateUiState.Available(manifest, cachedReady = cached)
     }
 
+    /**
+     * Manual check: queries connected PC (when paired) AND GitHub Releases in parallel,
+     * picking the newest compatible version (preferring PC LAN on equal versions).
+     */
     fun checkNow(
         host: String,
         port: Int,
@@ -124,41 +203,99 @@ class AppUpdateController(
             return
         }
         val endpoints = orderedEndpoints(host, port, remoteUrl, preferredEndpoint)
-        if (endpoints.isEmpty() || token.isBlank()) {
-            onBanner("请先配对并连接到电脑端 Muse Helm", true)
-            return
-        }
+        val canCheckPc = endpoints.isNotEmpty() && token.isNotBlank()
 
         activeJob?.cancel()
         activeJob = scope.launch {
             _uiState.value = UpdateUiState.Checking
             try {
-                val manifest = fetchManifest(endpoints, token)
+                val (pcOutcome, cloudOutcome) = coroutineScope {
+                    val pcDeferred = async {
+                        if (canCheckPc) {
+                            runCatching { fetchPcManifest(endpoints, token) }
+                        } else {
+                            null
+                        }
+                    }
+                    val cloudDeferred = async { fetchCloudManifest() }
+                    Pair(pcDeferred.await(), cloudDeferred.await())
+                }
+
+                if (pcOutcome != null && pcOutcome.isSuccess) {
+                    observedPcManifest = pcOutcome.getOrNull()?.copy(source = UpdateSource.PC_LAN)
+                }
+                when (cloudOutcome) {
+                    is CloudFetchResult.Found -> {
+                        prefs.lastCloudUpdateCheckAt = System.currentTimeMillis()
+                        observedCloudManifest = cloudOutcome.manifest
+                    }
+                    CloudFetchResult.NoRelease,
+                    CloudFetchResult.NoAndroidAsset,
+                    -> {
+                        prefs.lastCloudUpdateCheckAt = System.currentTimeMillis()
+                        observedCloudManifest = null
+                    }
+                    is CloudFetchResult.Error -> Unit
+                }
+
                 val current = ApkInstaller.currentVersionCode(appContext)
-                if (manifest == null) {
-                    _availableUpdate.value = null
-                    _uiState.value = UpdateUiState.Idle
-                    onBanner("电脑端尚未放置 Android 升级包", false)
-                } else if (manifest.minSdk > Build.VERSION.SDK_INT) {
-                    _availableUpdate.value = null
-                    _uiState.value = UpdateUiState.Idle
-                    onBanner("新版本 V${manifest.versionName} 需要更高 Android 版本", true)
-                } else if (manifest.versionCode <= current) {
-                    _availableUpdate.value = null
-                    _uiState.value = UpdateUiState.UpToDate
-                    onBanner("当前已是最新版本（V${ApkInstaller.currentVersionName(appContext)}）", false)
-                } else {
-                    _availableUpdate.value = manifest
+                val best = UpdateResolutionLogic.pickBestUpdate(
+                    currentVersionCode = current,
+                    currentSdkInt = Build.VERSION.SDK_INT,
+                    pcManifest = observedPcManifest,
+                    cloudManifest = observedCloudManifest,
+                )
+                _availableUpdate.value = best
+
+                if (best != null) {
                     _uiState.value = UpdateUiState.Available(
-                        manifest = manifest,
-                        cachedReady = hasMatchingCacheSize(manifest),
+                        manifest = best,
+                        cachedReady = hasMatchingCacheSize(best),
+                    )
+                    return@launch
+                }
+
+                // Check if a newer release exists but requires a newer Android SDK
+                val sdkBlocked = listOfNotNull(observedPcManifest, observedCloudManifest)
+                    .firstOrNull { it.versionCode > current && it.minSdk > Build.VERSION.SDK_INT }
+                if (sdkBlocked != null) {
+                    _uiState.value = UpdateUiState.Idle
+                    onBanner("新版本 V${sdkBlocked.versionName} 需要 Android ${sdkBlocked.minSdk} 及以上系统", true)
+                    return@launch
+                }
+
+                val pcSucceeded = pcOutcome?.isSuccess == true
+                val cloudSucceeded = cloudOutcome !is CloudFetchResult.Error
+                val pcAuthExpired = pcOutcome?.exceptionOrNull()?.message?.contains("授权已失效") == true
+
+                if (pcSucceeded || cloudSucceeded) {
+                    _uiState.value = UpdateUiState.UpToDate
+                    val currentName = ApkInstaller.currentVersionName(appContext)
+                    val msg = if (!canCheckPc && cloudOutcome is CloudFetchResult.NoRelease) {
+                        "当前 V$currentName（在线仓库尚未发布正式 Release）"
+                    } else {
+                        "当前已是最新版本（V$currentName）"
+                    }
+                    onBanner(msg, false)
+                } else {
+                    val cloudErr = (cloudOutcome as? CloudFetchResult.Error)?.message
+                    val pcErr = pcOutcome?.exceptionOrNull()?.message
+                    val errMsg = when {
+                        pcAuthExpired && cloudErr != null -> "电脑授权已失效，且在线检查失败：$cloudErr"
+                        canCheckPc && pcErr != null && cloudErr != null -> "局域网与在线检查均失败：$cloudErr"
+                        else -> cloudErr ?: pcErr ?: "检查更新失败，请检查网络连接"
+                    }
+                    _uiState.value = UpdateUiState.Failed(
+                        message = errMsg,
+                        manifest = null,
+                        canManualExport = false,
                     )
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 _uiState.value = UpdateUiState.Failed(
-                    message = t.message ?: "检查更新失败，请确认电脑端已连接",
+                    message = t.message ?: "检查更新失败，请检查网络连接",
                     manifest = null,
                     canManualExport = false,
                 )
@@ -179,8 +316,14 @@ class AppUpdateController(
             return
         }
         val endpoints = orderedEndpoints(host, port, remoteUrl, preferredEndpoint)
-        if (endpoints.isEmpty() || token.isBlank()) {
+        val canUsePc = endpoints.isNotEmpty() && token.isNotBlank()
+
+        if (manifest.source == UpdateSource.PC_LAN && !canUsePc && manifest.fallbackCloudUrls.isEmpty()) {
             _uiState.value = UpdateUiState.Failed("未连接到电脑端，无法下载升级包", manifest)
+            return
+        }
+        if (manifest.source == UpdateSource.CLOUD_GITHUB && manifest.downloadUrls.isEmpty()) {
+            _uiState.value = UpdateUiState.Failed("云端更新清单缺少可用下载地址", manifest)
             return
         }
 
@@ -200,8 +343,58 @@ class AppUpdateController(
                 val apkFile = if (reusedVerified) {
                     cachedApk
                 } else {
-                    _uiState.value = UpdateUiState.Downloading(manifest, 0, 0L, manifest.sizeBytes)
-                    val downloaded = downloadApk(endpoints, token, manifest)
+                    val downloaded = when {
+                        manifest.source == UpdateSource.PC_LAN && canUsePc -> {
+                            _uiState.value = UpdateUiState.Downloading(
+                                manifest = manifest,
+                                percent = 0,
+                                downloadedBytes = 0L,
+                                totalBytes = manifest.sizeBytes,
+                                speedBps = 0L,
+                                activeSource = UpdateSource.PC_LAN,
+                            )
+                            try {
+                                downloadApkFromPc(endpoints, token, manifest)
+                            } catch (e: UpdateException) {
+                                if (manifest.fallbackCloudUrls.isNotEmpty()) {
+                                    _uiState.value = UpdateUiState.Downloading(
+                                        manifest = manifest,
+                                        percent = 0,
+                                        downloadedBytes = 0L,
+                                        totalBytes = manifest.sizeBytes,
+                                        speedBps = 0L,
+                                        activeSource = UpdateSource.CLOUD_GITHUB,
+                                    )
+                                    downloadApkFromCloud(manifest, manifest.fallbackCloudUrls)
+                                } else {
+                                    throw e
+                                }
+                            }
+                        }
+                        manifest.source == UpdateSource.PC_LAN && manifest.fallbackCloudUrls.isNotEmpty() -> {
+                            _uiState.value = UpdateUiState.Downloading(
+                                manifest = manifest,
+                                percent = 0,
+                                downloadedBytes = 0L,
+                                totalBytes = manifest.sizeBytes,
+                                speedBps = 0L,
+                                activeSource = UpdateSource.CLOUD_GITHUB,
+                            )
+                            downloadApkFromCloud(manifest, manifest.fallbackCloudUrls)
+                        }
+                        else -> {
+                            _uiState.value = UpdateUiState.Downloading(
+                                manifest = manifest,
+                                percent = 0,
+                                downloadedBytes = 0L,
+                                totalBytes = manifest.sizeBytes,
+                                speedBps = 0L,
+                                activeSource = UpdateSource.CLOUD_GITHUB,
+                            )
+                            downloadApkFromCloud(manifest, manifest.downloadUrls)
+                        }
+                    }
+
                     _uiState.value = UpdateUiState.Verifying(manifest)
                     withContext(Dispatchers.IO) {
                         ApkVerifier.verify(appContext, downloaded, manifest)
@@ -356,7 +549,7 @@ class AppUpdateController(
         }
     }
 
-    private suspend fun fetchManifest(
+    private suspend fun fetchPcManifest(
         endpoints: List<ServerEndpoint>,
         token: String,
     ): AndroidUpdateManifest? =
@@ -377,7 +570,7 @@ class AppUpdateController(
                             throw UpdateException("设备授权已失效，请重新配对后再检查更新")
                         }
                         if (!resp.isSuccessful) {
-                            throw UpdateException("检查更新失败（HTTP ${resp.code}）")
+                            throw UpdateException("检查电脑端更新失败（HTTP ${resp.code}）")
                         }
                         val body = resp.body?.string().orEmpty()
                         val root = runCatching { JSONObject(body) }
@@ -394,7 +587,7 @@ class AppUpdateController(
                     lastErr = e
                 } catch (e: IOException) {
                     coroutineContext.ensureActive()
-                    lastErr = UpdateException("无法连接电脑端检查更新，请确认网络或远程隧道可用", e)
+                    lastErr = UpdateException("无法连接电脑端检查更新", e)
                 } finally {
                     if (activeCall === call) activeCall = null
                 }
@@ -402,10 +595,179 @@ class AppUpdateController(
             throw lastErr ?: UpdateException("无法连接电脑端检查更新")
         }
 
-    private suspend fun downloadApk(
+    private sealed interface CloudFetchResult {
+        data class Found(val manifest: AndroidUpdateManifest) : CloudFetchResult
+        data object NoRelease : CloudFetchResult
+        data object NoAndroidAsset : CloudFetchResult
+        data class Error(val message: String) : CloudFetchResult
+    }
+
+    private suspend fun fetchCloudManifest(): CloudFetchResult = withContext(Dispatchers.IO) {
+        val ua = "MuseHelm-Android/${BuildConfig.VERSION_NAME}"
+        var apiError: String? = null
+        var sawNoRelease = false
+
+        // Channel 1: GitHub Releases API (asset stream redirects directly to objects.githubusercontent.com)
+        val apiReq = Request.Builder()
+            .url("https://api.github.com/repos/$GITHUB_REPO/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", ua)
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        try {
+            httpClient.newCall(apiReq).execute().use { resp ->
+                if (resp.code == 404) {
+                    sawNoRelease = true
+                } else if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val root = JSONObject(body)
+                    val assetsArr = root.optJSONArray("assets")
+                    val apiAssets = mutableMapOf<String, Pair<String, Long>>()
+                    if (assetsArr != null) {
+                        for (i in 0 until assetsArr.length()) {
+                            val item = assetsArr.optJSONObject(i) ?: continue
+                            val name = item.optString("name").trim()
+                            val url = item.optString("url").trim()
+                            val size = item.optLong("size", 0L)
+                            if (name.isNotEmpty() && url.isNotEmpty()) {
+                                apiAssets[name] = url to size
+                            }
+                        }
+                    }
+
+                    val manifestAsset = apiAssets[RELEASE_MANIFEST_ASSET]
+                    if (manifestAsset != null) {
+                        val mReq = Request.Builder()
+                            .url(manifestAsset.first)
+                            .header("Accept", "application/octet-stream")
+                            .header("User-Agent", ua)
+                            .header("Cache-Control", "no-cache")
+                            .get()
+                            .build()
+                        httpClient.newCall(mReq).execute().use { mResp ->
+                            if (mResp.isSuccessful) {
+                                val mJson = JSONObject(mResp.body?.string().orEmpty())
+                                val parsed = AndroidUpdateManifest.parseCloudReleaseManifest(mJson, apiAssets)
+                                return@withContext if (parsed != null) {
+                                    CloudFetchResult.Found(parsed)
+                                } else {
+                                    CloudFetchResult.NoAndroidAsset
+                                }
+                            } else {
+                                apiError = "拉取云端清单失败（HTTP ${mResp.code}）"
+                            }
+                        }
+                    } else {
+                        apiError = "在线 Release 缺少 $RELEASE_MANIFEST_ASSET"
+                    }
+                } else {
+                    apiError = "GitHub API 返回 HTTP ${resp.code}"
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            coroutineContext.ensureActive()
+            apiError = t.message ?: "无法访问 GitHub API"
+        }
+
+        // Channel 2 fallback: direct `releases/latest/download/release-manifest.json`
+        val directReq = Request.Builder()
+            .url("https://github.com/$GITHUB_REPO/releases/latest/download/$RELEASE_MANIFEST_ASSET")
+            .header("User-Agent", ua)
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        try {
+            httpClient.newCall(directReq).execute().use { resp ->
+                if (resp.code == 404) {
+                    return@withContext CloudFetchResult.NoRelease
+                }
+                if (resp.isSuccessful) {
+                    val mJson = JSONObject(resp.body?.string().orEmpty())
+                    val parsed = AndroidUpdateManifest.parseCloudReleaseManifest(mJson)
+                    return@withContext if (parsed != null) {
+                        CloudFetchResult.Found(parsed)
+                    } else {
+                        CloudFetchResult.NoAndroidAsset
+                    }
+                }
+                if (sawNoRelease) return@withContext CloudFetchResult.NoRelease
+                return@withContext CloudFetchResult.Error(
+                    apiError ?: "在线检查更新失败（HTTP ${resp.code}）",
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            coroutineContext.ensureActive()
+            if (sawNoRelease) return@withContext CloudFetchResult.NoRelease
+            return@withContext CloudFetchResult.Error(
+                apiError ?: "无法连接 GitHub 检查更新，请检查网络",
+            )
+        }
+    }
+
+    private suspend fun downloadApkFromPc(
         endpoints: List<ServerEndpoint>,
         token: String,
         manifest: AndroidUpdateManifest,
+    ): File {
+        val endpoint = endpoints.first()
+        val req = Request.Builder()
+            .url(endpoint.httpUrl("/api/android/apk"))
+            .header("Authorization", "Bearer $token")
+            .header("Cache-Control", "no-store")
+            .get()
+            .build()
+        return streamDownloadToCache(
+            request = req,
+            manifest = manifest,
+            activeSource = UpdateSource.PC_LAN,
+            networkErrMsg = "下载中断，请检查局域网连接",
+        )
+    }
+
+    private suspend fun downloadApkFromCloud(
+        manifest: AndroidUpdateManifest,
+        candidates: List<DownloadCandidate>,
+    ): File {
+        if (candidates.isEmpty()) {
+            throw UpdateException("缺少可用的云端下载地址")
+        }
+        val ua = "MuseHelm-Android/${BuildConfig.VERSION_NAME}"
+        var lastErr: UpdateException? = null
+        for (cand in candidates) {
+            val builder = Request.Builder()
+                .url(cand.url)
+                .header("User-Agent", ua)
+                .header("Cache-Control", "no-store")
+                .get()
+            if (cand.acceptOctetStream) {
+                builder.header("Accept", "application/octet-stream")
+            }
+            try {
+                return streamDownloadToCache(
+                    request = builder.build(),
+                    manifest = manifest,
+                    activeSource = UpdateSource.CLOUD_GITHUB,
+                    networkErrMsg = "在线下载中断，请检查网络连接",
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: UpdateException) {
+                lastErr = e
+            }
+        }
+        throw lastErr ?: UpdateException("在线下载安装包失败，请检查网络连接")
+    }
+
+    private suspend fun streamDownloadToCache(
+        request: Request,
+        manifest: AndroidUpdateManifest,
+        activeSource: UpdateSource,
+        networkErrMsg: String,
     ): File = withContext(Dispatchers.IO) {
         val dir = ApkInstaller.cacheDir(appContext).apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
@@ -417,26 +779,20 @@ class AppUpdateController(
 
         val target = ApkInstaller.cachedApkFile(appContext)
         val part = File(dir, "${target.name}.part")
-        val endpoint = endpoints.first()
-        val req = Request.Builder()
-            .url(endpoint.httpUrl("/api/android/apk"))
-            .header("Authorization", "Bearer $token")
-            .header("Cache-Control", "no-store")
-            .get()
-            .build()
-
-        val call = httpClient.newCall(req)
+        val call = httpClient.newCall(request)
         activeCall = call
         try {
             call.execute().use { resp ->
                 if (resp.code == 401) throw UpdateException("设备授权已失效，请重新配对")
-                if (resp.code == 404) throw UpdateException("电脑端未找到可用的安装包")
+                if (resp.code == 404) throw UpdateException("未找到可用的安装包文件")
                 if (!resp.isSuccessful) throw UpdateException("下载安装包失败（HTTP ${resp.code}）")
 
-                val body = resp.body ?: throw UpdateException("电脑端返回空安装包")
+                val body = resp.body ?: throw UpdateException("返回了空的安装包内容")
                 val total = body.contentLength().takeIf { it > 0L } ?: manifest.sizeBytes
                 var written = 0L
-                var lastPercent = -1
+                var winStart = System.currentTimeMillis()
+                var winBytes = 0L
+                var speedBps = 0L
                 var lastUiTick = 0L
 
                 body.byteStream().use { input ->
@@ -448,12 +804,25 @@ class AppUpdateController(
                             if (read <= 0) break
                             output.write(buffer, 0, read)
                             written += read
-                            val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                            winBytes += read
                             val now = System.currentTimeMillis()
-                            if (pct != lastPercent && (pct == 100 || now - lastUiTick >= 80L)) {
-                                lastPercent = pct
+                            val winElapsed = now - winStart
+                            if (winElapsed >= 350L) {
+                                speedBps = (winBytes * 1000L) / winElapsed
+                                winStart = now
+                                winBytes = 0L
+                            }
+                            if (written >= total || now - lastUiTick >= 100L) {
                                 lastUiTick = now
-                                _uiState.value = UpdateUiState.Downloading(manifest, pct, written, total)
+                                val pct = ((written * 100L) / total).toInt().coerceIn(0, 100)
+                                _uiState.value = UpdateUiState.Downloading(
+                                    manifest = manifest,
+                                    percent = pct,
+                                    downloadedBytes = written,
+                                    totalBytes = total,
+                                    speedBps = speedBps,
+                                    activeSource = activeSource,
+                                )
                             }
                         }
                         output.flush()
@@ -479,7 +848,7 @@ class AppUpdateController(
         } catch (e: IOException) {
             part.delete()
             coroutineContext.ensureActive()
-            throw UpdateException("下载中断，请检查局域网连接", e)
+            throw UpdateException(networkErrMsg, e)
         } finally {
             if (activeCall === call) activeCall = null
         }
@@ -488,5 +857,10 @@ class AppUpdateController(
     private fun hasMatchingCacheSize(manifest: AndroidUpdateManifest): Boolean {
         val f = ApkInstaller.cachedApkFile(appContext)
         return f.isFile && f.length() == manifest.sizeBytes
+    }
+
+    companion object {
+        const val GITHUB_REPO = "heng0426/Muse_Helm"
+        const val RELEASE_MANIFEST_ASSET = "release-manifest.json"
     }
 }

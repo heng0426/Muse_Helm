@@ -1,3 +1,4 @@
+use crate::app_update::{AppUpdateManager, AppUpdateStatus};
 use crate::clipboard::{ClipboardStore, ClipboardSyncState, PC_SOURCE_DEVICE_KEY};
 use crate::file_transfer::{
     FileTransferProgress, FileTransferState, FileTransferStore, PreparedFileSend,
@@ -250,6 +251,8 @@ pub struct AppState {
     pub extension_tx: RwLock<HashMap<String, mpsc::UnboundedSender<String>>>,
     pub ui_event_tx: broadcast::Sender<String>,
     pub file_progress_tx: broadcast::Sender<Vec<FileTransferProgress>>,
+    pub update_status_tx: broadcast::Sender<AppUpdateStatus>,
+    pub app_update: AppUpdateManager,
     pub model_progress: RwLock<ModelInstallProgress>,
     pub clipboard: Mutex<ClipboardStore>,
     pub file_transfer: Mutex<FileTransferStore>,
@@ -260,8 +263,26 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: AppConfig) -> Arc<Self> {
+        Self::new_with_update_notice(config, None)
+    }
+
+    pub fn new_with_update_notice(
+        mut config: AppConfig,
+        post_update_notice: Option<String>,
+    ) -> Arc<Self> {
+        if !config.update.skipped_version.trim().is_empty()
+            && !crate::app_update::is_newer_version(
+                &config.update.skipped_version,
+                crate::config::APP_VERSION,
+            )
+        {
+            config.update.skipped_version.clear();
+            let _ = crate::config::save_config(&config);
+        }
+        let last_checked_at = config.update.last_checked_at;
         let (ui_event_tx, _) = broadcast::channel(128);
         let (file_progress_tx, _) = broadcast::channel(64);
+        let (update_status_tx, _) = broadcast::channel(32);
         let clip_store = ClipboardStore::load(config.clipboard.max_history);
         let ft_store = FileTransferStore::load(config.file_transfer.max_history);
 
@@ -278,6 +299,8 @@ impl AppState {
             extension_tx: RwLock::new(HashMap::new()),
             ui_event_tx,
             file_progress_tx,
+            update_status_tx,
+            app_update: AppUpdateManager::new(last_checked_at, post_update_notice),
             model_progress: RwLock::new(ModelInstallProgress::default()),
             clipboard: Mutex::new(clip_store),
             file_transfer: Mutex::new(ft_store),
@@ -366,6 +389,11 @@ impl AppState {
 
     pub fn emit_file_transfer_progress(&self, snapshot: Vec<FileTransferProgress>) {
         let _ = self.file_progress_tx.send(snapshot);
+    }
+
+    pub fn emit_app_update_status(&self) {
+        let snapshot = self.app_update.snapshot();
+        let _ = self.update_status_tx.send(snapshot);
     }
 
     pub fn register_console_client(&self, handle: ConsoleClientHandle) {

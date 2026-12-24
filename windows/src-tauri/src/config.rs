@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.7.0";
+pub const APP_VERSION: &str = "2.8.0";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -437,6 +437,30 @@ impl Default for FileTransferConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateConfig {
+    #[serde(default = "default_true")]
+    pub auto_check: bool,
+    #[serde(default = "default_true")]
+    pub auto_sync_android_ota: bool,
+    #[serde(default)]
+    pub skipped_version: String,
+    #[serde(default)]
+    pub last_checked_at: i64,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            auto_sync_android_ota: true,
+            skipped_version: String::new(),
+            last_checked_at: 0,
+        }
+    }
+}
+
 fn default_server_id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -463,6 +487,8 @@ pub struct AppConfig {
     pub block_remote_pairing: bool,
     #[serde(default)]
     pub proxy: ProxyConfig,
+    #[serde(default)]
+    pub update: UpdateConfig,
     #[serde(default)]
     pub clipboard: ClipboardConfig,
     #[serde(default)]
@@ -497,6 +523,7 @@ impl Default for AppConfig {
             remote_url: String::new(),
             block_remote_pairing: true,
             proxy: ProxyConfig::default(),
+            update: UpdateConfig::default(),
             clipboard: ClipboardConfig::default(),
             file_transfer: FileTransferConfig::default(),
             paired_devices: Vec::new(),
@@ -721,6 +748,7 @@ pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
         remote_url: String::new(),
         block_remote_pairing: true,
         proxy: legacy.proxy,
+        update: UpdateConfig::default(),
         clipboard: ClipboardConfig::default(),
         file_transfer: FileTransferConfig::default(),
         paired_devices: legacy.paired_devices,

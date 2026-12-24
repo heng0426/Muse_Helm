@@ -1,4 +1,5 @@
 mod android_update;
+mod app_update;
 mod asr;
 mod audio;
 mod clipboard;
@@ -923,6 +924,78 @@ fn desktop_relaunch_admin(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn get_app_update_state(state: State<'_, Arc<AppState>>) -> app_update::AppUpdateStatus {
+    state.app_update.snapshot()
+}
+
+#[tauri::command]
+fn consume_post_update_notice(state: State<'_, Arc<AppState>>) -> Option<String> {
+    let notice = state.app_update.consume_post_update_notice();
+    if notice.is_some() {
+        state.emit_app_update_status();
+    }
+    notice
+}
+
+#[tauri::command]
+async fn check_app_update(state: State<'_, Arc<AppState>>) -> Result<app_update::AppUpdateStatus, String> {
+    Ok(app_update::check_for_updates(Arc::clone(&state), true).await)
+}
+
+#[tauri::command]
+fn start_app_update_download(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    app_update::spawn_windows_update_download(Arc::clone(&state))
+}
+
+#[tauri::command]
+fn cancel_app_update(state: State<'_, Arc<AppState>>) -> app_update::AppUpdateStatus {
+    app_update::cancel_active_update(&state)
+}
+
+#[tauri::command]
+fn apply_app_update(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let minimized = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .map(|visible| !visible)
+        .unwrap_or(false);
+    app_update::apply_staged_windows_update(&state, minimized)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn skip_app_update_version(
+    state: State<'_, Arc<AppState>>,
+    version: String,
+) -> Result<app_update::AppUpdateStatus, String> {
+    app_update::skip_update_version(&state, version)
+}
+
+#[tauri::command]
+async fn sync_android_ota_package(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    app_update::trigger_manual_android_ota_sync(Arc::clone(&state)).await
+}
+
+#[tauri::command]
+fn export_staged_windows_update(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    app_update::export_staged_windows_update_to_downloads(&state)
+}
+
+#[tauri::command]
+fn save_update_settings(
+    state: State<'_, Arc<AppState>>,
+    auto_check: bool,
+    auto_sync_android_ota: bool,
+) -> Result<(), String> {
+    let mut cfg = state.config.write().unwrap();
+    cfg.update.auto_check = auto_check;
+    cfg.update.auto_sync_android_ota = auto_sync_android_ota;
+    save_config(&cfg)?;
+    Ok(())
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
@@ -933,8 +1006,9 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let post_update_notice = app_update::handle_startup_update_args();
     let cfg = load_config();
-    let app_state = AppState::new(cfg);
+    let app_state = AppState::new_with_update_notice(cfg, post_update_notice);
 
     let state_for_setup = Arc::clone(&app_state);
     let start_args: Vec<String> = std::env::args().collect();
@@ -990,6 +1064,32 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 while let Ok(snapshot) = rx_for_progress.recv().await {
                     let _ = app_handle_for_progress.emit("file-transfer-progress", &snapshot);
+                }
+            });
+
+            let app_handle_for_update = app.handle().clone();
+            let mut rx_for_update = state_for_setup.update_status_tx.subscribe();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(status) = rx_for_update.recv().await {
+                    let _ = app_handle_for_update.emit("app-update-state", &status);
+                }
+            });
+
+            // Silent background update check after startup (respects 6h cooldown & toggle)
+            tauri::async_runtime::spawn({
+                let st = Arc::clone(&state_for_setup);
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                    let should_check = {
+                        let cfg = st.config.read().unwrap();
+                        let now_ms = Utc::now().timestamp_millis();
+                        cfg.update.auto_check
+                            && now_ms.saturating_sub(cfg.update.last_checked_at)
+                                >= app_update::AUTO_CHECK_INTERVAL_MS
+                    };
+                    if should_check {
+                        let _ = app_update::check_for_updates(st, false).await;
+                    }
                 }
             });
 
@@ -1099,6 +1199,16 @@ pub fn run() {
             desktop_set_master_volume,
             desktop_set_app_volume,
             desktop_relaunch_admin,
+            get_app_update_state,
+            consume_post_update_notice,
+            check_app_update,
+            start_app_update_download,
+            cancel_app_update,
+            apply_app_update,
+            skip_app_update_version,
+            sync_android_ota_package,
+            export_staged_windows_update,
+            save_update_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Muse_Helm");

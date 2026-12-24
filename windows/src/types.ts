@@ -280,6 +280,13 @@ export interface PreparedFileSend {
   skippedMissing: number;
 }
 
+export interface UpdateConfig {
+  autoCheck: boolean;
+  autoSyncAndroidOta: boolean;
+  skippedVersion: string;
+  lastCheckedAt: number;
+}
+
 export interface AppConfig {
   version: number;
   serverId: string;
@@ -295,6 +302,7 @@ export interface AppConfig {
   remoteUrl: string;
   blockRemotePairing: boolean;
   proxy: ProxyConfig;
+  update?: UpdateConfig;
   clipboard: ClipboardConfig;
   fileTransfer: FileTransferConfig;
   pairedDevices: PairedDevice[];
@@ -392,6 +400,56 @@ export interface AndroidUpdateManifest {
   minSdk: number;
   changelog: string[];
   publishedAt: string | null;
+}
+
+export type AppUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready_to_install'
+  | 'installing'
+  | 'error';
+
+export interface WindowsUpdateInfo {
+  version: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+export interface AndroidUpdateCloudInfo {
+  versionCode: number;
+  versionName: string;
+  fileName: string;
+  sha256: string;
+  sizeBytes: number;
+  minSdk: number;
+}
+
+export interface AppUpdateStatus {
+  phase: AppUpdatePhase;
+  currentVersion: string;
+  latestWindows: WindowsUpdateInfo | null;
+  latestAndroid: AndroidUpdateCloudInfo | null;
+  androidSyncNeeded: boolean;
+  androidSyncing: boolean;
+  androidSyncMessage: string | null;
+  changelog: string[];
+  publishedAt: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  percent: number;
+  stagedReady: boolean;
+  canSelfReplace: boolean;
+  selfReplaceBlockReason: string | null;
+  lastCheckedAt: number;
+  error: string | null;
+  skipped: boolean;
+  postUpdateNotice: string | null;
 }
 
 export interface PendingPairRequest {

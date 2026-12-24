@@ -27,6 +27,7 @@ interface TitleBarProps {
   onTabChange: (tab: NavTab) => void;
   onlineCount: number;
   fileBadgeCount?: number;
+  hasUpdateBadge?: boolean;
 }
 
 export function TitleBar({
@@ -34,6 +35,7 @@ export function TitleBar({
   onTabChange,
   onlineCount,
   fileBadgeCount = 0,
+  hasUpdateBadge = false,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
 
@@ -111,7 +113,21 @@ export function TitleBar({
             },
             { value: 'voice', label: '语音识别', icon: <Mic /> },
             { value: 'media', label: '媒体混音', icon: <SlidersHorizontal /> },
-            { value: 'settings', label: '设置', icon: <Settings /> },
+            {
+              value: 'settings',
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  设置
+                  {hasUpdateBadge && (
+                    <span
+                      aria-hidden
+                      className="h-1.5 w-1.5 rounded-full bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.75)]"
+                    />
+                  )}
+                </span>
+              ),
+              icon: <Settings />,
+            },
           ]}
         />
       </div>
