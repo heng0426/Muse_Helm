@@ -42,6 +42,16 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -55,6 +65,7 @@ import com.musehelm.app.model.VoiceUiState
 import com.musehelm.app.ui.theme.ExpressiveMotion
 import com.musehelm.app.ui.theme.KeycapTone
 import com.musehelm.app.ui.theme.LocalExpressivePalette
+import com.musehelm.app.ui.theme.LocalReducedMotion
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,6 +98,55 @@ fun StudioAuroraBackdrop(
 @Composable
 private fun AuroraCanvasLayer(isRecording: Boolean) {
     val p = LocalExpressivePalette.current
+    val reducedMotion = LocalReducedMotion.current
+    val glow1State = animateColorAsState(
+        targetValue = if (isRecording) p.voiceRecStart else p.auroraA,
+        animationSpec = if (reducedMotion) snap() else ExpressiveMotion.gentle(),
+        label = "auroraGlow1",
+    )
+    val glow2State = animateColorAsState(
+        targetValue = if (isRecording) p.voiceRecEnd else p.auroraB,
+        animationSpec = if (reducedMotion) snap() else ExpressiveMotion.gentle(),
+        label = "auroraGlow2",
+    )
+    val alphaFactor = if (p.isDark) 0.20f else 0.14f
+
+    // Idle-static backdrop: 0 GPU animation frames while idle or when Remove Animations is enabled;
+    // gently drifts only while actively recording voice.
+    if (!isRecording || reducedMotion) {
+        Spacer(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    val r1 = maxOf(w, h) * 0.58f
+                    val r2 = maxOf(w, h) * 0.52f
+                    val c1 = Offset(w * 0.16f, h * 0.12f)
+                    val c2 = Offset(w * 0.86f, h * 0.78f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glow1State.value.copy(alpha = alphaFactor), Color.Transparent),
+                            center = c1,
+                            radius = r1,
+                        ),
+                        radius = r1,
+                        center = c1,
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glow2State.value.copy(alpha = alphaFactor * 0.9f), Color.Transparent),
+                            center = c2,
+                            radius = r2,
+                        ),
+                        radius = r2,
+                        center = c2,
+                    )
+                },
+        )
+        return
+    }
+
     val inf = rememberInfiniteTransition(label = "studioAurora")
     val phaseState = inf.animateFloat(
         initialValue = 0f,
@@ -94,17 +154,6 @@ private fun AuroraCanvasLayer(isRecording: Boolean) {
         animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
         label = "auroraDrift",
     )
-    val glow1State = animateColorAsState(
-        targetValue = if (isRecording) p.voiceRecStart else p.auroraA,
-        animationSpec = ExpressiveMotion.gentle(),
-        label = "auroraGlow1",
-    )
-    val glow2State = animateColorAsState(
-        targetValue = if (isRecording) p.voiceRecEnd else p.auroraB,
-        animationSpec = ExpressiveMotion.gentle(),
-        label = "auroraGlow2",
-    )
-    val alphaFactor = if (p.isDark) 0.22f else 0.16f
 
     Spacer(
         modifier = Modifier
@@ -149,14 +198,10 @@ fun StudioDeckPanel(
     val p = LocalExpressivePalette.current
     val shape = RoundedCornerShape(cornerRadius)
     Surface(
-        modifier = modifier.shadow(
-            elevation = if (p.isDark) 12.dp else 10.dp,
-            shape = shape,
-            ambientColor = p.accentPrimary.copy(alpha = if (p.isDark) 0.20f else 0.10f),
-            spotColor = p.accentPrimary.copy(alpha = if (p.isDark) 0.20f else 0.08f),
-        ),
+        modifier = modifier,
         shape = shape,
         color = p.deckSurface,
+        tonalElevation = if (p.isDark) 2.dp else 1.dp,
         border = BorderStroke(1.dp, p.deckBorder),
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(contentPadding), content = content)
@@ -212,17 +257,20 @@ fun TactileKeycap(
     staggerIndex: Int = 0,
     animateEntrance: Boolean = true,
     interactive: Boolean = true,
+    suppressPulse: Boolean = false,
     liftedHaloColor: Color? = null,
 ) {
     val p = LocalExpressivePalette.current
+    val reducedMotion = LocalReducedMotion.current
     val view = LocalView.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
 
-    // Staggered spring entrance on profile change (skipped on floating drag overlay)
-    var entered by remember(button.id, animateEntrance) { mutableStateOf(!animateEntrance) }
-    LaunchedEffect(button.id, animateEntrance) {
-        if (animateEntrance && !entered) {
+    // Staggered spring entrance on profile change (skipped on floating drag overlay or reduced motion)
+    val shouldAnimateEnter = animateEntrance && !reducedMotion
+    var entered by remember(button.id, shouldAnimateEnter) { mutableStateOf(!shouldAnimateEnter) }
+    LaunchedEffect(button.id, shouldAnimateEnter) {
+        if (shouldAnimateEnter && !entered) {
             delay((staggerIndex.coerceAtMost(8) * 26L))
             entered = true
         }
@@ -349,7 +397,7 @@ fun TactileKeycap(
                     interactionSource = interaction,
                     indication = ripple(bounded = true, color = rippleColor),
                     onClick = {
-                        triggerCount++
+                        if (!suppressPulse && !reducedMotion) triggerCount++
                         onClick()
                     },
                 )
@@ -538,6 +586,7 @@ fun MiniTactileKey(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    contentDescription: String? = null,
     active: Boolean = false,
     accent: Color? = null,
     minHeight: Dp = 48.dp,
@@ -606,10 +655,15 @@ fun MiniTactileKey(
     val shape = RoundedCornerShape(corner)
     val sinkPx = with(LocalDensity.current) { sinkDp.toPx() }
     val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+    val resolvedContentDesc = contentDescription?.takeIf { it.isNotBlank() } ?: label.trim().ifBlank { null }
 
     BoxWithConstraints(
         modifier = modifier
             .heightIn(min = minHeight)
+            .semantics {
+                role = Role.Button
+                if (resolvedContentDesc != null) this.contentDescription = resolvedContentDesc
+            }
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -684,7 +738,7 @@ fun MiniTactileKey(
                 if (showIconAndLabel || showIconOnly) {
                     Icon(
                         imageVector = icon!!,
-                        contentDescription = trimmedLabel.ifBlank { null },
+                        contentDescription = if (showIconOnly) resolvedContentDesc else null,
                         tint = fg,
                         modifier = Modifier.size(if (availH < 34.dp) 14.dp else 16.dp),
                     )
@@ -806,6 +860,10 @@ fun SlidingCapsuleBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .semantics {
+                            role = Role.Tab
+                            selected = active
+                        }
                         .clip(CircleShape)
                         .clickable(
                             enabled = enabled,
@@ -977,6 +1035,10 @@ fun TactileToggleChip(
     Row(
         modifier = modifier
             .heightIn(min = minHeight)
+            .semantics {
+                role = Role.Checkbox
+                toggleableState = ToggleableState(active)
+            }
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
             .background(bg)
@@ -1051,6 +1113,10 @@ fun ChunkyCapsuleFader(
         modifier = modifier
             .fillMaxWidth()
             .height(barHeight)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(displayed, 0f..1f)
+                if (trailingText != null) contentDescription = trailingText
+            }
             .clip(shape)
             .background(p.deckRecessed)
             .border(1.dp, if (dragging) startCol.copy(alpha = 0.55f) else p.deckBorder, shape)
@@ -1133,26 +1199,38 @@ fun ChunkyCapsuleFader(
                 },
         )
 
-        // Foreground labels / icons overlay
+        // Foreground labels / icons overlay with consistent translucent contrast pills
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                content = { leadingContent?.invoke(this) },
-            )
+            if (leadingContent != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.deckElevated.copy(alpha = if (p.isDark) 0.72f else 0.84f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    content = { leadingContent.invoke(this) },
+                )
+            } else {
+                Spacer(Modifier.width(1.dp))
+            }
             if (trailingText != null) {
                 Text(
                     text = trailingText,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
-                    color = if (animatedFill > 0.78f) Color.White else p.inkPrimary,
+                    color = p.inkPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.deckElevated.copy(alpha = if (p.isDark) 0.78f else 0.88f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
         }
@@ -1168,15 +1246,17 @@ fun LiveEqualizerBars(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    if (!playing) {
+    val reducedMotion = LocalReducedMotion.current
+    if (!playing || reducedMotion) {
         Canvas(modifier = modifier) {
             val count = 4
             val gap = size.width * 0.12f
             val barW = (size.width - gap * (count - 1)) / count
+            val staticHeights = floatArrayOf(0.42f, 0.86f, 0.62f, 0.74f)
             for (i in 0 until count) {
-                val h = size.height * 0.28f
+                val h = size.height * if (playing) staticHeights[i % staticHeights.size] else 0.28f
                 drawRoundRect(
-                    color = color.copy(alpha = 0.45f),
+                    color = if (playing) color else color.copy(alpha = 0.45f),
                     topLeft = Offset(i * (barW + gap), size.height - h),
                     size = Size(barW, h),
                     cornerRadius = CornerRadius(barW / 2f, barW / 2f),
@@ -1342,9 +1422,9 @@ fun StudioVoiceDock(
                                 label = "回车",
                                 icon = Icons.AutoMirrored.Rounded.KeyboardReturn,
                                 active = autoEnter,
-                                minHeight = 28.dp,
-                                horizontalPadding = 9.dp,
-                                verticalPadding = 4.dp,
+                                minHeight = 34.dp,
+                                horizontalPadding = 10.dp,
+                                verticalPadding = 5.dp,
                                 onClick = onToggleAutoEnter,
                             )
                             TactileToggleChip(
@@ -1352,9 +1432,9 @@ fun StudioVoiceDock(
                                 icon = Icons.Rounded.EditNote,
                                 active = draftMode,
                                 activeColor = p.accentSecondary,
-                                minHeight = 28.dp,
-                                horizontalPadding = 9.dp,
-                                verticalPadding = 4.dp,
+                                minHeight = 34.dp,
+                                horizontalPadding = 10.dp,
+                                verticalPadding = 5.dp,
                                 onClick = onToggleDraftMode,
                             )
                         }
@@ -1367,10 +1447,21 @@ fun StudioVoiceDock(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val compactPttLabel = when (voiceState) {
+                            VoiceUiState.LISTENING_PTT -> "松手识别上屏"
+                            VoiceUiState.LISTENING_LOCKED -> "长录中 · 点击结束"
+                            VoiceUiState.RECOGNIZING -> "高速识别中..."
+                            else -> "按住说话"
+                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = compactPttLabel
+                                    stateDescription = engineLabel
+                                }
                                 .graphicsLayer { scaleX = scale; scaleY = scale }
                                 .shadow(
                                     elevation = if (isListening) 14.dp else 6.dp,
@@ -1402,18 +1493,13 @@ fun StudioVoiceDock(
                                     ) {
                                         Icon(
                                             imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                                            contentDescription = "按住说话",
+                                            contentDescription = null,
                                             tint = Color.White,
                                             modifier = Modifier.size(19.dp),
                                         )
                                     }
                                     Text(
-                                        text = when (voiceState) {
-                                            VoiceUiState.LISTENING_PTT -> "松手识别上屏"
-                                            VoiceUiState.LISTENING_LOCKED -> "长录中 · 点击结束"
-                                            VoiceUiState.RECOGNIZING -> "高速识别中..."
-                                            else -> "按住说话"
-                                        },
+                                        text = compactPttLabel,
                                         color = Color.White,
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Bold,
@@ -1435,13 +1521,14 @@ fun StudioVoiceDock(
                         }
 
                         if (showControls) {
-                            // Lock Continuous Record 3D Keycap
+                            // Continuous Hands-Free Record 3D Keycap
                             MiniTactileKey(
                                 label = "",
-                                icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
+                                icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.RadioButtonChecked,
+                                contentDescription = if (voiceState == VoiceUiState.LISTENING_LOCKED) "结束连续录音" else "开始连续录音",
                                 active = voiceState == VoiceUiState.LISTENING_LOCKED,
                                 accent = p.accentDanger,
-                                minHeight = 40.dp,
+                                minHeight = 44.dp,
                                 modifier = Modifier.width(50.dp).fillMaxHeight(),
                                 onClick = onToggleLockRecord,
                             )
@@ -1450,9 +1537,10 @@ fun StudioVoiceDock(
                             MiniTactileKey(
                                 label = "",
                                 icon = Icons.Rounded.Keyboard,
+                                contentDescription = "手机输入法直输",
                                 active = false,
                                 accent = p.accentSecondary,
-                                minHeight = 40.dp,
+                                minHeight = 44.dp,
                                 modifier = Modifier.width(50.dp).fillMaxHeight(),
                                 onClick = onOpenIme,
                             )
@@ -1477,10 +1565,21 @@ fun StudioVoiceDock(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(rowGap),
                 ) {
+                    val tallPttLabel = when (voiceState) {
+                        VoiceUiState.LISTENING_PTT -> "正在聆听..."
+                        VoiceUiState.LISTENING_LOCKED -> "连续录音中"
+                        VoiceUiState.RECOGNIZING -> "识别上屏中..."
+                        else -> "按住说话"
+                    }
                     BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = tallPttLabel
+                                stateDescription = engineLabel
+                            }
                             .graphicsLayer { scaleX = scale; scaleY = scale }
                             .shadow(
                                 elevation = if (isListening) 16.dp else 8.dp,
@@ -1593,7 +1692,7 @@ fun StudioVoiceDock(
                         ) {
                             MiniTactileKey(
                                 label = if (voiceState == VoiceUiState.LISTENING_LOCKED) "结束" else "长录",
-                                icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.LockOpen,
+                                icon = if (voiceState == VoiceUiState.LISTENING_LOCKED) Icons.Rounded.Stop else Icons.Rounded.RadioButtonChecked,
                                 active = voiceState == VoiceUiState.LISTENING_LOCKED,
                                 accent = p.accentDanger,
                                 minHeight = btnHeight,
@@ -1618,6 +1717,7 @@ fun StudioVoiceDock(
 
 @Composable
 private fun VoiceSonarRings(modifier: Modifier = Modifier) {
+    if (LocalReducedMotion.current) return
     val inf = rememberInfiniteTransition(label = "sonar")
     val ring1 = inf.animateFloat(
         initialValue = 0f,
@@ -1652,18 +1752,20 @@ private fun IsolatedWaveformCanvas(
     barCount: Int,
     modifier: Modifier = Modifier,
 ) {
-    if (!active) {
-        // Static resting waveform dots (0 animation frames while idle!)
+    val reducedMotion = LocalReducedMotion.current
+    if (!active || reducedMotion) {
+        // Static resting or reduced-motion waveform bars (0 animation frames!)
         Canvas(modifier = modifier) {
             val gap = size.width / (barCount * 2f)
             val barW = (size.width - gap * (barCount - 1)) / barCount
             val midY = size.height / 2f
+            val scaleFactor = if (active) (0.35f + amplitude.coerceIn(0f, 1f) * 0.55f) else 0.24f
             for (i in 0 until barCount) {
                 val norm = (i.toFloat() / (barCount - 1).coerceAtLeast(1)) * 2f - 1f
                 val bell = 1f - norm * norm * 0.65f
-                val h = (size.height * 0.24f * bell).coerceAtLeast(barW)
+                val h = (size.height * scaleFactor * bell).coerceAtLeast(barW)
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.52f),
+                    color = Color.White.copy(alpha = if (active) 0.88f else 0.52f),
                     topLeft = Offset(i * (barW + gap), midY - h / 2f),
                     size = Size(barW, h),
                     cornerRadius = CornerRadius(barW / 2f, barW / 2f),
@@ -1721,6 +1823,7 @@ fun OledStandbyOverlay(
     serverName: String,
     onWake: () -> Unit,
 ) {
+    val p = LocalExpressivePalette.current
     var timeText by remember { mutableStateOf("") }
     var shiftX by remember { mutableFloatStateOf(0f) }
     var shiftY by remember { mutableFloatStateOf(0f) }
@@ -1742,6 +1845,10 @@ fun OledStandbyOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .semantics {
+                role = Role.Button
+                contentDescription = "待机中，轻触唤醒"
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1758,7 +1865,7 @@ fun OledStandbyOverlay(
         ) {
             Text(
                 text = timeText,
-                color = Color(0xFF475569),
+                color = p.standbyClockInk,
                 fontSize = 68.sp,
                 fontWeight = FontWeight.Light,
                 fontFamily = FontFamily.Monospace,
@@ -1772,12 +1879,15 @@ fun OledStandbyOverlay(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (connected) Color(0xFF15803D) else Color(0xFF991B1B)),
+                        .background(
+                            if (connected) Color(0xFF22C55E).copy(alpha = 0.75f)
+                            else Color(0xFFEF4444).copy(alpha = 0.75f),
+                        ),
                 )
                 Text(
-                    text = if (connected) "$serverName · 轻触屏幕瞬醒" else "等待重新连接...",
-                    color = Color(0xFF334155),
-                    fontSize = 12.sp,
+                    text = if (connected) "$serverName · 轻触唤醒" else "等待重新连接...",
+                    color = p.standbySubInk,
+                    fontSize = 12.5.sp,
                 )
             }
         }

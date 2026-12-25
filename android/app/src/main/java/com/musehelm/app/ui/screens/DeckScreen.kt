@@ -3,6 +3,7 @@
 package com.musehelm.app.ui.screens
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -17,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,6 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,9 +36,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -99,6 +109,7 @@ fun DeckScreen(
     val autoCheckCloudUpdate by vm.autoCheckCloudUpdate.collectAsState()
     val inStandby by vm.inStandby.collectAsState()
     val editMode by vm.editMode.collectAsState()
+    val canUndoLayout by vm.canUndoLayout.collectAsState()
     val voiceHistory by vm.voiceHistory.collectAsState()
     val pendingNewPcSync by vm.pendingNewPcSync.collectAsState()
     val banner by vm.bannerNotice.collectAsState()
@@ -127,6 +138,18 @@ fun DeckScreen(
     var configuringWidget by remember { mutableStateOf<WidgetInstance?>(null) }
     var selectedWidgetId by remember { mutableStateOf<String?>(null) }
     var immersiveChromeRevealed by remember { mutableStateOf(false) }
+    var showResetPageConfirm by remember { mutableStateOf(false) }
+
+    // Layered Android system Back handling (lowest -> highest priority; last enabled wins)
+    BackHandler(enabled = immersiveChromeRevealed && !editMode) {
+        immersiveChromeRevealed = false
+    }
+    BackHandler(enabled = editMode) {
+        vm.toggleEditMode(false)
+    }
+    BackHandler(enabled = inStandby) {
+        vm.noteUserInteraction()
+    }
 
     // Report real screen ratio so Windows Live Preview mirrors this exact phone 1:1
     LaunchedEffect(config.screenWidthDp, config.screenHeightDp, isLandscape) {
@@ -173,6 +196,9 @@ fun DeckScreen(
     val pages = snap.pages.ifEmpty { GridMath.builtinDefaultPages() }
     val activePage = pages.find { it.id == snap.activePageId } ?: pages.first()
     val activeCanvas = activePage.canvasFor(isLandscape)
+    val selectedWidget = remember(activeCanvas.widgets, selectedWidgetId) {
+        activeCanvas.widgets.find { it.id == selectedWidgetId }
+    }
 
     // Auto-fetch window list when active page contains an on-canvas WINDOW_SWITCHER widget
     LaunchedEffect(activePage.id, isLandscape, connState) {
@@ -240,7 +266,16 @@ fun DeckScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(16.dp)
+                            .height(32.dp)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "展开顶部导航栏"
+                            }
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (dragAmount > 6f) immersiveChromeRevealed = true
+                                }
+                            }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -253,52 +288,163 @@ fun DeckScreen(
                                 .width(56.dp)
                                 .height(4.dp)
                                 .clip(CircleShape)
-                                .background(p.accentPrimary.copy(alpha = 0.45f)),
+                                .background(p.accentPrimary.copy(alpha = 0.50f)),
                         )
                     }
                 } else {
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(38.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // Connection & Foreground Window Capsule (bounded ripple on top of background)
-                        Box(
-                            modifier = Modifier
-                                .then(
-                                    if (isLandscape) {
-                                        Modifier.widthIn(min = 126.dp, max = 188.dp)
-                                    } else {
-                                        Modifier.weight(1f)
-                                    },
-                                )
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(p.deckSurface)
-                                .border(1.dp, p.deckBorder, CircleShape)
-                                .combinedClickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = ripple(bounded = true, color = p.accentPrimary),
-                                    onClick = {
-                                        vm.noteUserInteraction()
-                                        vm.haptics.buttonClick()
-                                        if (connState == ConnectionState.CONNECTED) {
-                                            vm.client.requestSwitchableWindows()
-                                            showWindowSwitcher = true
-                                        } else {
-                                            showConnect = true
-                                        }
-                                    },
-                                    onLongClick = {
-                                        vm.noteUserInteraction()
-                                        vm.haptics.modeToggle()
-                                        showConnect = true
-                                    },
-                                ),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
+                        // Dual-Segment Connection & Foreground Window Capsule:
+                        // - Connected: Left segment (link + RTT) taps to Connect; Right segment (foreground app) taps to Window Switcher.
+                        // - Disconnected: Unified pill taps directly to Connect.
+                        val isConnected = connState == ConnectionState.CONNECTED
+                        val capsuleModifier = Modifier
+                            .then(
+                                if (isLandscape) {
+                                    Modifier.widthIn(min = 148.dp, max = 224.dp)
+                                } else {
+                                    Modifier.weight(1f)
+                                },
+                            )
+                            .heightIn(min = 42.dp)
+                            .clip(CircleShape)
+                            .background(p.deckSurface)
+                            .border(1.dp, p.deckBorder, CircleShape)
+
+                        if (isConnected) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                                modifier = capsuleModifier,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                // Left Segment: Connection / Link / RTT -> opens ConnectBottomSheet directly
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 42.dp)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "电脑连接状态，点按切换电脑或优化链路"
+                                        }
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = ripple(bounded = true, color = p.accentPrimary),
+                                            onClick = {
+                                                vm.noteUserInteraction()
+                                                vm.haptics.buttonClick()
+                                                showConnect = true
+                                            },
+                                        )
+                                        .padding(start = 10.dp, end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.5.dp)
+                                            .clip(CircleShape)
+                                            .background(p.accentMint),
+                                    )
+                                    if (transportMode != TransportMode.DISCONNECTED) {
+                                        val (linkIcon, linkDesc, linkTint) = when (transportMode) {
+                                            TransportMode.USB -> Triple(Icons.Rounded.Usb, "USB 直连", p.accentPrimary)
+                                            TransportMode.LAN -> Triple(Icons.Rounded.Wifi, "局域网 Wi-Fi", p.accentMint)
+                                            TransportMode.TAILSCALE -> Triple(Icons.Rounded.Hub, "Tailscale 直连", p.accentMint)
+                                            TransportMode.REMOTE_WSS -> Triple(Icons.Rounded.CloudDone, "远程加密连接", p.accentCoral)
+                                            TransportMode.DISCONNECTED -> Triple(Icons.Rounded.WifiOff, "未连接", p.inkMuted)
+                                        }
+                                        Icon(
+                                            imageVector = linkIcon,
+                                            contentDescription = linkDesc,
+                                            tint = linkTint,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    if (rttMs != null) {
+                                        Text(
+                                            text = "${rttMs}ms",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                            color = p.accentPrimary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(18.dp)
+                                        .background(p.deckBorder),
+                                )
+
+                                // Right Segment: Foreground Window -> taps to WindowSwitcherSheet (long-press still opens Connect)
+                                val fgLabel = snap.hud.foregroundApp.ifBlank { snap.serverName.ifBlank { "已连接" } }
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 42.dp)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "当前窗口 $fgLabel，点按切换桌面窗口"
+                                        }
+                                        .combinedClickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = ripple(bounded = true, color = p.accentPrimary),
+                                            onClick = {
+                                                vm.noteUserInteraction()
+                                                vm.haptics.buttonClick()
+                                                vm.client.requestSwitchableWindows()
+                                                showWindowSwitcher = true
+                                            },
+                                            onLongClick = {
+                                                vm.noteUserInteraction()
+                                                vm.haptics.modeToggle()
+                                                showConnect = true
+                                            },
+                                        )
+                                        .padding(start = 8.dp, end = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = fgLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                                        color = p.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = !isLandscape),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.UnfoldMore,
+                                        contentDescription = null,
+                                        tint = p.inkMuted,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = capsuleModifier
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = "未连接电脑，点按连接"
+                                    }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = ripple(bounded = true, color = p.accentPrimary),
+                                        onClick = {
+                                            vm.noteUserInteraction()
+                                            vm.haptics.buttonClick()
+                                            showConnect = true
+                                        },
+                                    )
+                                    .padding(horizontal = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -308,7 +454,6 @@ fun DeckScreen(
                                         .clip(CircleShape)
                                         .background(
                                             when (connState) {
-                                                ConnectionState.CONNECTED -> p.accentMint
                                                 ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> p.accentCoral
                                                 else -> p.accentDanger
                                             },
@@ -316,8 +461,6 @@ fun DeckScreen(
                                 )
                                 Text(
                                     text = when (connState) {
-                                        ConnectionState.CONNECTED ->
-                                            snap.hud.foregroundApp.ifBlank { snap.serverName.ifBlank { "已连接" } }
                                         ConnectionState.RECONNECTING -> "重连中..."
                                         ConnectionState.CONNECTING -> "连接中..."
                                         else -> "连接电脑"
@@ -330,49 +473,20 @@ fun DeckScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = !isLandscape),
                                 )
-                                if (connState == ConnectionState.CONNECTED && transportMode != TransportMode.DISCONNECTED) {
-                                    val (linkIcon, linkDesc, linkTint) = when (transportMode) {
-                                        TransportMode.USB -> Triple(Icons.Rounded.Usb, "USB 直连", p.accentPrimary)
-                                        TransportMode.LAN -> Triple(Icons.Rounded.Wifi, "局域网 Wi-Fi", p.accentMint)
-                                        TransportMode.TAILSCALE -> Triple(Icons.Rounded.Hub, "Tailscale 直连", p.accentMint)
-                                        TransportMode.REMOTE_WSS -> Triple(Icons.Rounded.CloudDone, "远程加密连接", p.accentCoral)
-                                        TransportMode.DISCONNECTED -> Triple(Icons.Rounded.WifiOff, "未连接", p.inkMuted)
-                                    }
-                                    Icon(
-                                        imageVector = linkIcon,
-                                        contentDescription = linkDesc,
-                                        tint = linkTint,
-                                        modifier = Modifier.size(13.dp),
-                                    )
-                                }
-                                if (connState == ConnectionState.CONNECTED && rttMs != null) {
-                                    Text(
-                                        text = "${rttMs}ms",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                                        color = p.accentPrimary,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(p.pillTrack)
-                                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                                    )
-                                }
                             }
                         }
 
-                        // Landscape Center: Full-width Scrollable Page Switcher, or clear Editing Page Indicator in Edit Mode!
+                        // Landscape Center: Full-width Scrollable Page Switcher, or concise Editing Page Indicator in Edit Mode!
                         if (isLandscape) {
                             if (editMode) {
                                 Surface(
-                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    modifier = Modifier.weight(1f).heightIn(min = 42.dp),
                                     shape = CircleShape,
                                     color = p.accentPrimary.copy(alpha = 0.12f),
                                     border = BorderStroke(1.dp, p.accentPrimary.copy(alpha = 0.35f)),
                                 ) {
                                     Row(
-                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center,
                                     ) {
@@ -384,8 +498,8 @@ fun DeckScreen(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = "编辑「${activePage.name}」· 拖动移动 · 拖右下角缩放",
-                                            fontSize = 11.5.sp,
+                                            text = "编辑 · ${activePage.name}",
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
                                             color = p.accentPrimary,
@@ -399,8 +513,8 @@ fun DeckScreen(
                                     pages = pages,
                                     activePageId = activePage.id,
                                     onSelectPage = { vm.selectPage(it) },
-                                    onLongPressBar = { showPageManager = true },
-                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    onOpenPageManager = { showPageManager = true },
+                                    modifier = Modifier.weight(1f).heightIn(min = 42.dp),
                                 )
                             }
                         }
@@ -409,7 +523,7 @@ fun DeckScreen(
                         // Layout edit, auto-switch pages, and manual standby now live in Settings Quick Actions.
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Box {
                                 TopCircleButton(
@@ -427,7 +541,7 @@ fun DeckScreen(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(top = 3.dp, end = 3.dp)
+                                            .padding(top = 5.dp, end = 5.dp)
                                             .size(8.dp)
                                             .clip(CircleShape)
                                             .background(p.accentCoral),
@@ -455,7 +569,7 @@ fun DeckScreen(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(top = 3.dp, end = 3.dp)
+                                            .padding(top = 5.dp, end = 5.dp)
                                             .size(8.dp)
                                             .clip(CircleShape)
                                             .background(p.accentCoral),
@@ -467,53 +581,133 @@ fun DeckScreen(
                 }
 
                 // ---------------- MAIN MODULAR ELASTIC GRID STAGE ----------------
-                PageGridCanvas(
-                    canvas = activeCanvas,
-                    isLandscape = isLandscape,
-                    editMode = editMode,
-                    selectedWidgetId = selectedWidgetId,
-                    hostContext = widgetHostContext,
-                    onSelectWidget = { selectedWidgetId = it },
-                    onCommitWidgets = { nextWidgets ->
-                        vm.commitCanvasEdit(activePage.id, isLandscape, nextWidgets)
-                    },
-                    onRequestConfigWidget = { configuringWidget = it },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    PageGridCanvas(
+                        canvas = activeCanvas,
+                        isLandscape = isLandscape,
+                        editMode = editMode,
+                        selectedWidgetId = selectedWidgetId,
+                        hostContext = widgetHostContext,
+                        onSelectWidget = { selectedWidgetId = it },
+                        onCommitWidgets = { nextWidgets ->
+                            vm.commitCanvasEdit(activePage.id, isLandscape, nextWidgets)
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = if (connState != ConnectionState.CONNECTED && !editMode) 0.78f else 1f
+                            },
+                    )
+
+                    // Honest non-blocking offline pill so disconnected state is unmistakable
+                    if (connState != ConnectionState.CONNECTED && !editMode) {
+                        Surface(
+                            onClick = {
+                                vm.noteUserInteraction()
+                                vm.haptics.buttonClick()
+                                showConnect = true
+                            },
+                            shape = CircleShape,
+                            color = p.deckElevated.copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, p.accentCoral.copy(alpha = 0.55f)),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LinkOff,
+                                    contentDescription = null,
+                                    tint = p.accentCoral,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = when (connState) {
+                                        ConnectionState.CONNECTING, ConnectionState.RECONNECTING -> "正在重连电脑 · 点击管理"
+                                        else -> "未连接电脑 · 点击连接"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = p.inkPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // ---------------- BOTTOM BAR: EDIT TOOLBAR OR PORTRAIT PAGE BAR ----------------
                 if (editMode) {
                     Surface(
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         shape = CircleShape,
                         color = p.deckElevated,
                         border = BorderStroke(1.dp, p.deckBorder),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            EditBarAction(
-                                icon = Icons.Rounded.AddCircleOutline,
-                                label = "添加组件",
-                                tint = p.accentPrimary,
-                                onClick = { showWidgetPicker = true },
-                            )
-                            EditBarAction(
-                                icon = Icons.Rounded.Layers,
-                                label = "页面/同步",
-                                tint = p.inkPrimary,
-                                onClick = { showPageManager = true },
-                            )
-                            EditBarAction(
-                                icon = Icons.Rounded.RestartAlt,
-                                label = "重置本页",
-                                tint = p.inkSecondary,
-                                onClick = { vm.resetCurrentPageToFactory(activePage.id) },
-                            )
+                            if (selectedWidget != null) {
+                                EditBarAction(
+                                    icon = Icons.Rounded.Close,
+                                    label = "取消",
+                                    tint = p.inkSecondary,
+                                    onClick = { selectedWidgetId = null },
+                                )
+                                EditBarAction(
+                                    icon = Icons.Rounded.Tune,
+                                    label = "配置",
+                                    tint = p.accentPrimary,
+                                    onClick = { configuringWidget = selectedWidget },
+                                )
+                                EditBarAction(
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    label = "删除",
+                                    tint = p.accentDanger,
+                                    onClick = {
+                                        val target = selectedWidget
+                                        selectedWidgetId = null
+                                        vm.deleteWidgetWithUndo(activePage.id, isLandscape, target)
+                                    },
+                                )
+                            } else {
+                                EditBarAction(
+                                    icon = Icons.Rounded.AddCircleOutline,
+                                    label = "添加",
+                                    tint = p.accentPrimary,
+                                    onClick = { showWidgetPicker = true },
+                                )
+                                EditBarAction(
+                                    icon = Icons.Rounded.Layers,
+                                    label = "页面",
+                                    tint = p.inkPrimary,
+                                    onClick = { showPageManager = true },
+                                )
+                                EditBarAction(
+                                    icon = Icons.AutoMirrored.Rounded.Undo,
+                                    label = "撤销",
+                                    tint = if (canUndoLayout) p.inkPrimary else p.inkMuted,
+                                    enabled = canUndoLayout,
+                                    onClick = { vm.undoLayoutEdit() },
+                                )
+                                EditBarAction(
+                                    icon = Icons.Rounded.RestartAlt,
+                                    label = "重置",
+                                    tint = p.inkSecondary,
+                                    onClick = { showResetPageConfirm = true },
+                                )
+                            }
                             Row(
                                 modifier = Modifier
+                                    .heightIn(min = 40.dp)
                                     .clip(CircleShape)
                                     .background(p.accentPrimary)
                                     .clickable { vm.toggleEditMode(false) }
@@ -521,7 +715,7 @@ fun DeckScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(Icons.Rounded.Check, contentDescription = "完成", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                 Text(
                                     text = "完成",
                                     fontSize = 12.sp,
@@ -538,8 +732,8 @@ fun DeckScreen(
                         pages = pages,
                         activePageId = activePage.id,
                         onSelectPage = { vm.selectPage(it) },
-                        onLongPressBar = { showPageManager = true },
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        onOpenPageManager = { showPageManager = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
                     )
                 }
             }
@@ -593,10 +787,59 @@ fun DeckScreen(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        val actLabel = activeNotice.actionLabel
+                        val actCallback = activeNotice.onAction
+                        if (!actLabel.isNullOrBlank() && actCallback != null) {
+                            Text(
+                                text = actLabel,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(accent)
+                                    .clickable {
+                                        vm.dismissBanner()
+                                        actCallback()
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        if (showResetPageConfirm) {
+            AlertDialog(
+                onDismissRequest = { showResetPageConfirm = false },
+                title = { Text("重置当前页面布局？") },
+                text = {
+                    Text(
+                        text = "将恢复「${activePage.name}」的横屏与竖屏默认组件排布，并同步至电脑。",
+                        fontSize = 13.5.sp,
+                        color = p.inkSecondary,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showResetPageConfirm = false
+                            selectedWidgetId = null
+                            vm.resetCurrentPageToFactory(activePage.id)
+                        },
+                    ) {
+                        Text("确认重置")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showResetPageConfirm = false }) {
+                        Text("取消")
+                    }
+                },
+            )
         }
 
         // Draft / Phone IME Input Sheet
@@ -920,7 +1163,7 @@ private fun ScrollablePageBar(
     pages: List<WorkspacePage>,
     activePageId: String,
     onSelectPage: (String) -> Unit,
-    onLongPressBar: () -> Unit,
+    onOpenPageManager: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalExpressivePalette.current
@@ -948,7 +1191,7 @@ private fun ScrollablePageBar(
         }
     }
 
-    Box(
+    Row(
         modifier = modifier
             .clip(CircleShape)
             .background(p.deckSurface.copy(alpha = 0.92f))
@@ -957,83 +1200,121 @@ private fun ScrollablePageBar(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = {},
-                onLongClick = onLongPressBar,
+                onLongClick = onOpenPageManager,
             ),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        LazyRow(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items(pages, key = { it.id }) { page ->
-                val active = page.id == activePageId
-                val bg by animateColorAsState(
-                    targetValue = if (active) p.accentPrimary else Color.Transparent,
-                    animationSpec = ExpressiveMotion.snappy(),
-                    label = "pageTabBg",
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (active) Color.White else p.pillIdleInk,
-                    animationSpec = tween(140),
-                    label = "pageTabFg",
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(bg)
-                        .combinedClickable(
-                            onClick = { onSelectPage(page.id) },
-                            onLongClick = onLongPressBar,
-                        )
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = semanticIcon(page.icon),
-                        contentDescription = null,
-                        tint = fg,
-                        modifier = Modifier.size(14.dp),
+        Box(modifier = Modifier.weight(1f).heightIn(min = 42.dp, max = 56.dp)) {
+            LazyRow(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(pages, key = { it.id }) { page ->
+                    val active = page.id == activePageId
+                    val bg by animateColorAsState(
+                        targetValue = if (active) p.accentPrimary else Color.Transparent,
+                        animationSpec = ExpressiveMotion.snappy(),
+                        label = "pageTabBg",
                     )
-                    Text(
-                        text = page.name,
-                        color = fg,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                        style = tightStyle,
-                        maxLines = 1,
+                    val fg by animateColorAsState(
+                        targetValue = if (active) Color.White else p.pillIdleInk,
+                        animationSpec = tween(140),
+                        label = "pageTabFg",
+                    )
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(CircleShape)
+                            .background(bg)
+                            .combinedClickable(
+                                onClick = { onSelectPage(page.id) },
+                                onLongClick = onOpenPageManager,
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = semanticIcon(page.icon),
+                            contentDescription = null,
+                            tint = fg,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = page.name,
+                            color = fg,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            style = tightStyle,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            if (showLeftFade) {
+                Box(modifier = Modifier.matchParentSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .width(20.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(p.deckSurface.copy(alpha = 0.96f), Color.Transparent),
+                                ),
+                            ),
+                    )
+                }
+            }
+            if (showRightFade) {
+                Box(modifier = Modifier.matchParentSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .width(20.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, p.deckSurface.copy(alpha = 0.96f)),
+                                ),
+                            ),
                     )
                 }
             }
         }
 
-        if (showLeftFade) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .fillMaxHeight()
-                    .width(22.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(p.deckSurface.copy(alpha = 0.96f), Color.Transparent),
-                        ),
-                    ),
-            )
-        }
-        if (showRightFade) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(22.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color.Transparent, p.deckSurface.copy(alpha = 0.96f)),
-                        ),
-                    ),
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(18.dp)
+                .background(p.deckBorder.copy(alpha = 0.7f)),
+        )
+
+        // Visible 1-tap Page Manager & Multi-Device Sync button (no longer hidden behind long-press only)
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "管理页面与多设备同步"
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(bounded = true, color = p.accentPrimary),
+                    onClick = onOpenPageManager,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Layers,
+                contentDescription = null,
+                tint = p.inkSecondary,
+                modifier = Modifier.size(17.dp),
             )
         }
     }
@@ -1044,17 +1325,19 @@ private fun EditBarAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     tint: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(17.dp))
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(17.dp))
         Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = tint, maxLines = 1)
     }
 }
@@ -1083,12 +1366,16 @@ private fun TopCircleButton(
         animationSpec = tween(140),
         label = "topBtnTint",
     )
+    // 44dp touch area wrapping a sleek 38dp visual circle for reliable blind tapping
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(44.dp)
             .clip(CircleShape)
-            .background(bg)
-            .border(1.dp, borderCol, CircleShape)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDescription
+                stateDescription = if (active) "已开启" else "未开启"
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(bounded = true, color = if (active) Color.White else p.accentPrimary),
@@ -1096,11 +1383,20 @@ private fun TopCircleButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = iconTint,
-            modifier = Modifier.size(18.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .border(1.dp, borderCol, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp),
+            )
+        }
     }
 }

@@ -37,6 +37,8 @@ enum class BannerLevel { INFO, WARNING, ERROR }
 data class BannerNotice(
     val message: String,
     val level: BannerLevel = BannerLevel.INFO,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
 )
 
 data class PendingNewPcSync(
@@ -122,6 +124,10 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     private val _editMode = MutableStateFlow(false)
     val editMode = _editMode.asStateFlow()
+
+    private val layoutUndoStack = ArrayDeque<Pair<List<WorkspacePage>, String>>()
+    private val _canUndoLayout = MutableStateFlow(false)
+    val canUndoLayout = _canUndoLayout.asStateFlow()
 
     private val _voiceHistory = MutableStateFlow<List<VoiceHistoryEntry>>(emptyList())
     val voiceHistory = _voiceHistory.asStateFlow()
@@ -414,9 +420,48 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    private fun pushLayoutUndoSnapshot(pages: List<WorkspacePage>, activePageId: String) {
+        if (pages.isEmpty()) return
+        if (layoutUndoStack.size >= 15) layoutUndoStack.removeFirst()
+        layoutUndoStack.addLast(pages to activePageId)
+        _canUndoLayout.value = true
+    }
+
+    fun undoLayoutEdit() {
+        val prev = layoutUndoStack.removeLastOrNull() ?: return
+        _canUndoLayout.value = layoutUndoStack.isNotEmpty()
+        noteUserInteraction()
+        haptics.buttonClick()
+        val (prevPages, prevActive) = prev
+        val baseRev = client.snapshot.value.layoutRevision
+        client.applyOptimisticSnapshot { it.copy(pages = prevPages, activePageId = prevActive) }
+        saveLocalFromCurrentSnapshot(customized = true, pagesOverride = prevPages, activeOverride = prevActive)
+        if (client.connectionState.value == ConnectionState.CONNECTED) {
+            client.updatePages(baseRev, prevPages)
+        }
+        showBanner("已撤销上一步布局修改", BannerLevel.INFO, 2000L)
+    }
+
+    fun deleteWidgetWithUndo(pageId: String, isLandscape: Boolean, widget: WidgetInstance) {
+        val snap = client.snapshot.value
+        val page = snap.pages.find { it.id == pageId } ?: return
+        val canvas = page.canvasFor(isLandscape)
+        val nextWidgets = canvas.widgets.filterNot { it.id == widget.id }
+        if (nextWidgets.size == canvas.widgets.size) return
+        commitCanvasEdit(pageId, isLandscape, nextWidgets)
+        showBanner(
+            msg = "已删除「${GridMath.widgetLabel(widget.type)}」",
+            level = BannerLevel.INFO,
+            durationMs = 5000L,
+            actionLabel = "撤销",
+            onAction = { undoLayoutEdit() },
+        )
+    }
+
     fun commitCanvasEdit(pageId: String, isLandscape: Boolean, nextWidgets: List<WidgetInstance>) {
         noteUserInteraction()
         val snap = client.snapshot.value
+        pushLayoutUndoSnapshot(snap.pages, snap.activePageId)
         val nextPages = snap.pages.map { page ->
             if (page.id != pageId) {
                 page
@@ -438,6 +483,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         if (nextPages.isEmpty()) return
         noteUserInteraction()
         val snap = client.snapshot.value
+        pushLayoutUndoSnapshot(snap.pages, snap.activePageId)
         val nextActive = preferredActivePageId?.takeIf { id -> nextPages.any { it.id == id } }
             ?: if (nextPages.any { it.id == snap.activePageId }) snap.activePageId else nextPages.first().id
         val baseRev = snap.layoutRevision
@@ -460,7 +506,13 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         commitPagesEdit(nextPages, pageId)
-        showBanner("已重置本页横竖屏排布", BannerLevel.INFO, 2200L)
+        showBanner(
+            msg = "已重置本页横竖屏排布",
+            level = BannerLevel.INFO,
+            durationMs = 5000L,
+            actionLabel = "撤销",
+            onAction = { undoLayoutEdit() },
+        )
     }
 
     private fun saveLocalFromCurrentSnapshot(
@@ -558,8 +610,17 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearVoiceHistory() {
+        val prev = _voiceHistory.value
+        if (prev.isEmpty()) return
         haptics.buttonClick()
         _voiceHistory.value = emptyList()
+        showBanner(
+            msg = "已清空 ${prev.size} 条识别记录",
+            level = BannerLevel.INFO,
+            durationMs = 5000L,
+            actionLabel = "撤销",
+            onAction = { _voiceHistory.value = prev },
+        )
     }
 
     fun noteUserInteraction() {
@@ -575,8 +636,15 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
         msg: String,
         level: BannerLevel = BannerLevel.INFO,
         durationMs: Long = 2800L,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
     ) {
-        val notice = BannerNotice(message = msg, level = level)
+        val notice = BannerNotice(
+            message = msg,
+            level = level,
+            actionLabel = actionLabel,
+            onAction = onAction,
+        )
         _bannerNotice.value = notice
         viewModelScope.launch {
             delay(durationMs)
