@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.musehelm.app.BannerLevel
 import com.musehelm.app.ConsoleViewModel
 import com.musehelm.app.model.*
 import com.musehelm.app.ui.components.*
@@ -164,11 +165,22 @@ private fun MacroGridWidget(
                                         featured = false,
                                         compact = compact || idealRowH < 72.dp,
                                         staggerIndex = rIdx * cols + cIdx,
+                                        suppressPulse = !ctx.connected,
                                         onPressDown = { ctx.vm.haptics.keyDown() },
                                         onClick = {
                                             ctx.vm.noteUserInteraction()
-                                            ctx.vm.haptics.buttonClick()
-                                            if (group != null) ctx.vm.client.runMacro(group.id, btn.id)
+                                            if (!ctx.connected) {
+                                                ctx.vm.showBanner(
+                                                    "未连接电脑，无法执行操作",
+                                                    BannerLevel.WARNING,
+                                                    2400L,
+                                                    actionLabel = "去连接",
+                                                    onAction = ctx.onOpenConnect,
+                                                )
+                                            } else {
+                                                ctx.vm.haptics.buttonClick()
+                                                if (group != null) ctx.vm.client.runMacro(group.id, btn.id)
+                                            }
                                         },
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     )
@@ -196,11 +208,22 @@ private fun MacroGridWidget(
                                 featured = false,
                                 compact = true,
                                 staggerIndex = idx,
+                                suppressPulse = !ctx.connected,
                                 onPressDown = { ctx.vm.haptics.keyDown() },
                                 onClick = {
                                     ctx.vm.noteUserInteraction()
-                                    ctx.vm.haptics.buttonClick()
-                                    if (group != null) ctx.vm.client.runMacro(group.id, btn.id)
+                                    if (!ctx.connected) {
+                                        ctx.vm.showBanner(
+                                            "未连接电脑，无法执行操作",
+                                            BannerLevel.WARNING,
+                                            2400L,
+                                            actionLabel = "去连接",
+                                            onAction = ctx.onOpenConnect,
+                                        )
+                                    } else {
+                                        ctx.vm.haptics.buttonClick()
+                                        if (group != null) ctx.vm.client.runMacro(group.id, btn.id)
+                                    }
                                 },
                                 modifier = Modifier.height(cardHeight),
                             )
@@ -242,11 +265,22 @@ private fun SingleMacroWidget(
         featured = widget.w >= 2 && widget.h >= 2,
         compact = widget.w <= 1 || widget.h <= 1,
         animateEntrance = false,
+        suppressPulse = !ctx.connected,
         onPressDown = { ctx.vm.haptics.keyDown() },
         onClick = {
             ctx.vm.noteUserInteraction()
-            ctx.vm.haptics.buttonClick()
-            ctx.vm.client.runSingleMacroWidget(ctx.pageId, ctx.isLandscape, widget.id)
+            if (!ctx.connected) {
+                ctx.vm.showBanner(
+                    "未连接电脑，无法执行操作",
+                    BannerLevel.WARNING,
+                    2400L,
+                    actionLabel = "去连接",
+                    onAction = ctx.onOpenConnect,
+                )
+            } else {
+                ctx.vm.haptics.buttonClick()
+                ctx.vm.client.runSingleMacroWidget(ctx.pageId, ctx.isLandscape, widget.id)
+            }
         },
         modifier = modifier,
     )
@@ -383,16 +417,21 @@ private fun VoiceHistoryPanel(
                 )
             }
             if (history.isNotEmpty()) {
-                Text(
-                    text = "清空",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = p.accentDanger,
+                Box(
                     modifier = Modifier
+                        .heightIn(min = 36.dp)
                         .clip(CircleShape)
                         .clickable { onClear() }
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "清空",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = p.accentDanger,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -407,9 +446,8 @@ private fun VoiceHistoryPanel(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "说话后保留最近 15 条识别记录\n轻点任意条目可一键重发",
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
+                    text = "暂无识别记录",
+                    fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                     color = p.inkMuted,
                 )
@@ -421,35 +459,48 @@ private fun VoiceHistoryPanel(
             ) {
                 items(history, key = { it.id }) { item ->
                     Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onReinject(item.text) },
+                        modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         color = p.deckRecessed,
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = item.text,
-                                fontSize = 12.5.sp,
-                                color = p.inkPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "编辑草稿",
-                                tint = p.accentSecondary,
+                            // Decoupled hit zone: left text taps to reinject; right 44dp button edits draft without accidental reinject
+                            Box(
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onReinject(item.text) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text(
+                                    text = item.text,
+                                    fontSize = 12.5.sp,
+                                    color = p.inkPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
                                     .clip(CircleShape)
+                                    .background(p.accentSecondary.copy(alpha = 0.12f))
                                     .clickable { onEditDraft(item.text) },
-                            )
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "编辑草稿",
+                                    tint = p.accentSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -546,12 +597,22 @@ private fun CursorBarWidget(
                         MiniTactileKey(
                             label = label,
                             icon = if (rowKeys.size <= 4) icon else null,
-                            minHeight = 32.dp,
+                            minHeight = 38.dp,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             onClick = {
                                 ctx.vm.noteUserInteraction()
-                                ctx.vm.haptics.buttonClick()
-                                ctx.vm.client.cursorKey(k)
+                                if (!ctx.connected) {
+                                    ctx.vm.showBanner(
+                                        "未连接电脑，无法执行操作",
+                                        BannerLevel.WARNING,
+                                        2400L,
+                                        actionLabel = "去连接",
+                                        onAction = ctx.onOpenConnect,
+                                    )
+                                } else {
+                                    ctx.vm.haptics.buttonClick()
+                                    ctx.vm.client.cursorKey(k)
+                                }
                             },
                         )
                     }
@@ -668,18 +729,18 @@ private fun WindowSwitcherWidget(
                 )
             }
             if (showRefresh && ctx.connected) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
+                CompactCircleIconButton(
+                    icon = Icons.Rounded.Refresh,
                     contentDescription = "刷新窗口",
-                    tint = p.accentPrimary,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            ctx.vm.noteUserInteraction()
-                            ctx.vm.haptics.buttonClick()
-                            ctx.vm.client.requestSwitchableWindows()
-                        },
+                    size = 38.dp,
+                    iconSize = 18.dp,
+                    contentColor = p.accentPrimary,
+                    containerColor = p.pillTrack,
+                    onClick = {
+                        ctx.vm.noteUserInteraction()
+                        ctx.vm.haptics.buttonClick()
+                        ctx.vm.client.requestSwitchableWindows()
+                    },
                 )
             }
         }
@@ -751,8 +812,8 @@ private fun WindowSwitcherWidget(
                                     )
                                     Text(
                                         text = win.processName.removeSuffix(".exe"),
-                                        fontSize = 9.5.sp,
-                                        lineHeight = 12.sp,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
                                         fontFamily = FontFamily.Monospace,
                                         style = tightStyle,
                                         color = p.inkMuted,
@@ -787,8 +848,8 @@ private fun WindowSwitcherWidget(
                                         )
                                         Text(
                                             text = win.processName,
-                                            fontSize = 9.5.sp,
-                                            lineHeight = 12.sp,
+                                            fontSize = 11.sp,
+                                            lineHeight = 13.sp,
                                             style = tightStyle,
                                             color = p.inkMuted,
                                             maxLines = 1,
@@ -881,21 +942,21 @@ private fun SystemHudWidget(
                         if (hud.elevatedWarning) {
                             Text(
                                 text = "管理员",
-                                fontSize = 9.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 style = tightStyle,
                                 color = p.accentCoral,
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(p.accentCoral.copy(alpha = 0.16f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
                     }
                     if (showRtt && ctx.rttMs != null) {
                         Text(
                             text = "${ctx.rttMs}ms",
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
                             style = tightStyle,
@@ -961,14 +1022,14 @@ private fun HudGaugePill(
         ) {
             Text(
                 text = label,
-                fontSize = 9.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 style = tightStyle,
                 color = p.inkMuted,
             )
             Text(
                 text = "${percent}%",
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 style = tightStyle,

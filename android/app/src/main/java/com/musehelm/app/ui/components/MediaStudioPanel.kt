@@ -190,8 +190,8 @@ fun MediaPlayerWidget(
                     )
                 }
                 Text(
-                    text = if (media.extensionConnected) "扩展 · ${media.sources.size} 源" else "SMTC · ${media.sources.size} 源",
-                    fontSize = 10.sp,
+                    text = if (media.extensionConnected) "扩展 · ${media.sources.size} 源" else "系统 · ${media.sources.size} 源",
+                    fontSize = 11.sp,
                     color = if (media.extensionConnected) p.accentMint else p.inkMuted,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -592,6 +592,7 @@ fun MasterVolumeWidget(
                     MiniTactileKey(
                         label = "",
                         icon = if (volume.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = if (volume.muted) "取消主音量静音" else "主音量静音",
                         active = volume.muted,
                         accent = p.accentDanger,
                         minHeight = muteH,
@@ -615,8 +616,6 @@ fun MasterVolumeWidget(
         ) {
             val ctrlH = (maxHeight * 0.88f).coerceIn(36.dp, 54.dp)
             val activeH = (ctrlH + 4.dp).coerceAtMost(maxHeight)
-            val faderWidth = (maxWidth - 48.dp).coerceAtLeast(1.dp)
-            val leadingCovered = !volume.muted && (faderWidth * shownVol) >= 44.dp
             Row(
                 modifier = Modifier.fillMaxWidth().height(activeH),
                 verticalAlignment = Alignment.CenterVertically,
@@ -625,10 +624,11 @@ fun MasterVolumeWidget(
                 MiniTactileKey(
                     label = "",
                     icon = if (volume.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = if (volume.muted) "取消主音量静音" else "主音量静音",
                     active = volume.muted,
                     accent = p.accentDanger,
                     minHeight = ctrlH,
-                    modifier = Modifier.width(40.dp).height(ctrlH),
+                    modifier = Modifier.width(42.dp).height(ctrlH),
                     onClick = onToggleMute,
                 )
                 ChunkyCapsuleFader(
@@ -647,7 +647,7 @@ fun MasterVolumeWidget(
                             text = if (volume.muted) "已静音" else "主音量",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (leadingCovered) Color.White else p.inkPrimary,
+                            color = p.inkPrimary,
                         )
                     },
                     trailingText = "${(shownVol * 100).toInt()}%",
@@ -732,17 +732,18 @@ fun AppMixerWidget(
                         MiniTactileKey(
                             label = "",
                             icon = if (sess.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.Rounded.Audiotrack,
+                            contentDescription = if (sess.muted) "取消 ${sess.displayName} 静音" else "静音 ${sess.displayName}",
                             active = sess.muted,
                             accent = p.accentDanger,
-                            minHeight = 34.dp,
-                            modifier = Modifier.width(40.dp).height(34.dp),
+                            minHeight = 36.dp,
+                            modifier = Modifier.width(42.dp).height(36.dp),
                             onClick = { onSetAppVolume(sess.pid, null, !sess.muted) },
                         )
                         ChunkyCapsuleFader(
                             value = if (sess.muted) 0f else sess.volume,
                             onValueChange = { onSetAppVolume(sess.pid, it, false) },
-                            restHeight = 34.dp,
-                            activeHeight = 38.dp,
+                            restHeight = 36.dp,
+                            activeHeight = 40.dp,
                             accentStart = p.accentSecondary,
                             accentEnd = p.accentMint,
                             leadingContent = {
@@ -750,7 +751,7 @@ fun AppMixerWidget(
                                     text = sess.displayName,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (sess.volume > 0.35f && !sess.muted) Color.White else p.inkPrimary,
+                                    color = p.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.widthIn(max = 128.dp),
