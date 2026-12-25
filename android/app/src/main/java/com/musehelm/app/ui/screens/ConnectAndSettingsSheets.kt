@@ -1099,7 +1099,6 @@ fun SettingsBottomSheet(
                                 text = "鼠标速度",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = p.inkPrimary,
                             )
                         },
                         trailingText = String.format(Locale.US, "%.1fx", mouseSpeed),
@@ -1115,7 +1114,6 @@ fun SettingsBottomSheet(
                                 text = "光标步进",
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = p.inkPrimary,
                             )
                         },
                         trailingText = "${trackpadStepPx.toInt()}px",

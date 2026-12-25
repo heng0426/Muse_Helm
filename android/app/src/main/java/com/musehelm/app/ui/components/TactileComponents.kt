@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +37,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -1199,38 +1201,58 @@ fun ChunkyCapsuleFader(
                 },
         )
 
-        // Foreground labels / icons overlay with consistent translucent contrast pills
+        // Seamless dual-layer foreground labels (no inner boxes):
+        // Base layer renders in inkPrimary over the recessed track; clipped top layer renders pure White strictly over the gradient fill.
+        FaderLabelsLayer(
+            contentColor = p.inkPrimary,
+            leadingContent = leadingContent,
+            trailingText = trailingText,
+        )
+        if (animatedFill > 0.005f) {
+            FaderLabelsLayer(
+                contentColor = Color.White,
+                leadingContent = leadingContent,
+                trailingText = trailingText,
+                modifier = Modifier.drawWithContent {
+                    val fillW = (size.width * animatedFill).coerceIn(0f, size.width)
+                    if (fillW > 0.5f) {
+                        clipRect(left = 0f, top = 0f, right = fillW, bottom = size.height) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FaderLabelsLayer(
+    contentColor: Color,
+    leadingContent: (@Composable RowScope.() -> Unit)?,
+    trailingText: String?,
+    modifier: Modifier = Modifier,
+) {
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            if (leadingContent != null) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(p.deckElevated.copy(alpha = if (p.isDark) 0.72f else 0.84f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    content = { leadingContent.invoke(this) },
-                )
-            } else {
-                Spacer(Modifier.width(1.dp))
-            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                content = { leadingContent?.invoke(this) },
+            )
             if (trailingText != null) {
                 Text(
                     text = trailingText,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
-                    color = p.inkPrimary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(p.deckElevated.copy(alpha = if (p.isDark) 0.78f else 0.88f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = contentColor,
                 )
             }
         }
