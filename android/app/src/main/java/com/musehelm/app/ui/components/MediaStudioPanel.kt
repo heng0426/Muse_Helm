@@ -647,7 +647,6 @@ fun MasterVolumeWidget(
                             text = if (volume.muted) "已静音" else "主音量",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = p.inkPrimary,
                         )
                     },
                     trailingText = "${(shownVol * 100).toInt()}%",
@@ -751,7 +750,6 @@ fun AppMixerWidget(
                                     text = sess.displayName,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = p.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.widthIn(max = 128.dp),
