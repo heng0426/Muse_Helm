@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "muse_helm"
-version = "2.8.3"
+version = "2.9.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

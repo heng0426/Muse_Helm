@@ -18,17 +18,19 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import { GlassButton } from '@/components/liquid-glass/glass-button';
 import {
-  GlassDialog,
-  GlassDialogContent,
-  GlassDialogFooter,
-  GlassDialogTitle,
-} from '@/components/liquid-glass/glass-dialog';
-import { GlassInput } from '@/components/liquid-glass/glass-input';
-import { Switch } from '@/components/liquid-glass/controls/Switch';
-import { toast } from '@/components/liquid-glass/glass-toast';
-import { GlassSelect, type GlassSelectOption } from '@/components/GlassSelect';
+  AppButton,
+  AppDialog,
+  AppDialogContent,
+  AppDialogFooter,
+  AppDialogTitle,
+  AppInput,
+  AppSelect,
+  AppSwitch,
+  AppTabs,
+  toast,
+  type SelectOption,
+} from '@/components/ui';
 import { MacroGroupsEditor } from '@/components/MacrosView';
 import { PhoneCanvasStage } from '@/components/layout/PhoneCanvasStage';
 import { WidgetInspector } from '@/components/layout/WidgetInspector';
@@ -61,7 +63,7 @@ interface LayoutDraftState {
   autoSwitchPages: boolean;
 }
 
-const RATIO_PRESETS: GlassSelectOption<string>[] = [
+const RATIO_PRESETS: SelectOption<string>[] = [
   { value: 'auto', label: '跟随已连手机比例' },
   { value: '2.22', label: '20:9 直板机（小米 11）' },
   { value: '2.16', label: '19.5:9 全面屏' },
@@ -464,7 +466,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
     }
   };
 
-  const deviceSelectOptions: GlassSelectOption<string>[] = [
+  const deviceSelectOptions: SelectOption<string>[] = [
     ...deviceOptions.map((d) => ({
       value: d.key,
       label: `${d.name}${d.online ? ' · 在线' : ' · 离线'}${d.hasLayout ? '' : ' (默认)'}`,
@@ -477,7 +479,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
     },
   ];
 
-  const cloneSourceOptions: GlassSelectOption<string>[] = deviceSelectOptions.filter(
+  const cloneSourceOptions: SelectOption<string>[] = deviceSelectOptions.filter(
     (o) => o.value !== targetDeviceKey,
   );
 
@@ -486,37 +488,26 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
       {/* Top Studio Header Bar: Device Target + Cross-Device Actions + Mode Switch */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex shrink-0 rounded-xl border border-[var(--hairline)] bg-black/[0.03] p-0.5 dark:bg-white/[0.04]">
-            <button
-              type="button"
-              onClick={() => setStudioMode('canvas')}
-              className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
-                studioMode === 'canvas'
-                  ? 'bg-white text-[var(--accent)] shadow-sm dark:bg-[#232B3B]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              画布预览与排布
-            </button>
-            <button
-              type="button"
-              onClick={() => setStudioMode('macros')}
-              className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
-                studioMode === 'macros'
-                  ? 'bg-white text-[var(--accent)] shadow-sm dark:bg-[#232B3B]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-              共享按键组库 ({data.config.macroGroups.length})
-            </button>
-          </div>
+          <AppTabs<'canvas' | 'macros'>
+            aria-label="工作台视图切换"
+            size="sm"
+            value={studioMode}
+            onValueChange={setStudioMode}
+            highlightClassName="bg-white dark:bg-[#232B3B]"
+            options={[
+              { value: 'canvas', label: '画布预览与排布', icon: <LayoutGrid /> },
+              {
+                value: 'macros',
+                label: `共享按键组库 (${data.config.macroGroups.length})`,
+                icon: <Keyboard />,
+              },
+            ]}
+          />
 
           {studioMode === 'canvas' && (
             <div className="flex flex-wrap items-center gap-1.5">
               <div className="w-44">
-                <GlassSelect
+                <AppSelect
                   aria-label="选择目标手机"
                   value={targetDeviceKey}
                   onValueChange={setTargetDeviceKey}
@@ -525,7 +516,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               </div>
 
               {cloneSourceOptions.length > 0 && (
-                <GlassButton
+                <AppButton
                   size="sm"
                   onClick={() => {
                     setCloneSourceKey(cloneSourceOptions[0].value);
@@ -535,35 +526,35 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                   iconPosition="start"
                 >
                   复制其他手机
-                </GlassButton>
+                </AppButton>
               )}
 
               {targetDeviceKey !== DEFAULT_TEMPLATE_KEY && (
-                <GlassButton
+                <AppButton
                   size="sm"
                   onClick={() => void handleSetAsDefaultTemplate()}
                   icon={<BookmarkCheck />}
                   iconPosition="start"
                 >
                   设为默认模板
-                </GlassButton>
+                </AppButton>
               )}
 
-              <GlassButton
+              <AppButton
                 size="sm"
                 onClick={() => void handleResetFactory()}
                 icon={<RotateCcw />}
                 iconPosition="start"
               >
                 恢复 5 套默认
-              </GlassButton>
+              </AppButton>
             </div>
           )}
         </div>
 
         {studioMode === 'canvas' && (
           <div className="flex items-center gap-2.5">
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={liveSync}
@@ -576,7 +567,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               label="实时同步"
             />
             {liveSync && targetDeviceKey !== DEFAULT_TEMPLATE_KEY && (
-              <Switch
+              <AppSwitch
                 size="sm"
                 color="#007AFF"
                 checked={followPreviewPage}
@@ -585,7 +576,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               />
             )}
             {(!liveSync || dirtyPendingPush) && (
-              <GlassButton
+              <AppButton
                 size="sm"
                 material="tinted"
                 onClick={() => void persistDraftNow(draft, true, selectedPageId)}
@@ -594,7 +585,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                 className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
               >
                 {dirtyPendingPush ? '推送改动' : '同步到手机'}
-              </GlassButton>
+              </AppButton>
             )}
           </div>
         )}
@@ -618,14 +609,14 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
           <div className="flex min-h-0 w-48 shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3">
             <div className="flex shrink-0 items-center justify-between">
               <span className="text-[13px] font-semibold">页面列表 ({draft.pages.length})</span>
-              <GlassButton
+              <AppButton
                 size="sm"
                 onClick={() => setNewPageOpen(true)}
                 icon={<Plus />}
                 iconPosition="start"
               >
                 新建
-              </GlassButton>
+              </AppButton>
             </div>
 
             <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
@@ -703,7 +694,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
             </div>
 
             <div className="border-t border-[var(--hairline)] pt-2.5">
-              <Switch
+              <AppSwitch
                 size="sm"
                 color="#007AFF"
                 checked={draft.autoSwitchPages}
@@ -720,39 +711,23 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
             {/* Canvas Toolbar */}
             <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] pb-2">
               <div className="flex items-center gap-1.5">
-                <div className="inline-flex rounded-xl border border-[var(--hairline)] bg-black/[0.03] p-0.5 dark:bg-white/[0.04]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOrientation('portrait');
-                      setSelectedWidgetId(null);
-                    }}
-                    className={`flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-semibold ${
-                      orientation === 'portrait'
-                        ? 'bg-white text-[var(--accent)] shadow-sm dark:bg-[#232B3B]'
-                        : 'text-[var(--text-muted)]'
-                    }`}
-                  >
-                    <Smartphone className="h-3.5 w-3.5" /> 竖屏 4×10
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOrientation('landscape');
-                      setSelectedWidgetId(null);
-                    }}
-                    className={`flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-semibold ${
-                      orientation === 'landscape'
-                        ? 'bg-white text-[var(--accent)] shadow-sm dark:bg-[#232B3B]'
-                        : 'text-[var(--text-muted)]'
-                    }`}
-                  >
-                    <Tablet className="h-3.5 w-3.5 rotate-90" /> 横屏 12×6
-                  </button>
-                </div>
+                <AppTabs<CanvasOrientation>
+                  aria-label="预览画布方向"
+                  size="sm"
+                  value={orientation}
+                  onValueChange={(next) => {
+                    setOrientation(next);
+                    setSelectedWidgetId(null);
+                  }}
+                  highlightClassName="bg-white dark:bg-[#232B3B]"
+                  options={[
+                    { value: 'portrait', label: '竖屏 4×10', icon: <Smartphone /> },
+                    { value: 'landscape', label: '横屏 12×6', icon: <Tablet className="rotate-90" /> },
+                  ]}
+                />
 
                 <div className="w-40">
-                  <GlassSelect
+                  <AppSelect
                     aria-label="预览比例"
                     value={ratioPreset}
                     onValueChange={setRatioPreset}
@@ -760,36 +735,30 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                   />
                 </div>
 
-                <button
-                  type="button"
+                <AppButton
+                  size="sm"
                   onClick={() => setPreviewDark((d) => !d)}
-                  title="切换手机预览深浅主题"
-                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--hairline)] hover:bg-black/5 dark:hover:bg-white/8"
-                >
-                  {previewDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                </button>
+                  aria-label="切换手机预览深浅主题"
+                  icon={previewDark ? <Sun /> : <Moon />}
+                />
               </div>
 
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
+                <AppButton
+                  size="sm"
                   disabled={past.length === 0}
                   onClick={handleUndo}
-                  title="撤销 (Ctrl+Z)"
-                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--hairline)] hover:bg-black/5 disabled:opacity-35 dark:hover:bg-white/8"
-                >
-                  <Undo2 className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
+                  aria-label="撤销 (Ctrl+Z)"
+                  icon={<Undo2 />}
+                />
+                <AppButton
+                  size="sm"
                   disabled={future.length === 0}
                   onClick={handleRedo}
-                  title="重做 (Ctrl+Y)"
-                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl border border-[var(--hairline)] hover:bg-black/5 disabled:opacity-35 dark:hover:bg-white/8"
-                >
-                  <Redo2 className="h-3.5 w-3.5" />
-                </button>
-                <GlassButton
+                  aria-label="重做 (Ctrl+Y)"
+                  icon={<Redo2 />}
+                />
+                <AppButton
                   size="sm"
                   material="tinted"
                   onClick={() => setAddWidgetOpen(true)}
@@ -798,7 +767,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                   className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
                 >
                   添加组件
-                </GlassButton>
+                </AppButton>
               </div>
             </div>
 
@@ -854,9 +823,9 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
       )}
 
       {/* Add Widget Dialog (11 Adaptive Widgets) */}
-      <GlassDialog open={addWidgetOpen} onOpenChange={setAddWidgetOpen}>
-        <GlassDialogContent className="w-[min(42rem,calc(100%-2rem))]!">
-          <GlassDialogTitle>添加功能组件（{orientation === 'portrait' ? '竖屏 4×10' : '横屏 12×6'}）</GlassDialogTitle>
+      <AppDialog open={addWidgetOpen} onOpenChange={setAddWidgetOpen}>
+        <AppDialogContent className="w-[min(42rem,calc(100%-2rem))]!">
+          <AppDialogTitle>添加功能组件（{orientation === 'portrait' ? '竖屏 4×10' : '横屏 12×6'}）</AppDialogTitle>
           <div className="grid max-h-[60vh] grid-cols-2 gap-2.5 overflow-y-auto py-1 pr-1">
             {WIDGET_CATALOG.map((meta) => {
               const [defW, defH] =
@@ -887,28 +856,28 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               );
             })}
           </div>
-          <GlassDialogFooter>
-            <GlassButton size="md" material="clear" onClick={() => setAddWidgetOpen(false)}>
+          <AppDialogFooter>
+            <AppButton size="md" material="clear" onClick={() => setAddWidgetOpen(false)}>
               关闭
-            </GlassButton>
-          </GlassDialogFooter>
-        </GlassDialogContent>
-      </GlassDialog>
+            </AppButton>
+          </AppDialogFooter>
+        </AppDialogContent>
+      </AppDialog>
 
       {/* New Page From Template Dialog */}
-      <GlassDialog
+      <AppDialog
         open={newPageOpen}
         onOpenChange={(o) => {
           setNewPageOpen(o);
           if (!o) setNewPageName('');
         }}
       >
-        <GlassDialogContent className="w-[min(36rem,calc(100%-2rem))]!">
-          <GlassDialogTitle>新建页面</GlassDialogTitle>
+        <AppDialogContent className="w-[min(36rem,calc(100%-2rem))]!">
+          <AppDialogTitle>新建页面</AppDialogTitle>
           <div className="space-y-3 py-1">
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">页面名称（可选）</div>
-              <GlassInput
+              <AppInput
                 size="sm"
                 clearable={false}
                 value={newPageName}
@@ -943,25 +912,25 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               ))}
             </div>
           </div>
-          <GlassDialogFooter>
-            <GlassButton size="md" material="clear" onClick={() => setNewPageOpen(false)}>
+          <AppDialogFooter>
+            <AppButton size="md" material="clear" onClick={() => setNewPageOpen(false)}>
               取消
-            </GlassButton>
-          </GlassDialogFooter>
-        </GlassDialogContent>
-      </GlassDialog>
+            </AppButton>
+          </AppDialogFooter>
+        </AppDialogContent>
+      </AppDialog>
 
       {/* Clone From Another Phone Dialog */}
-      <GlassDialog open={cloneModalOpen} onOpenChange={setCloneModalOpen}>
-        <GlassDialogContent className="w-[min(28rem,calc(100%-2rem))]!">
-          <GlassDialogTitle>从其他手机复制布局</GlassDialogTitle>
+      <AppDialog open={cloneModalOpen} onOpenChange={setCloneModalOpen}>
+        <AppDialogContent className="w-[min(28rem,calc(100%-2rem))]!">
+          <AppDialogTitle>从其他手机复制布局</AppDialogTitle>
           <div className="space-y-3 py-1">
             <p className="text-[12px] text-[var(--text-muted)]">
               深拷贝选定来源的全部页面与横竖屏排布到当前目标设备，复制完成后双方依然完全独立。
             </p>
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">选择复制来源</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="选择复制来源"
                 value={cloneSourceKey}
                 onValueChange={setCloneSourceKey}
@@ -969,21 +938,21 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               />
             </div>
           </div>
-          <GlassDialogFooter>
-            <GlassButton size="md" material="clear" onClick={() => setCloneModalOpen(false)}>
+          <AppDialogFooter>
+            <AppButton size="md" material="clear" onClick={() => setCloneModalOpen(false)}>
               取消
-            </GlassButton>
-            <GlassButton
+            </AppButton>
+            <AppButton
               size="md"
               material="tinted"
               onClick={() => void handleCloneFromDevice()}
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
             >
               确认复制覆盖
-            </GlassButton>
-          </GlassDialogFooter>
-        </GlassDialogContent>
-      </GlassDialog>
+            </AppButton>
+          </AppDialogFooter>
+        </AppDialogContent>
+      </AppDialog>
     </div>
   );
 }

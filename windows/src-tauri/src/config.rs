@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.8.3";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;
@@ -474,6 +474,8 @@ pub struct AppConfig {
     pub server_name: String,
     pub port: u16,
     pub theme: String, // "system" | "light" | "dark"
+    #[serde(default = "default_ui_style")]
+    pub ui_style: String, // "heroui" | "glass"
     pub autostart: bool,
     pub minimize_to_tray: bool,
     pub allow_lan_webhook: bool,
@@ -514,6 +516,7 @@ impl Default for AppConfig {
             server_name: host,
             port: DEFAULT_HTTP_PORT,
             theme: "system".to_string(),
+            ui_style: default_ui_style(),
             autostart: false,
             minimize_to_tray: true,
             allow_lan_webhook: false,
@@ -614,6 +617,10 @@ fn default_port() -> u16 {
 
 fn default_theme() -> String {
     "system".to_string()
+}
+
+fn default_ui_style() -> String {
+    "heroui".to_string()
 }
 
 fn default_true() -> bool {
@@ -731,6 +738,7 @@ pub fn parse_or_migrate_config(raw: &str) -> Result<(AppConfig, bool), String> {
             DEFAULT_HTTP_PORT
         },
         theme: legacy.theme,
+        ui_style: default_ui_style(),
         autostart: legacy.autostart,
         minimize_to_tray: legacy.minimize_to_tray,
         allow_lan_webhook: legacy.allow_lan_webhook,
