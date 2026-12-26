@@ -18,14 +18,11 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import {
-  AppButton,
-  AppChip,
-  AppInput,
-  AppSwitch,
-  AppTabs,
-  toast,
-} from '@/components/ui';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { GlassInput } from '@/components/liquid-glass/glass-input';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
+import { Switch } from '@/components/liquid-glass/controls/Switch';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import type {
   AndroidUpdateManifest,
   AppConfig,
@@ -226,7 +223,7 @@ export function SettingsView({
       <div className="space-y-4 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex items-center justify-between">
           <span className="text-[14px] font-semibold">外观与常规设置</span>
-          <AppButton
+          <GlassButton
             size="sm"
             material="tinted"
             disabled={saving}
@@ -236,12 +233,12 @@ export function SettingsView({
             className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
           >
             {saving ? '保存中...' : '保存设置'}
-          </AppButton>
+          </GlassButton>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center justify-between">
           <span className="text-[13px]">界面风格</span>
-          <AppTabs<UiStyle>
+          <GlassTabs<UiStyle>
             aria-label="界面风格"
             size="sm"
             value={uiStyle}
@@ -254,9 +251,9 @@ export function SettingsView({
           />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center justify-between">
           <span className="text-[13px]">主题模式</span>
-          <AppTabs<'system' | 'light' | 'dark'>
+          <GlassTabs<'system' | 'light' | 'dark'>
             aria-label="主题模式"
             size="sm"
             value={theme}
@@ -276,39 +273,39 @@ export function SettingsView({
         <div className="grid grid-cols-2 gap-3">
           <div>
             <div className="mb-1 text-[12px] text-[var(--text-muted)]">主机展示名称</div>
-            <AppInput size="sm" value={serverName} onValueChange={setServerName} />
+            <GlassInput size="sm" value={serverName} onValueChange={setServerName} />
           </div>
           <div>
             <div className="mb-1 text-[12px] text-[var(--text-muted)]">服务端口</div>
-            <AppInput size="sm" value={port} onValueChange={setPort} />
+            <GlassInput size="sm" value={port} onValueChange={setPort} />
           </div>
         </div>
 
         <div>
           <div className="mb-1 text-[12px] text-[var(--text-muted)]">ADB 可执行路径（USB 极速隧道）</div>
           <div className="flex items-center gap-2">
-            <AppInput
+            <GlassInput
               size="sm"
               clearable={false}
               value={adbPath}
               onValueChange={setAdbPath}
               className="w-full min-w-0 flex-1"
             />
-            <AppButton
+            <GlassButton
               size="sm"
               onClick={() => void handlePickAdbPath()}
               icon={<FolderOpen />}
               iconPosition="start"
             >
               选择文件
-            </AppButton>
+            </GlassButton>
           </div>
         </div>
 
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] text-[var(--text-muted)]">网络代理</span>
-            <AppTabs<ProxyMode>
+            <GlassTabs<ProxyMode>
               aria-label="网络代理模式"
               size="sm"
               value={proxyMode}
@@ -328,7 +325,7 @@ export function SettingsView({
           </div>
           {proxyMode !== 'direct' && (
             <div className="flex items-center gap-2">
-              <AppInput
+              <GlassInput
                 size="sm"
                 clearable={false}
                 value={proxyMode === 'system' ? (detectedProxy ?? '') : proxyUrl}
@@ -346,7 +343,7 @@ export function SettingsView({
                 className="w-full min-w-0 flex-1"
                 inputClassName="font-mono"
               />
-              <AppButton
+              <GlassButton
                 size="sm"
                 disabled={scanningProxy}
                 onClick={() => void handleScanProxy()}
@@ -354,13 +351,13 @@ export function SettingsView({
                 iconPosition="start"
               >
                 扫描系统代理
-              </AppButton>
+              </GlassButton>
             </div>
           )}
         </div>
 
         <div className="grid grid-cols-3 gap-4 pt-1">
-          <AppSwitch
+          <Switch
             size="sm"
             color="#007AFF"
             checked={autostart}
@@ -368,7 +365,7 @@ export function SettingsView({
             label="开机自动启动"
             description="静默最小化到系统托盘"
           />
-          <AppSwitch
+          <Switch
             size="sm"
             color="#007AFF"
             checked={minimizeToTray}
@@ -376,7 +373,7 @@ export function SettingsView({
             label="点关闭隐藏至托盘"
             description="保持后台无线连接不断开"
           />
-          <AppSwitch
+          <Switch
             size="sm"
             color="#10B981"
             checked={autoUsbTunnel}
@@ -403,7 +400,7 @@ export function SettingsView({
           <div className="mb-1 text-[12px] text-[var(--text-muted)]">
             Tailscale IP 或远程地址（可直接填 IP 如 100.116.7.63，扫码配对会自动同步给手机）
           </div>
-          <AppInput
+          <GlassInput
             size="sm"
             value={remoteUrl}
             onValueChange={setRemoteUrl}
@@ -413,7 +410,7 @@ export function SettingsView({
         </div>
 
         <div className="pt-1">
-          <AppSwitch
+          <Switch
             size="sm"
             color="#10B981"
             checked={blockRemotePairing}
@@ -428,7 +425,7 @@ export function SettingsView({
       <div className="space-y-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
         <div className="flex items-center justify-between">
           <span className="text-[14px] font-semibold">本地通知回传 Webhook（AI / 构建提醒）</span>
-          <AppButton
+          <GlassButton
             size="sm"
             onClick={() => {
               void navigator.clipboard.writeText(webhookCmd);
@@ -438,13 +435,13 @@ export function SettingsView({
             iconPosition="start"
           >
             复制调用命令
-          </AppButton>
+          </GlassButton>
         </div>
         <div className="break-all rounded-xl border border-[var(--hairline)] bg-black/5 p-3 font-mono text-[11px] text-[var(--text-secondary)] dark:bg-white/5">
           {webhookCmd}
         </div>
         <div className="pt-1">
-          <AppSwitch
+          <Switch
             size="sm"
             color="#5E5CE6"
             checked={allowLanWebhook}
@@ -467,7 +464,7 @@ export function SettingsView({
                 <button
                   type="button"
                   onClick={onOpenUpdateDialog}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent)] transition-opacity hover:opacity-85"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#007AFF]/14 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#007AFF] transition-colors hover:bg-[#007AFF]/22 dark:bg-[#0A84FF]/20 dark:text-[#60A5FA]"
                 >
                   {updateStatus.phase === 'downloading'
                     ? `下载中 ${updateStatus.percent}%`
@@ -478,7 +475,9 @@ export function SettingsView({
                         : `发现新版 V${updateStatus.latestWindows.version}`}
                 </button>
               ) : updateStatus?.phase === 'up_to_date' && !updateStatus.error ? (
-                <AppChip color="success">已是最新</AppChip>
+                <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                  已是最新
+                </span>
               ) : null}
 
               {androidUpdate ? (
@@ -521,7 +520,7 @@ export function SettingsView({
               updateStatus.phase === 'downloading' ||
               updateStatus.phase === 'verifying' ||
               updateStatus.phase === 'ready_to_install') ? (
-              <AppButton
+              <GlassButton
                 size="sm"
                 material="tinted"
                 onClick={onOpenUpdateDialog}
@@ -534,9 +533,9 @@ export function SettingsView({
                   : updateStatus.phase === 'ready_to_install'
                     ? '重启并更新'
                     : `升级至 V${updateStatus.latestWindows.version}`}
-              </AppButton>
+              </GlassButton>
             ) : (
-              <AppButton
+              <GlassButton
                 size="sm"
                 disabled={updateStatus?.phase === 'checking'}
                 onClick={() => void onCheckUpdate()}
@@ -548,31 +547,31 @@ export function SettingsView({
                 iconPosition="start"
               >
                 {updateStatus?.phase === 'checking' ? '检查中...' : '检查更新'}
-              </AppButton>
+              </GlassButton>
             )}
-            <AppButton
+            <GlassButton
               size="sm"
               onClick={() => void revealItemInDir(configDir)}
               icon={<FolderOpen />}
               iconPosition="start"
             >
               打开配置目录
-            </AppButton>
+            </GlassButton>
             {!selfElevated && (
-              <AppButton
+              <GlassButton
                 size="sm"
                 onClick={() => void onRelaunchAdmin()}
                 icon={<Shield />}
                 iconPosition="start"
               >
                 以管理员权限重启
-              </AppButton>
+              </GlassButton>
             )}
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4 border-t border-[var(--hairline)] pt-3">
-          <AppSwitch
+          <Switch
             size="sm"
             color="#007AFF"
             checked={config.update?.autoCheck ?? true}
@@ -585,7 +584,7 @@ export function SettingsView({
             label="启动时自动检查更新"
             description="每 6 小时静默检查 GitHub Release，仅红点轻提示"
           />
-          <AppSwitch
+          <Switch
             size="sm"
             color="#10B981"
             checked={config.update?.autoSyncAndroidOta ?? true}

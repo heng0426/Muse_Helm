@@ -14,14 +14,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import {
-  AppButton,
-  AppChip,
-  AppInput,
-  AppSwitch,
-  AppTabs,
-  toast,
-} from '@/components/ui';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { GlassInput } from '@/components/liquid-glass/glass-input';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
+import { Switch } from '@/components/liquid-glass/controls/Switch';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import type { ClipboardConfig, ClipboardEntry, ClipboardSyncState } from '@/types';
 
 interface ClipboardViewProps {
@@ -192,13 +189,19 @@ export function ClipboardView({
           <div className="flex items-center gap-2.5">
             <Clipboard className="h-4 w-4 text-[var(--accent)]" />
             <span className="text-[14px] font-semibold">跨设备剪贴板同步</span>
-            <AppChip color={cfg.enabled ? 'success' : 'default'}>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                cfg.enabled
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-slate-500/15 text-[var(--text-muted)]'
+              }`}
+            >
               {cfg.enabled ? '已开启' : '已暂停'}
-            </AppChip>
+            </span>
           </div>
 
           <div className="flex items-center gap-2">
-            <AppButton
+            <GlassButton
               size="sm"
               material="tinted"
               disabled={pushing}
@@ -208,29 +211,29 @@ export function ClipboardView({
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
             >
               {pushing ? '同步中...' : '推送当前剪贴板'}
-            </AppButton>
+            </GlassButton>
             {clipboard.entries.length > 0 && (
-              <AppButton
+              <GlassButton
                 size="sm"
                 onClick={() => void handleClear()}
                 icon={<Trash2 className="text-rose-500" />}
                 iconPosition="start"
               >
                 清空历史
-              </AppButton>
+              </GlassButton>
             )}
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-4 pt-1 md:grid-cols-4">
-          <AppSwitch
+          <Switch
             size="sm"
             color="#007AFF"
             checked={cfg.enabled}
             onChange={(enabled) => void updateConfig({ enabled })}
             label="总开关"
           />
-          <AppSwitch
+          <Switch
             size="sm"
             color="#10B981"
             checked={cfg.autoPushPc}
@@ -238,7 +241,7 @@ export function ClipboardView({
             onChange={(autoPushPc) => void updateConfig({ autoPushPc })}
             label="电脑复制自动推手机"
           />
-          <AppSwitch
+          <Switch
             size="sm"
             color="#5E5CE6"
             checked={cfg.autoApplyRemote}
@@ -246,7 +249,7 @@ export function ClipboardView({
             onChange={(autoApplyRemote) => void updateConfig({ autoApplyRemote })}
             label="手机发来自动写剪贴板"
           />
-          <AppSwitch
+          <Switch
             size="sm"
             color="#F59E0B"
             checked={cfg.syncImages}
@@ -362,7 +365,7 @@ export function ClipboardView({
             <span className="text-[14px] font-semibold">
               最近历史（{clipboard.entries.length}/{cfg.maxHistory}）
             </span>
-            <AppTabs<FilterKind>
+            <GlassTabs<FilterKind>
               aria-label="筛选剪贴板类型"
               size="sm"
               value={filter}
@@ -377,7 +380,7 @@ export function ClipboardView({
           </div>
 
           <div className="w-60 max-w-full">
-            <AppInput
+            <GlassInput
               size="sm"
               value={query}
               onValueChange={setQuery}
@@ -466,7 +469,7 @@ export function ClipboardView({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <AppButton
+                    <GlassButton
                       size="sm"
                       disabled={isBusy}
                       onClick={() => void handleApply(entry)}
@@ -474,8 +477,8 @@ export function ClipboardView({
                       iconPosition="start"
                     >
                       复制并同步
-                    </AppButton>
-                    <AppButton
+                    </GlassButton>
+                    <GlassButton
                       size="sm"
                       disabled={isBusy}
                       aria-label="删除"

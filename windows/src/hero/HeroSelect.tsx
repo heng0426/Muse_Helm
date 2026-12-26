@@ -1,23 +1,25 @@
+import type { ReactNode } from 'react';
 import { ListBox, Select } from '@heroui/react';
-import {
-  GlassSelect,
-  type GlassSelectOption,
-} from '@/components/GlassSelect';
-import { useUiStyle } from './ui-style';
 
-export type SelectOption<T extends string = string> = GlassSelectOption<T>;
+export interface HeroSelectOption<T extends string = string> {
+  value: T;
+  label: string;
+  dotClassName?: string;
+  icon?: ReactNode;
+}
 
-export interface AppSelectProps<T extends string = string> {
+interface HeroSelectProps<T extends string = string> {
   value: T;
   onValueChange: (value: T) => void;
-  options: SelectOption<T>[];
+  options: HeroSelectOption<T>[];
   placeholder?: string;
   'aria-label'?: string;
   className?: string;
   size?: 'sm' | 'md';
+  variant?: 'primary' | 'secondary';
 }
 
-export function AppSelect<T extends string = string>({
+export function HeroSelect<T extends string = string>({
   value,
   onValueChange,
   options,
@@ -25,33 +27,19 @@ export function AppSelect<T extends string = string>({
   'aria-label': ariaLabel,
   className = '',
   size = 'sm',
-}: AppSelectProps<T>) {
-  const style = useUiStyle();
-  if (style === 'glass') {
-    return (
-      <GlassSelect
-        value={value}
-        onValueChange={onValueChange}
-        options={options}
-        placeholder={placeholder}
-        aria-label={ariaLabel}
-        className={className}
-        size={size}
-      />
-    );
-  }
-
+  variant = 'secondary',
+}: HeroSelectProps<T>) {
   const triggerCls =
     size === 'md'
       ? 'h-10 min-h-10 px-3.5 text-[13px]'
-      : 'h-8 min-h-8 px-3 text-[12.5px]';
+      : 'h-8.5 min-h-8.5 px-3 text-[12.5px]';
 
   return (
     <Select
       aria-label={ariaLabel || placeholder}
       placeholder={placeholder}
       fullWidth
-      variant="secondary"
+      variant={variant}
       value={value}
       onChange={(next) => {
         if (next !== null && next !== undefined) {
@@ -70,9 +58,7 @@ export function AppSelect<T extends string = string>({
             <ListBox.Item key={opt.value} id={opt.value} textValue={opt.label}>
               <span className="flex min-w-0 items-center gap-2 truncate">
                 {opt.dotClassName && (
-                  <span
-                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${opt.dotClassName}`}
-                  />
+                  <span className={`size-2 shrink-0 rounded-full ${opt.dotClassName}`} />
                 )}
                 {opt.icon && (
                   <span className="flex shrink-0 items-center opacity-75 [&_svg]:size-3.5">

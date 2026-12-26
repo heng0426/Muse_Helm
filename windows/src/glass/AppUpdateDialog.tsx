@@ -10,15 +10,12 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
-  AppButton,
-  AppChip,
-  AppDialog,
-  AppDialogContent,
-  AppDialogFooter,
-  AppDialogIcon,
-  AppDialogTitle,
-  AppProgressBar,
-} from '@/components/ui';
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogFooter,
+  GlassDialogIcon,
+  GlassDialogTitle,
+} from '@/components/liquid-glass/glass-dialog';
 import type { AppUpdateStatus } from '@/types';
 
 interface AppUpdateDialogProps {
@@ -107,31 +104,33 @@ export function AppUpdateDialog({
   })();
 
   return (
-    <AppDialog
+    <GlassDialog
       open={open}
       onOpenChange={(next) => {
         if (isInstalling) return;
         onOpenChange(next);
       }}
     >
-      <AppDialogContent>
+      <GlassDialogContent>
         <div className="flex items-center justify-between">
-          <AppDialogIcon>{iconNode}</AppDialogIcon>
+          <GlassDialogIcon>{iconNode}</GlassDialogIcon>
           {latest && (
-            <AppChip color="default" className="font-mono text-[11px]">
+            <span className="rounded-full bg-current/8 px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--text-secondary)]">
               V{status.currentVersion} → V{latest.version}
-            </AppChip>
+            </span>
           )}
         </div>
 
-        <AppDialogTitle>{title}</AppDialogTitle>
+        <GlassDialogTitle>{title}</GlassDialogTitle>
 
         {latest && (
           <div className="-mt-2 flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-muted)]">
             <span className="font-mono">{formatBytes(latest.sizeBytes)}</span>
             {status.publishedAt && <span>· {status.publishedAt}</span>}
             {status.stagedReady && !isDownloading && !isVerifying && (
-              <AppChip color="success">已校验缓存</AppChip>
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                已校验缓存
+              </span>
             )}
           </div>
         )}
@@ -151,12 +150,16 @@ export function AppUpdateDialog({
         {/* Download / Verify Progress */}
         {(isDownloading || isVerifying) && (
           <div className="space-y-2 rounded-2xl border border-[var(--hairline)] bg-black/4 px-3.5 py-3 dark:bg-white/5">
-            <AppProgressBar
-              aria-label="更新下载进度"
-              value={isVerifying ? undefined : status.percent}
-              isIndeterminate={isVerifying}
-              color={isVerifying ? 'success' : 'accent'}
-            />
+            <div className="h-2 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/12">
+              {isVerifying ? (
+                <div className="h-full w-full animate-pulse rounded-full bg-emerald-500/80" />
+              ) : (
+                <div
+                  className="h-full rounded-full bg-[#007AFF] transition-[width] duration-150 ease-out dark:bg-[#0A84FF]"
+                  style={{ width: `${Math.min(100, Math.max(0, status.percent))}%` }}
+                />
+              )}
+            </div>
             <div className="flex items-center justify-between font-mono text-[11.5px] text-[var(--text-secondary)] tabular-nums">
               {isVerifying ? (
                 <span>正在核对 SHA-256 与文件完整性…</span>
@@ -207,11 +210,9 @@ export function AppUpdateDialog({
 
         {/* Footer Actions */}
         {phase === 'available' && latest && (
-          <AppDialogFooter>
-            <AppButton
-              size="md"
-              material="clear"
-              heroVariant="secondary"
+          <GlassDialogFooter>
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() =>
                 void runAction('skip', async () => {
@@ -219,151 +220,131 @@ export function AppUpdateDialog({
                   onOpenChange(false);
                 })
               }
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-current/10 px-4 text-[14px] font-semibold transition-[background-color,scale] duration-150 hover:bg-current/15 active:scale-[0.97] disabled:opacity-40"
             >
               跳过此版
-            </AppButton>
-            <AppButton
-              size="md"
-              material="tinted"
-              heroVariant="primary"
+            </button>
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() => void runAction('download', onStartDownload)}
-              icon={<Download />}
-              iconPosition="start"
-              className="bg-[#0088ff] text-white dark:bg-[#0091ff]"
+              className="inline-flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#0088ff] px-4 text-[14px] font-semibold text-white transition-[filter,scale] duration-150 hover:brightness-95 active:scale-[0.97] disabled:opacity-40 dark:bg-[#0091ff]"
             >
+              <Download className="h-4 w-4" />
               {busyAction === 'download' ? '准备中...' : '立即下载'}
-            </AppButton>
-          </AppDialogFooter>
+            </button>
+          </GlassDialogFooter>
         )}
 
         {(isDownloading || isVerifying) && (
-          <AppDialogFooter>
-            <AppButton
-              size="md"
-              material="clear"
-              heroVariant="danger-soft"
+          <GlassDialogFooter>
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() => void runAction('cancel', onCancelDownload)}
-              className="text-rose-500"
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-neutral-900/10 px-4 text-[14px] font-semibold text-[#ff383c] transition-[background-color,scale] duration-150 hover:bg-neutral-900/15 active:scale-[0.97] disabled:opacity-40 dark:bg-white/10 dark:text-[#ff4245] dark:hover:bg-white/15"
             >
               取消下载
-            </AppButton>
-            <AppButton
-              size="md"
-              material="clear"
-              heroVariant="secondary"
+            </button>
+            <button
+              type="button"
               onClick={() => onOpenChange(false)}
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-current/10 px-4 text-[14px] font-semibold transition-[background-color,scale] duration-150 hover:bg-current/15 active:scale-[0.97]"
             >
               后台下载
-            </AppButton>
-          </AppDialogFooter>
+            </button>
+          </GlassDialogFooter>
         )}
 
         {isReady && status.canSelfReplace && (
-          <AppDialogFooter>
-            <AppButton
-              size="md"
-              material="clear"
-              heroVariant="secondary"
+          <GlassDialogFooter>
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() => onOpenChange(false)}
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-current/10 px-4 text-[14px] font-semibold transition-[background-color,scale] duration-150 hover:bg-current/15 active:scale-[0.97] disabled:opacity-40"
             >
               稍后重启
-            </AppButton>
-            <AppButton
-              size="md"
-              material="tinted"
-              heroVariant="primary"
+            </button>
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() => void runAction('apply', onApplyUpdate)}
-              icon={<RefreshCw />}
-              iconPosition="start"
-              className="bg-[#0088ff] text-white dark:bg-[#0091ff]"
+              className="inline-flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#0088ff] px-4 text-[14px] font-semibold text-white transition-[filter,scale] duration-150 hover:brightness-95 active:scale-[0.97] disabled:opacity-40 dark:bg-[#0091ff]"
             >
+              <RefreshCw className="h-4 w-4" />
               {busyAction === 'apply' ? '正在重启...' : '立即重启并更新'}
-            </AppButton>
-          </AppDialogFooter>
+            </button>
+          </GlassDialogFooter>
         )}
 
         {isReady && !status.canSelfReplace && (
-          <AppDialogFooter stack={!selfElevated}>
-            <AppButton
-              size="md"
-              material="clear"
-              heroVariant="secondary"
+          <GlassDialogFooter stack={!selfElevated}>
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() => onOpenChange(false)}
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-current/10 px-4 text-[14px] font-semibold transition-[background-color,scale] duration-150 hover:bg-current/15 active:scale-[0.97] disabled:opacity-40"
             >
               关闭
-            </AppButton>
+            </button>
             {!selfElevated && (
-              <AppButton
-                size="md"
-                material="clear"
-                heroVariant="secondary"
+              <button
+                type="button"
                 disabled={busyAction !== null}
                 onClick={() => void runAction('admin', onRelaunchAdmin)}
-                icon={<Shield />}
-                iconPosition="start"
+                className="inline-flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-current/10 px-4 text-[14px] font-semibold transition-[background-color,scale] duration-150 hover:bg-current/15 active:scale-[0.97] disabled:opacity-40"
               >
+                <Shield className="h-4 w-4" />
                 以管理员权限重启
-              </AppButton>
+              </button>
             )}
-            <AppButton
-              size="md"
-              material="tinted"
-              heroVariant="primary"
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() => void runAction('export', onExportManual)}
-              icon={<FolderDown />}
-              iconPosition="start"
-              className="bg-[#0088ff] text-white dark:bg-[#0091ff]"
+              className="inline-flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#0088ff] px-4 text-[14px] font-semibold text-white transition-[filter,scale] duration-150 hover:brightness-95 active:scale-[0.97] disabled:opacity-40 dark:bg-[#0091ff]"
             >
+              <FolderDown className="h-4 w-4" />
               保存到下载目录
-            </AppButton>
-          </AppDialogFooter>
+            </button>
+          </GlassDialogFooter>
         )}
 
         {isError && (
-          <AppDialogFooter stack={status.stagedReady}>
-            <AppButton
-              size="md"
-              material="clear"
-              heroVariant="secondary"
+          <GlassDialogFooter stack={status.stagedReady}>
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() => onOpenChange(false)}
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-current/10 px-4 text-[14px] font-semibold transition-[background-color,scale] duration-150 hover:bg-current/15 active:scale-[0.97]"
             >
               关闭
-            </AppButton>
+            </button>
             {status.stagedReady && (
-              <AppButton
-                size="md"
-                material="clear"
-                heroVariant="secondary"
+              <button
+                type="button"
                 disabled={busyAction !== null}
                 onClick={() => void runAction('export', onExportManual)}
-                icon={<FolderDown />}
-                iconPosition="start"
+                className="inline-flex h-11 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-current/10 px-4 text-[14px] font-semibold transition-[background-color,scale] duration-150 hover:bg-current/15 active:scale-[0.97]"
               >
+                <FolderDown className="h-4 w-4" />
                 保存到下载目录
-              </AppButton>
+              </button>
             )}
-            <AppButton
-              size="md"
-              material="tinted"
-              heroVariant="primary"
+            <button
+              type="button"
               disabled={busyAction !== null}
               onClick={() =>
                 void runAction('retry', latest ? onStartDownload : onRetryCheck)
               }
-              className="bg-[#0088ff] text-white dark:bg-[#0091ff]"
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full bg-[#0088ff] px-4 text-[14px] font-semibold text-white transition-[filter,scale] duration-150 hover:brightness-95 active:scale-[0.97] dark:bg-[#0091ff]"
             >
               {latest ? '重试下载' : '重新检查'}
-            </AppButton>
-          </AppDialogFooter>
+            </button>
+          </GlassDialogFooter>
         )}
-      </AppDialogContent>
-    </AppDialog>
+      </GlassDialogContent>
+    </GlassDialog>
   );
 }

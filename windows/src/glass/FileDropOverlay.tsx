@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, Send, Smartphone, Upload, X } from 'lucide-react';
-import { AppButton } from '@/components/ui';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
 import type { PairedDevice, PreparedFileSend } from '@/types';
 
 interface FileDropOverlayProps {
@@ -167,10 +167,10 @@ export function FileDropOverlay({
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-1">
-            <AppButton size="sm" onClick={onCancelBatch} disabled={sending}>
+            <GlassButton size="sm" onClick={onCancelBatch} disabled={sending}>
               取消
-            </AppButton>
-            <AppButton
+            </GlassButton>
+            <GlassButton
               size="sm"
               material="tinted"
               disabled={sending || selectedKeys.length === 0}
@@ -180,7 +180,7 @@ export function FileDropOverlay({
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
             >
               {sending ? '发送中...' : `发送（${selectedKeys.length}）`}
-            </AppButton>
+            </GlassButton>
           </div>
         </div>
       ) : null}

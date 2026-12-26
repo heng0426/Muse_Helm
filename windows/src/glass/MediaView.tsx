@@ -8,7 +8,8 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { AppButton, AppChip, AppSlider, toast } from '@/components/ui';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import type { MediaState, VolumeState } from '@/types';
 
 interface MediaViewProps {
@@ -137,13 +138,19 @@ export function MediaView({
             <span className="text-[14px] font-semibold">
               多源媒体切换（抖音 / B站 / 播放器）
             </span>
-            <AppChip color={media.extensionConnected ? 'success' : 'warning'}>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                media.extensionConnected
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+              }`}
+            >
               <Chrome className="h-3 w-3" />
               {media.extensionConnected ? '浏览器伴生扩展已连接' : '扩展未连接（仅 SMTC）'}
-            </AppChip>
+            </span>
           </div>
           {!media.extensionConnected && (
-            <AppButton
+            <GlassButton
               size="sm"
               onClick={() => {
                 void navigator.clipboard.writeText(
@@ -153,7 +160,7 @@ export function MediaView({
               }}
             >
               复制扩展目录
-            </AppButton>
+            </GlassButton>
           )}
         </div>
 
@@ -207,14 +214,14 @@ export function MediaView({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <AppButton
+                    <GlassButton
                       size="sm"
                       disabled={!activeSource.canSkip}
                       onClick={() => void onMediaControl('prev', undefined, activeSource.id)}
                       icon={<SkipBack />}
                       aria-label="上一集"
                     />
-                    <AppButton
+                    <GlassButton
                       size="sm"
                       material="tinted"
                       onClick={() =>
@@ -224,7 +231,7 @@ export function MediaView({
                       className="bg-[#007AFF] text-white"
                       aria-label="播放或暂停"
                     />
-                    <AppButton
+                    <GlassButton
                       size="sm"
                       disabled={!activeSource.canSkip}
                       onClick={() => void onMediaControl('next', undefined, activeSource.id)}
@@ -238,8 +245,8 @@ export function MediaView({
                   <span className="w-10 font-mono tabular-nums">
                     {fmtSec(effectivePos)}
                   </span>
-                  <AppSlider
-                    aria-label="媒体播放进度"
+                  <input
+                    type="range"
                     min={0}
                     max={Math.max(1, Math.round(activeSource.durationSec || 100))}
                     value={Math.round(effectivePos || 0)}
@@ -247,17 +254,24 @@ export function MediaView({
                     onPointerDown={() => {
                       draggingRef.current = true;
                     }}
-                    onChange={(v) => {
-                      draggingRef.current = true;
-                      setDragPos(v);
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (draggingRef.current) {
+                        setDragPos(v);
+                      } else {
+                        commitSeek(v);
+                      }
                     }}
-                    onChangeEnd={(v) => {
-                      commitSeek(v);
+                    onPointerUp={(e) => {
+                      if (draggingRef.current) {
+                        commitSeek(Number(e.currentTarget.value));
+                      }
                     }}
                     onPointerCancel={() => {
                       draggingRef.current = false;
                       setDragPos(null);
                     }}
+                    className="h-1.5 flex-1 cursor-pointer accent-[#007AFF]"
                   />
                   <span className="w-10 text-right font-mono tabular-nums">
                     {fmtSec(activeSource.durationSec)}
@@ -276,12 +290,13 @@ export function MediaView({
         <div className="flex items-center gap-3 rounded-xl border border-[var(--hairline)] bg-black/5 px-3.5 py-2.5 dark:bg-white/5">
           <Volume2 className="h-4 w-4 text-[var(--accent)]" />
           <span className="w-24 text-[13px] font-medium">系统主音量</span>
-          <AppSlider
-            aria-label="系统主音量"
+          <input
+            type="range"
             min={0}
             max={100}
             value={Math.round(volume.master * 100)}
-            onChange={(v) => void onSetMasterVolume(v / 100)}
+            onChange={(e) => void onSetMasterVolume(Number(e.target.value) / 100)}
+            className="h-1.5 flex-1 cursor-pointer accent-[#007AFF]"
           />
           <span className="w-11 text-right font-mono text-[12px] tabular-nums">
             {Math.round(volume.master * 100)}%
@@ -294,25 +309,37 @@ export function MediaView({
               key={sess.id}
               className="flex items-center gap-2.5 rounded-xl border border-[var(--hairline)] px-3 py-2"
             >
-              <AppButton
-                size="sm"
-                heroVariant={sess.muted ? 'danger-soft' : 'tertiary'}
+              <button
+                type="button"
                 onClick={() => void onSetAppVolume(sess.pid, undefined, !sess.muted)}
+                className={`rounded-lg p-1.5 transition ${
+                  sess.muted
+                    ? 'bg-rose-500/15 text-rose-500'
+                    : 'bg-black/5 text-[var(--text-secondary)] dark:bg-white/5'
+                }`}
                 aria-label="切换应用静音"
-                icon={sess.muted ? <VolumeX className="text-rose-500" /> : <Volume2 />}
-              />
+              >
+                {sess.muted ? (
+                  <VolumeX className="h-3.5 w-3.5" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5" />
+                )}
+              </button>
               <div className="w-28 min-w-0">
                 <div className="truncate text-[12px] font-medium">{sess.displayName}</div>
                 <div className="truncate text-[10px] text-[var(--text-muted)]">
                   {sess.active ? '发声中' : '空闲'}
                 </div>
               </div>
-              <AppSlider
-                aria-label={`${sess.displayName} 音量`}
+              <input
+                type="range"
                 min={0}
                 max={100}
                 value={Math.round(sess.volume * 100)}
-                onChange={(v) => void onSetAppVolume(sess.pid, v / 100, false)}
+                onChange={(e) =>
+                  void onSetAppVolume(sess.pid, Number(e.target.value) / 100, false)
+                }
+                className="h-1.5 flex-1 cursor-pointer accent-[#007AFF]"
               />
               <span className="w-9 text-right font-mono text-[11px] tabular-nums">
                 {Math.round(sess.volume * 100)}%
