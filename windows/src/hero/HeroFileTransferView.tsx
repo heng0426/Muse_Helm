@@ -227,15 +227,15 @@ export function HeroFileTransferView({
     <div className="space-y-5">
       {/* File Transfer Settings Card */}
       <Card className="p-5">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Card.Title className="text-[15px]">双向文件传输</Card.Title>
-            <Chip size="sm" variant="soft" color={cfg.enabled ? 'success' : 'default'}>
+        <Card.Header className="min-h-8 flex-row items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Card.Title className="shrink-0 text-[15px]">双向文件传输</Card.Title>
+            <Chip size="sm" variant="soft" color={cfg.enabled ? 'success' : 'default'} className="shrink-0 whitespace-nowrap">
               {cfg.enabled ? '已开启' : '已暂停'}
             </Chip>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Button
               size="sm"
               variant="primary"
@@ -321,7 +321,7 @@ export function HeroFileTransferView({
 
           <Separator />
 
-          <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex min-h-8 flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2.5">
               <Label className="text-xs text-muted">拖拽自动接收阈值（LAN/USB）</Label>
               <Input
@@ -342,12 +342,14 @@ export function HeroFileTransferView({
 
             <div className="flex min-w-0 items-center gap-2">
               <Tooltip>
-                <Surface
-                  variant="secondary"
-                  className="max-w-[300px] truncate rounded-lg px-2.5 py-1.5 font-mono text-[11.5px] text-muted"
-                >
-                  {fileTransfer.effectiveDownloadDir}
-                </Surface>
+                <Tooltip.Trigger className="min-w-0 max-w-[240px]">
+                  <Surface
+                    variant="secondary"
+                    className="max-w-full truncate rounded-lg px-2.5 py-1.5 font-mono text-[11.5px] text-muted"
+                  >
+                    {fileTransfer.effectiveDownloadDir}
+                  </Surface>
+                </Tooltip.Trigger>
                 <Tooltip.Content>{fileTransfer.effectiveDownloadDir}</Tooltip.Content>
               </Tooltip>
               <Button
@@ -373,22 +375,22 @@ export function HeroFileTransferView({
 
       {/* Transfer Records Card */}
       <Card className="p-5">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Card.Title className="text-[15px]">
+        <Card.Header className="min-h-7 flex-row items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Card.Title className="shrink-0 text-[15px]">
               传输记录
               <span className="ml-1.5 font-mono text-xs font-normal text-muted tabular-nums">
                 {fileTransfer.items.length}/{cfg.maxHistory}
               </span>
             </Card.Title>
             {activeTransfers.length > 0 && (
-              <Chip size="sm" variant="soft" color="accent" className="gap-1.5">
+              <Chip size="sm" variant="soft" color="accent" className="shrink-0 gap-1.5 whitespace-nowrap">
                 <span className="size-1.5 animate-pulse rounded-full bg-accent" />
                 {activeTransfers.length} 项传输中
               </Chip>
             )}
           </div>
-          <span className="text-xs text-muted">拖入窗口任意位置即可直接发送</span>
+          <span className="shrink-0 text-xs text-muted">拖入窗口任意位置即可直接发送</span>
         </Card.Header>
 
         <Card.Content className="pt-2">
@@ -421,20 +423,20 @@ export function HeroFileTransferView({
                       <div className="truncate text-[13.5px] font-medium text-foreground">
                         {transfer.fileName}
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
-                        <Chip size="sm" variant="soft" color="default" className="gap-1">
+                      <div className="flex h-6 min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11.5px] text-muted">
+                        <Chip size="sm" variant="soft" color="default" className="shrink-0 gap-1">
                           <ArrowDownLeft className="size-3 text-success" />
                           {modeLabel(transfer.mode)}
                         </Chip>
-                        <Chip size="sm" variant="soft" color="success">
+                        <Chip size="sm" variant="soft" color="success" className="shrink-0">
                           接收中
                         </Chip>
                         {transfer.totalBytes > 0 && (
-                          <span className="font-mono tabular-nums">
+                          <span className="shrink-0 font-mono tabular-nums">
                             {formatBytes(transfer.totalBytes)}
                           </span>
                         )}
-                        <span>{transfer.peerDeviceName}</span>
+                        <span className="min-w-0 truncate">{transfer.peerDeviceName}</span>
                       </div>
                       <TransferProgressStrip progress={transfer} tone="incoming" />
                     </div>
@@ -481,8 +483,8 @@ export function HeroFileTransferView({
                         <div className="truncate text-[13.5px] font-medium text-foreground">
                           {item.fileName}
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
-                          <Chip size="sm" variant="soft" color="default" className="gap-1">
+                        <div className="flex h-6 min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11.5px] text-muted">
+                          <Chip size="sm" variant="soft" color="default" className="shrink-0 gap-1">
                             {isIncoming ? (
                               <ArrowDownLeft className="size-3 text-success" />
                             ) : (
@@ -490,14 +492,14 @@ export function HeroFileTransferView({
                             )}
                             {modeLabel(item.mode)}
                           </Chip>
-                          <Chip size="sm" variant="soft" color={badge.color}>
+                          <Chip size="sm" variant="soft" color={badge.color} className="shrink-0">
                             {badge.label}
                           </Chip>
-                          <span className="font-mono tabular-nums">
+                          <span className="shrink-0 font-mono tabular-nums">
                             {formatBytes(item.sizeBytes)}
                           </span>
-                          <span>{item.sourceDeviceName}</span>
-                          <span>{formatTime(item.createdAt)}</span>
+                          <span className="min-w-0 truncate">{item.sourceDeviceName}</span>
+                          <span className="shrink-0">{formatTime(item.createdAt)}</span>
                         </div>
 
                         {isActivelySending && (

@@ -401,6 +401,7 @@ export function App() {
   const handleChangeUiStyle = useCallback(
     async (next: UiStyle) => {
       lastUiStyleRef.current = next;
+      lastRenderKeyRef.current = '';
       setDocumentUiStyle(next);
       setUiStyle(next);
       try {

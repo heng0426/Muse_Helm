@@ -189,15 +189,15 @@ export function HeroClipboardView({
     <div className="space-y-5">
       {/* Sync Controls & Device Routes Card */}
       <Card className="p-5">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Card.Title className="text-[15px]">剪贴板同步策略</Card.Title>
-            <Chip size="sm" variant="soft" color={cfg.enabled ? 'success' : 'default'}>
+        <Card.Header className="min-h-8 flex-row items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Card.Title className="shrink-0 text-[15px]">剪贴板同步策略</Card.Title>
+            <Chip size="sm" variant="soft" color={cfg.enabled ? 'success' : 'default'} className="shrink-0 whitespace-nowrap">
               {cfg.enabled ? '运行中' : '已暂停'}
             </Chip>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Button
               size="sm"
               variant="primary"
@@ -300,28 +300,30 @@ export function HeroClipboardView({
                         : '点击开启推送到此设备';
                     return (
                       <Tooltip key={`push-${peer.deviceKey}`}>
-                        <button
-                          type="button"
-                          disabled={!cfg.enabled || busy}
-                          onClick={() =>
-                            void toggleRoute(peer.deviceKey, { pushTo: !peer.pushTo })
-                          }
-                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                            open
-                              ? 'border-success/40 bg-success-soft text-success-soft-foreground'
-                              : waiting
-                                ? 'border-dashed border-warning/60 bg-warning-soft text-warning-soft-foreground'
-                                : 'border-border bg-surface-secondary text-muted hover:border-accent/50 hover:text-foreground'
-                          }`}
-                        >
-                          <span
-                            className={`size-1.5 rounded-full ${
-                              peer.online ? 'bg-success' : 'bg-muted/50'
+                        <Tooltip.Trigger className="inline-flex">
+                          <button
+                            type="button"
+                            disabled={!cfg.enabled || busy}
+                            onClick={() =>
+                              void toggleRoute(peer.deviceKey, { pushTo: !peer.pushTo })
+                            }
+                            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                              open
+                                ? 'border-success/40 bg-success-soft text-success-soft-foreground'
+                                : waiting
+                                  ? 'border-dashed border-warning/60 bg-warning-soft text-warning-soft-foreground'
+                                  : 'border-border bg-surface-secondary text-muted hover:border-accent/50 hover:text-foreground'
                             }`}
-                          />
-                          <span>{peer.name}</span>
-                          {waiting && <span className="text-[10px] opacity-80">待接收</span>}
-                        </button>
+                          >
+                            <span
+                              className={`size-1.5 rounded-full ${
+                                peer.online ? 'bg-success' : 'bg-muted/50'
+                              }`}
+                            />
+                            <span>{peer.name}</span>
+                            {waiting && <span className="text-[10px] opacity-80">待接收</span>}
+                          </button>
+                        </Tooltip.Trigger>
                         <Tooltip.Content>{tip}</Tooltip.Content>
                       </Tooltip>
                     );
@@ -344,28 +346,30 @@ export function HeroClipboardView({
                         : '点击开启接收该设备';
                     return (
                       <Tooltip key={`accept-${peer.deviceKey}`}>
-                        <button
-                          type="button"
-                          disabled={!cfg.enabled || busy}
-                          onClick={() =>
-                            void toggleRoute(peer.deviceKey, { acceptFrom: !peer.acceptFrom })
-                          }
-                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                            open
-                              ? 'border-accent/40 bg-accent-soft text-accent'
-                              : waiting
-                                ? 'border-dashed border-warning/60 bg-warning-soft text-warning-soft-foreground'
-                                : 'border-border bg-surface-secondary text-muted hover:border-accent/50 hover:text-foreground'
-                          }`}
-                        >
-                          <span
-                            className={`size-1.5 rounded-full ${
-                              peer.online ? 'bg-success' : 'bg-muted/50'
+                        <Tooltip.Trigger className="inline-flex">
+                          <button
+                            type="button"
+                            disabled={!cfg.enabled || busy}
+                            onClick={() =>
+                              void toggleRoute(peer.deviceKey, { acceptFrom: !peer.acceptFrom })
+                            }
+                            className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                              open
+                                ? 'border-accent/40 bg-accent-soft text-accent'
+                                : waiting
+                                  ? 'border-dashed border-warning/60 bg-warning-soft text-warning-soft-foreground'
+                                  : 'border-border bg-surface-secondary text-muted hover:border-accent/50 hover:text-foreground'
                             }`}
-                          />
-                          <span>{peer.name}</span>
-                          {waiting && <span className="text-[10px] opacity-80">待推送</span>}
-                        </button>
+                          >
+                            <span
+                              className={`size-1.5 rounded-full ${
+                                peer.online ? 'bg-success' : 'bg-muted/50'
+                              }`}
+                            />
+                            <span>{peer.name}</span>
+                            {waiting && <span className="text-[10px] opacity-80">待推送</span>}
+                          </button>
+                        </Tooltip.Trigger>
                         <Tooltip.Content>{tip}</Tooltip.Content>
                       </Tooltip>
                     );
@@ -379,7 +383,7 @@ export function HeroClipboardView({
 
       {/* Clipboard History Card */}
       <Card className="p-5">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
+        <Card.Header className="min-h-9 flex-row flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <Card.Title className="text-[15px]">
               最近历史
@@ -454,33 +458,40 @@ export function HeroClipboardView({
                     className="flex items-start justify-between gap-4 rounded-xl p-3.5 transition-colors hover:bg-surface-tertiary/75"
                   >
                     <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
+                      <div className="flex h-6 min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden whitespace-nowrap text-[11.5px] text-muted">
                         <Chip
                           size="sm"
                           variant="soft"
                           color={isPc ? 'accent' : 'success'}
-                          className="gap-1"
+                          className="shrink-0 gap-1"
                         >
                           {isPc ? <Monitor className="size-3" /> : <Smartphone className="size-3" />}
                           {entry.sourceDeviceName}
                         </Chip>
-                        {isPc && (entry.deliveredTo ?? []).length > 0 && (
-                          <Chip size="sm" variant="soft" color="success">
-                            →{' '}
-                            {(entry.deliveredTo ?? [])
-                              .map((k) => peerNameByKey.get(k) ?? k)
-                              .join('、')}
-                          </Chip>
-                        )}
-                        <Chip size="sm" variant="soft" color="default" className="font-mono">
+                        {isPc && (entry.deliveredTo ?? []).length > 0 && (() => {
+                          const deliveredLabel = (entry.deliveredTo ?? [])
+                            .map((k) => peerNameByKey.get(k) ?? k)
+                            .join('、');
+                          return (
+                            <Tooltip>
+                              <Tooltip.Trigger className="inline-flex min-w-0 max-w-[180px]">
+                                <Chip size="sm" variant="soft" color="success" className="min-w-0 max-w-full">
+                                  <span className="truncate">→ {deliveredLabel}</span>
+                                </Chip>
+                              </Tooltip.Trigger>
+                              <Tooltip.Content>已送达：{deliveredLabel}</Tooltip.Content>
+                            </Tooltip>
+                          );
+                        })()}
+                        <Chip size="sm" variant="soft" color="default" className="shrink-0 font-mono">
                           {entry.kind === 'image'
                             ? `${entry.width ?? '?'}×${entry.height ?? '?'} PNG`
                             : '文本'}
                         </Chip>
-                        <span className="font-mono tabular-nums">
+                        <span className="shrink-0 font-mono tabular-nums">
                           {formatBytes(entry.byteSize)}
                         </span>
-                        <span>{formatTime(entry.createdAt)}</span>
+                        <span className="min-w-0 truncate">{formatTime(entry.createdAt)}</span>
                       </div>
 
                       {entry.kind === 'text' ? (

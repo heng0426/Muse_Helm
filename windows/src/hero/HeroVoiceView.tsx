@@ -133,7 +133,7 @@ export function HeroVoiceView({
     <div className="space-y-5">
       {/* ASR Engine Configuration Card */}
       <Card className="p-5">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
+        <Card.Header className="min-h-9 flex-row items-center justify-between gap-3">
           <Tabs
             selectedKey={form.engine}
             onSelectionChange={(key) => {
@@ -176,16 +176,16 @@ export function HeroVoiceView({
         <Card.Content className="space-y-4">
           {form.engine === 'sensevoice_local' ? (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="text-[14px] font-semibold text-foreground">
+              <div className="flex min-h-8 items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="truncate text-[14px] font-semibold text-foreground">
                     SenseVoice-Small (ONNX)
                   </span>
                   <Chip
                     size="sm"
                     variant="soft"
                     color={localReady ? 'success' : 'warning'}
-                    className="gap-1"
+                    className="shrink-0 gap-1 whitespace-nowrap"
                   >
                     {localReady && <CheckCircle2 className="size-3" />}
                     {localReady ? '已就绪' : '未下载模型'}
@@ -197,7 +197,7 @@ export function HeroVoiceView({
                   variant={localReady ? 'secondary' : 'primary'}
                   isDisabled={installProgress.running}
                   onPress={() => void handleInstall()}
-                  className="[&_svg]:size-3.5"
+                  className="shrink-0 [&_svg]:size-3.5"
                 >
                   <Download />
                   {installProgress.running
@@ -278,7 +278,7 @@ export function HeroVoiceView({
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
                 <span className="text-[14px] font-semibold text-foreground">
                   OpenAI 兼容转写接口
                 </span>
@@ -355,7 +355,7 @@ export function HeroVoiceView({
       <div className="grid grid-cols-12 items-start gap-5">
         {/* Coding Glossary Card */}
         <Card className="col-span-7 p-5">
-          <Card.Header className="flex-row items-center justify-between gap-2">
+          <Card.Header className="min-h-7 flex-row items-center justify-between gap-2">
             <Card.Title className="text-[15px]">编程术语热词替换表</Card.Title>
             <Chip size="sm" variant="soft" color="default" className="font-mono tabular-nums">
               {form.glossary.length}

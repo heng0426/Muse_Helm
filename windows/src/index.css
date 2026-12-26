@@ -1,4 +1,6 @@
+@layer ui-sdk;
 @import "@heroui/styles";
+@import "./components/liquid-glass/liquid-glass.css";
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 /* ============================================================================
@@ -105,6 +107,12 @@ textarea:focus:not(:focus-visible),
 select:focus:not(:focus-visible),
 button:focus:not(:focus-visible) {
   outline: none;
+}
+
+@layer components {
+  [data-ui-style="heroui"] .chip--sm {
+    padding-inline: 0.5rem;
+  }
 }
 
 /* Crisp desktop HeroUI refinements */

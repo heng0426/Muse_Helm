@@ -32,6 +32,7 @@ import {
   Switch,
   Tabs,
   TextField,
+  Tooltip,
 } from '@heroui/react';
 import { notify } from '@/lib/notify';
 import type { GeneralSettingsPayload } from '@/shell-types';
@@ -254,7 +255,7 @@ export function HeroSettingsView({
     <div className="space-y-5">
       {/* Section 1: Appearance & Style */}
       <Card className="p-5">
-        <Card.Header className="flex-row items-center justify-between gap-3">
+        <Card.Header className="min-h-8 flex-row items-center justify-between gap-3">
           <Card.Title className="text-[15px]">外观与界面风格</Card.Title>
           <Button
             size="sm"
@@ -282,8 +283,8 @@ export function HeroSettingsView({
           >
             <Label className="text-xs text-muted">界面风格（实时生效）</Label>
             <div className="grid grid-cols-2 gap-3">
-              <Radio value="heroui" className="group w-full">
-                <Radio.Content className="relative flex w-full cursor-pointer items-start gap-3 rounded-2xl border border-border bg-surface-secondary/70 p-4 transition-all data-[hovered=true]:bg-surface-secondary data-[selected=true]:border-accent data-[selected=true]:bg-accent-soft/65 group-data-[selected=true]:border-accent group-data-[selected=true]:bg-accent-soft/65">
+              <Radio value="heroui" className="group h-full w-full">
+                <Radio.Content className="relative flex h-full w-full cursor-pointer items-start gap-3 rounded-2xl border border-border bg-surface-secondary/70 p-4 transition-all data-[hovered=true]:bg-surface-secondary data-[selected=true]:border-accent data-[selected=true]:bg-accent-soft/65 group-data-[selected=true]:border-accent group-data-[selected=true]:bg-accent-soft/65">
                   <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
                     <Sparkles className="size-4" />
                   </div>
@@ -301,8 +302,8 @@ export function HeroSettingsView({
                 </Radio.Content>
               </Radio>
 
-              <Radio value="glass" className="group w-full">
-                <Radio.Content className="relative flex w-full cursor-pointer items-start gap-3 rounded-2xl border border-border bg-surface-secondary/70 p-4 transition-all data-[hovered=true]:bg-surface-secondary data-[selected=true]:border-accent data-[selected=true]:bg-accent-soft/65 group-data-[selected=true]:border-accent group-data-[selected=true]:bg-accent-soft/65">
+              <Radio value="glass" className="group h-full w-full">
+                <Radio.Content className="relative flex h-full w-full cursor-pointer items-start gap-3 rounded-2xl border border-border bg-surface-secondary/70 p-4 transition-all data-[hovered=true]:bg-surface-secondary data-[selected=true]:border-accent data-[selected=true]:bg-accent-soft/65 group-data-[selected=true]:border-accent group-data-[selected=true]:bg-accent-soft/65">
                   <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-default text-foreground">
                     <Layers className="size-4" />
                   </div>
@@ -362,7 +363,7 @@ export function HeroSettingsView({
 
       {/* Section 2: General & Network */}
       <Card className="p-5">
-        <Card.Header>
+        <Card.Header className="min-h-7">
           <Card.Title className="text-[15px]">常规与网络连接</Card.Title>
         </Card.Header>
 
@@ -499,7 +500,7 @@ export function HeroSettingsView({
 
       {/* Section 3: Remote Access & Webhook */}
       <Card className="p-5">
-        <Card.Header className="flex-row items-center justify-between gap-2">
+        <Card.Header className="min-h-7 flex-row items-center justify-between gap-2">
           <Card.Title className="text-[15px]">跨网访问与通知 Webhook</Card.Title>
           <span className="font-mono text-xs text-muted tabular-nums">
             监听端口 :{config.port}
@@ -560,15 +561,20 @@ export function HeroSettingsView({
 
       {/* Section 4: Version, Updates & System */}
       <Card className="p-5">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <Card.Title className="text-[15px]">
+        <Card.Header className="min-h-12 flex-row items-center justify-between gap-4">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex h-7 items-center gap-2">
+              <Card.Title className="shrink-0 text-[15px]">
                 Muse Helm{' '}
                 <span className="font-mono text-accent">V{appVersion}</span>
               </Card.Title>
               {updateStatus?.latestWindows ? (
-                <Button size="sm" variant="primary" onPress={onOpenUpdateDialog}>
+                <Chip
+                  size="sm"
+                  variant="soft"
+                  color="accent"
+                  className="shrink-0 whitespace-nowrap"
+                >
                   {updateStatus.phase === 'downloading'
                     ? `下载中 ${updateStatus.percent}%`
                     : updateStatus.phase === 'verifying'
@@ -576,34 +582,39 @@ export function HeroSettingsView({
                       : updateStatus.phase === 'ready_to_install'
                         ? `待重启更新 V${updateStatus.latestWindows.version}`
                         : `发现新版 V${updateStatus.latestWindows.version}`}
-                </Button>
+                </Chip>
               ) : updateStatus?.phase === 'up_to_date' && !updateStatus.error ? (
-                <Chip size="sm" variant="soft" color="success">
+                <Chip size="sm" variant="soft" color="success" className="shrink-0 whitespace-nowrap">
                   已是最新
                 </Chip>
               ) : null}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
-              <span className="font-mono">{configDir}</span>
+            <div className="flex h-4.5 min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-xs text-muted">
+              <Tooltip>
+                <Tooltip.Trigger className="min-w-0 truncate font-mono">
+                  {configDir}
+                </Tooltip.Trigger>
+                <Tooltip.Content>{configDir}</Tooltip.Content>
+              </Tooltip>
               {androidUpdate ? (
-                <span className="font-mono text-success">
+                <span className="shrink-0 font-mono text-success">
                   · Android OTA V{androidUpdate.versionName} (
                   {(androidUpdate.sizeBytes / 1024 / 1024).toFixed(1)} MB)
                 </span>
               ) : (
-                <span>· 未缓存本地 Android OTA 包</span>
+                <span className="shrink-0">· 未缓存本地 Android OTA 包</span>
               )}
             </div>
 
             {updateStatus?.androidSyncMessage && (
-              <div className="text-xs text-foreground/80">
+              <div className="truncate text-xs text-foreground/80">
                 {updateStatus.androidSyncMessage}
               </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {updateStatus?.androidSyncNeeded && updateStatus.latestAndroid && (
               <Button
                 size="sm"
