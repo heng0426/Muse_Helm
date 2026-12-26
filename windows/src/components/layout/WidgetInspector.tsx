@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
-import { GlassButton } from '@/components/liquid-glass/glass-button';
-import { GlassInput } from '@/components/liquid-glass/glass-input';
-import { Switch } from '@/components/liquid-glass/controls/Switch';
-import { GlassSelect, type GlassSelectOption } from '@/components/GlassSelect';
+import {
+  AppButton,
+  AppInput,
+  AppSelect,
+  AppSwitch,
+  type SelectOption,
+} from '@/components/ui';
 import { ProcessMatcherBar } from '@/components/ProcessMatcherBar';
 import {
   BUTTON_COLOR_OPTIONS,
@@ -61,7 +64,7 @@ export function WidgetInspector({
       <div className="scroll-stable flex min-h-0 w-[268px] shrink-0 flex-col gap-3 overflow-x-hidden overflow-y-auto rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
         <div className="flex items-center justify-between border-b border-[var(--hairline)] pb-2.5">
           <span className="text-[13px] font-semibold">页面属性</span>
-          <GlassButton
+          <AppButton
             size="sm"
             material="tinted"
             onClick={onOpenAddWidget}
@@ -70,13 +73,13 @@ export function WidgetInspector({
             className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
           >
             添加组件
-          </GlassButton>
+          </AppButton>
         </div>
 
         <div className="space-y-3">
           <div>
             <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">页面名称</div>
-            <GlassInput
+            <AppInput
               size="sm"
               clearable={false}
               value={page.name}
@@ -87,7 +90,7 @@ export function WidgetInspector({
 
           <div>
             <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">页面图标</div>
-            <GlassSelect
+            <AppSelect
               aria-label="页面图标"
               value={page.icon}
               onValueChange={(icon) => onUpdatePage({ icon })}
@@ -107,14 +110,14 @@ export function WidgetInspector({
           </div>
 
           <div className="space-y-2.5 border-t border-[var(--hairline)] pt-2.5">
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={page.lockAutoLeave}
               onChange={(lockAutoLeave) => onUpdatePage({ lockAutoLeave })}
               label="防自动切走（专心页锁）"
             />
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={page.immersive}
@@ -157,19 +160,19 @@ export function WidgetInspector({
     }));
   };
 
-  const groupOptions: GlassSelectOption<string>[] = macroGroups.map((g) => ({
+  const groupOptions: SelectOption<string>[] = macroGroups.map((g) => ({
     value: g.id,
     label: `${g.name} (${g.buttons.length})`,
   }));
 
-  const pageOptions: GlassSelectOption<string>[] = pages.map((p) => ({
+  const pageOptions: SelectOption<string>[] = pages.map((p) => ({
     value: p.id,
     label: p.name,
   }));
 
   const selectedRefGroup =
     macroGroups.find((g) => g.id === cfg.groupId) || macroGroups[0];
-  const buttonOptions: GlassSelectOption<string>[] = (selectedRefGroup?.buttons || []).map(
+  const buttonOptions: SelectOption<string>[] = (selectedRefGroup?.buttons || []).map(
     (b) => ({ value: b.id, label: b.label }),
   );
 
@@ -266,7 +269,7 @@ export function WidgetInspector({
           <>
             <div>
               <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">绑定共享按键组</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="绑定按键组"
                 value={String(cfg.groupId || macroGroups[0]?.id || '')}
                 onValueChange={(groupId) => patchConfig({ groupId })}
@@ -275,7 +278,7 @@ export function WidgetInspector({
             </div>
             <div>
               <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">列数</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="列数"
                 value={String(cfg.columns ?? 'auto')}
                 onValueChange={(v) => patchConfig({ columns: v === 'auto' ? 'auto' : Number(v) })}
@@ -288,14 +291,14 @@ export function WidgetInspector({
                 ]}
               />
             </div>
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={Boolean(cfg.showHeader)}
               onChange={(showHeader) => patchConfig({ showHeader })}
               label="显示按键组标题栏"
             />
-            <GlassButton
+            <AppButton
               size="sm"
               onClick={() =>
                 onJumpEditMacroGroup(String(cfg.groupId || macroGroups[0]?.id || ''))
@@ -305,7 +308,7 @@ export function WidgetInspector({
               className="w-full"
             >
               编辑该按键组内容
-            </GlassButton>
+            </AppButton>
           </>
         )}
 
@@ -313,7 +316,7 @@ export function WidgetInspector({
           <>
             <div>
               <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">按键来源</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="按键来源"
                 value={String(cfg.source || 'ref')}
                 onValueChange={(source) => {
@@ -341,7 +344,7 @@ export function WidgetInspector({
             </div>
 
             {cfg.source === 'inline' ? (
-              <GlassButton
+              <AppButton
                 size="sm"
                 material="tinted"
                 onClick={() =>
@@ -354,12 +357,12 @@ export function WidgetInspector({
                 className="w-full bg-[#007AFF] text-white dark:bg-[#0A84FF]"
               >
                 配置独立按键动作
-              </GlassButton>
+              </AppButton>
             ) : (
               <>
                 <div>
                   <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">所属按键组</div>
-                  <GlassSelect
+                  <AppSelect
                     aria-label="所属按键组"
                     value={String(cfg.groupId || selectedRefGroup?.id || '')}
                     onValueChange={(groupId) => {
@@ -375,7 +378,7 @@ export function WidgetInspector({
                 {buttonOptions.length > 0 && (
                   <div>
                     <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">目标按键</div>
-                    <GlassSelect
+                    <AppSelect
                       aria-label="目标按键"
                       value={String(cfg.buttonId || buttonOptions[0]?.value || '')}
                       onValueChange={(buttonId) => patchConfig({ buttonId })}
@@ -390,14 +393,14 @@ export function WidgetInspector({
 
         {selectedWidget.type === 'voice_pad' && (
           <>
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={Boolean(cfg.showHistory)}
               onChange={(showHistory) => patchConfig({ showHistory })}
               label="强制展示最近识别历史"
             />
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={cfg.showControls !== false}
@@ -411,7 +414,7 @@ export function WidgetInspector({
           <>
             <div>
               <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">默认模式</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="触控板默认模式"
                 value={String(cfg.defaultMode || 'cursor')}
                 onValueChange={(defaultMode) => patchConfig({ defaultMode })}
@@ -421,7 +424,7 @@ export function WidgetInspector({
                 ]}
               />
             </div>
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={cfg.showBottomKeys !== false}
@@ -467,7 +470,7 @@ export function WidgetInspector({
         )}
 
         {selectedWidget.type === 'media_player' && (
-          <Switch
+          <AppSwitch
             size="sm"
             color="#007AFF"
             checked={cfg.showSourcePills !== false}
@@ -479,7 +482,7 @@ export function WidgetInspector({
         {selectedWidget.type === 'master_volume' && (
           <div>
             <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">推子方向</div>
-            <GlassSelect
+            <AppSelect
               aria-label="推子方向"
               value={String(cfg.orientation || 'auto')}
               onValueChange={(o) => patchConfig({ orientation: o })}
@@ -494,14 +497,14 @@ export function WidgetInspector({
 
         {selectedWidget.type === 'system_hud' && (
           <>
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={cfg.showCpuRam !== false}
               onChange={(showCpuRam) => patchConfig({ showCpuRam })}
               label="显示 CPU / 内存占用"
             />
-            <Switch
+            <AppSwitch
               size="sm"
               color="#007AFF"
               checked={cfg.showRtt !== false}
@@ -515,7 +518,7 @@ export function WidgetInspector({
           <>
             <div>
               <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">跳转目标页面</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="跳转目标页面"
                 value={String(cfg.targetPageId || pages[0]?.id || '')}
                 onValueChange={(targetPageId) => patchConfig({ targetPageId })}
@@ -524,7 +527,7 @@ export function WidgetInspector({
             </div>
             <div>
               <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">自定义按钮文字</div>
-              <GlassInput
+              <AppInput
                 size="sm"
                 clearable={false}
                 value={String(cfg.label || '')}
@@ -535,7 +538,7 @@ export function WidgetInspector({
             </div>
             <div>
               <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">按钮色系</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="按钮色系"
                 value={String(cfg.color || 'secondary')}
                 onValueChange={(color) => patchConfig({ color })}

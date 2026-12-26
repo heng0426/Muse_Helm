@@ -17,17 +17,18 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
-import { GlassButton } from '@/components/liquid-glass/glass-button';
 import {
-  GlassDialog,
-  GlassDialogContent,
-  GlassDialogFooter,
-  GlassDialogTitle,
-} from '@/components/liquid-glass/glass-dialog';
-import { GlassInput } from '@/components/liquid-glass/glass-input';
-import { Switch } from '@/components/liquid-glass/controls/Switch';
-import { toast } from '@/components/liquid-glass/glass-toast';
-import { GlassSelect, type GlassSelectOption } from '@/components/GlassSelect';
+  AppButton,
+  AppDialog,
+  AppDialogContent,
+  AppDialogFooter,
+  AppDialogTitle,
+  AppInput,
+  AppSelect,
+  AppSwitch,
+  toast,
+  type SelectOption,
+} from '@/components/ui';
 import { BUTTON_ICON_OPTIONS, SemanticButtonIcon } from '@/components/ButtonIcons';
 import type { CustomButton, MacroActionType, MacroGroup } from '@/types';
 
@@ -40,11 +41,11 @@ export const ACTION_LABELS: Record<MacroActionType, string> = {
   console_action: '控制台动作',
 };
 
-const ACTION_OPTIONS: GlassSelectOption<MacroActionType>[] = (
+const ACTION_OPTIONS: SelectOption<MacroActionType>[] = (
   Object.entries(ACTION_LABELS) as [MacroActionType, string][]
 ).map(([value, label]) => ({ value, label }));
 
-export const BUTTON_COLOR_OPTIONS: GlassSelectOption<string>[] = [
+export const BUTTON_COLOR_OPTIONS: SelectOption<string>[] = [
   { value: 'neutral', label: '柔和中性', dotClassName: 'bg-slate-400' },
   { value: 'primary', label: '主色高亮', dotClassName: 'bg-blue-500' },
   { value: 'secondary', label: '靛紫强调', dotClassName: 'bg-indigo-500' },
@@ -165,20 +166,20 @@ export function ButtonEditorDialog({
   };
 
   return (
-    <GlassDialog
+    <AppDialog
       open={Boolean(draft)}
       onOpenChange={(o) => {
         if (!o) handleClose();
       }}
     >
-      <GlassDialogContent className="w-[min(34rem,calc(100%-2rem))]!">
-        <GlassDialogTitle>{title}</GlassDialogTitle>
+      <AppDialogContent className="w-[min(34rem,calc(100%-2rem))]!">
+        <AppDialogTitle>{title}</AppDialogTitle>
         {draft && (
           <div className="space-y-3 py-1">
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <div className="mb-1 text-[12px] text-[var(--text-muted)]">名称</div>
-                <GlassInput
+                <AppInput
                   size="sm"
                   clearable={false}
                   value={draft.label}
@@ -189,7 +190,7 @@ export function ButtonEditorDialog({
               </div>
               <div>
                 <div className="mb-1 text-[12px] text-[var(--text-muted)]">副标题</div>
-                <GlassInput
+                <AppInput
                   size="sm"
                   clearable={false}
                   value={draft.subtitle}
@@ -203,7 +204,7 @@ export function ButtonEditorDialog({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <div className="mb-1 text-[12px] text-[var(--text-muted)]">动作类型</div>
-                <GlassSelect<MacroActionType>
+                <AppSelect<MacroActionType>
                   aria-label="动作类型"
                   value={draft.actionType}
                   onValueChange={(actionType) => {
@@ -215,7 +216,7 @@ export function ButtonEditorDialog({
               </div>
               <div>
                 <div className="mb-1 text-[12px] text-[var(--text-muted)]">色系</div>
-                <GlassSelect
+                <AppSelect
                   aria-label="色系"
                   value={draft.color}
                   onValueChange={(color) => setDraft({ ...draft, color })}
@@ -266,7 +267,7 @@ export function ButtonEditorDialog({
                       : '目标命令或动作 ID'}
               </div>
               <div className="flex items-center gap-2">
-                <GlassInput
+                <AppInput
                   size="sm"
                   clearable={false}
                   readOnly={recordingKey}
@@ -283,7 +284,7 @@ export function ButtonEditorDialog({
                   inputClassName={recordingKey ? 'text-[var(--accent)] font-medium' : 'font-mono'}
                 />
                 {draft.actionType === 'hotkey' && (
-                  <GlassButton
+                  <AppButton
                     size="sm"
                     material={recordingKey ? 'tinted' : 'clear'}
                     onClick={() => void startRecordingHotkey()}
@@ -292,24 +293,24 @@ export function ButtonEditorDialog({
                     className={recordingKey ? 'bg-rose-500 text-white' : undefined}
                   >
                     {recordingKey ? '取消录制' : '录制快捷键'}
-                  </GlassButton>
+                  </AppButton>
                 )}
                 {draft.actionType === 'launch_app' && (
-                  <GlassButton
+                  <AppButton
                     size="sm"
                     onClick={() => void pickExecutable()}
                     icon={<FolderOpen />}
                     iconPosition="start"
                   >
                     选择文件
-                  </GlassButton>
+                  </AppButton>
                 )}
               </div>
             </div>
 
             {draft.actionType === 'inject_text' && (
               <div className="pt-1">
-                <Switch
+                <AppSwitch
                   size="sm"
                   color="#007AFF"
                   checked={draft.autoEnter}
@@ -319,11 +320,11 @@ export function ButtonEditorDialog({
               </div>
             )}
 
-            <GlassDialogFooter>
-              <GlassButton size="md" material="clear" onClick={handleClose}>
+            <AppDialogFooter>
+              <AppButton size="md" material="clear" onClick={handleClose}>
                 取消
-              </GlassButton>
-              <GlassButton
+              </AppButton>
+              <AppButton
                 size="md"
                 material="tinted"
                 onClick={() => void handleConfirm()}
@@ -332,12 +333,12 @@ export function ButtonEditorDialog({
                 className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
               >
                 保存按键
-              </GlassButton>
-            </GlassDialogFooter>
+              </AppButton>
+            </AppDialogFooter>
           </div>
         )}
-      </GlassDialogContent>
-    </GlassDialog>
+      </AppDialogContent>
+    </AppDialog>
   );
 }
 
@@ -677,14 +678,14 @@ export function MacroGroupsEditor({
       <div className="flex min-h-0 w-56 shrink-0 flex-col gap-3 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
         <div className="flex shrink-0 items-center justify-between">
           <span className="text-[13px] font-semibold">共享按键组</span>
-          <GlassButton
+          <AppButton
             size="sm"
             onClick={() => setGroupModalOpen(true)}
             icon={<Plus />}
             iconPosition="start"
           >
             新建
-          </GlassButton>
+          </AppButton>
         </div>
 
         <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
@@ -730,7 +731,7 @@ export function MacroGroupsEditor({
               <div className="min-w-0">
                 <div className="truncate text-[15px] font-semibold">{currentGroup.name}</div>
               </div>
-              <GlassButton
+              <AppButton
                 size="sm"
                 material="tinted"
                 onClick={openNewButton}
@@ -739,7 +740,7 @@ export function MacroGroupsEditor({
                 className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
               >
                 添加按键
-              </GlassButton>
+              </AppButton>
             </div>
 
             <div
@@ -871,18 +872,18 @@ export function MacroGroupsEditor({
         onSave={handleSaveButton}
       />
 
-      <GlassDialog
+      <AppDialog
         open={groupModalOpen}
         onOpenChange={(o) => {
           setGroupModalOpen(o);
           if (!o) setGroupName('');
         }}
       >
-        <GlassDialogContent className="w-[min(28rem,calc(100%-2rem))]!">
-          <GlassDialogTitle>新建共享按键组</GlassDialogTitle>
+        <AppDialogContent className="w-[min(28rem,calc(100%-2rem))]!">
+          <AppDialogTitle>新建共享按键组</AppDialogTitle>
           <div className="py-1">
             <div className="mb-1 text-[12px] text-[var(--text-muted)]">按键组名称</div>
-            <GlassInput
+            <AppInput
               size="sm"
               clearable={false}
               value={groupName}
@@ -891,21 +892,21 @@ export function MacroGroupsEditor({
               className="w-full"
             />
           </div>
-          <GlassDialogFooter>
-            <GlassButton size="md" material="clear" onClick={() => setGroupModalOpen(false)}>
+          <AppDialogFooter>
+            <AppButton size="md" material="clear" onClick={() => setGroupModalOpen(false)}>
               取消
-            </GlassButton>
-            <GlassButton
+            </AppButton>
+            <AppButton
               size="md"
               material="tinted"
               onClick={() => void handleCreateGroup()}
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
             >
               创建
-            </GlassButton>
-          </GlassDialogFooter>
-        </GlassDialogContent>
-      </GlassDialog>
+            </AppButton>
+          </AppDialogFooter>
+        </AppDialogContent>
+      </AppDialog>
     </div>
   );
 }

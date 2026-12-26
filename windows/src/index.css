@@ -1,7 +1,20 @@
-@import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
+@import "@heroui/styles";
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
-:root {
+/* Default: HeroUI v3 semantic token bridge */
+:root,
+[data-ui-style="heroui"] {
+  --bg-sidebar: color-mix(in oklab, var(--surface) 92%, var(--background) 8%);
+  --surface-card: var(--surface);
+  --surface-card-solid: var(--surface);
+  --hairline: var(--border);
+  --text-primary: var(--foreground);
+  --text-secondary: color-mix(in oklab, var(--foreground) 78%, var(--muted) 22%);
+  --text-muted: var(--muted);
+}
+
+/* Preserved Liquid Glass theme tokens */
+[data-ui-style="glass"] {
   --bg-sidebar: rgba(244, 247, 252, 0.72);
   --surface-card: rgba(255, 255, 255, 0.78);
   --surface-card-solid: #ffffff;
@@ -13,7 +26,7 @@
   --accent-soft: rgba(0, 122, 255, 0.12);
 }
 
-.dark {
+[data-ui-style="glass"].dark {
   --bg-sidebar: rgba(18, 23, 34, 0.76);
   --surface-card: rgba(24, 30, 44, 0.78);
   --surface-card-solid: #1a2130;
@@ -36,15 +49,21 @@ body,
   overflow: hidden;
 }
 
-/* Remove default ugly input focus boxes */
-input:focus,
-textarea:focus,
-select:focus,
-button:focus {
+/* Remove default ugly input focus boxes on mouse focus */
+input:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+button:focus:not(:focus-visible) {
   outline: none;
 }
 
+/* HeroUI clean solid canvas background */
 .app-ambient-bg {
+  background-color: var(--background);
+}
+
+/* Preserved Liquid Glass tri-color ambient background */
+[data-ui-style="glass"] .app-ambient-bg {
   background-color: #eef2f7;
   background-image:
     radial-gradient(60% 45% at 12% 0%, rgba(0, 122, 255, 0.12) 0%, transparent 70%),
@@ -52,12 +71,17 @@ button:focus {
     radial-gradient(55% 45% at 50% 100%, rgba(52, 199, 89, 0.07) 0%, transparent 72%);
 }
 
-.dark .app-ambient-bg {
+[data-ui-style="glass"].dark .app-ambient-bg {
   background-color: #0d121c;
   background-image:
     radial-gradient(60% 45% at 12% 0%, rgba(10, 132, 255, 0.20) 0%, transparent 70%),
     radial-gradient(50% 42% at 88% 6%, rgba(94, 92, 230, 0.16) 0%, transparent 72%),
     radial-gradient(55% 45% at 50% 100%, rgba(48, 209, 88, 0.09) 0%, transparent 72%);
+}
+
+/* In HeroUI mode, give existing panel cards authentic HeroUI elevation */
+[data-ui-style="heroui"] .bg-\[var\(--surface-card\)\] {
+  box-shadow: var(--surface-shadow);
 }
 
 /* Stable clean scrollbars */

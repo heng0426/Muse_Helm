@@ -18,7 +18,7 @@
 3. **电脑端文字光标控制 & 临时鼠标**：
    - 精密点阵触控滑板（单指滑动逐字/逐行移光标、快滑按词跳转、联动线性马达 `PRIMITIVE_TICK` 刻度振感），带 `Shift` 选区锁、独立光标编辑键条与 **临时鼠标模式**。
 4. **共享按键组与页面自动切换**：
-   - Windows 端 Liquid Glass 可视化管理共享按键组（打开/唤醒置顶软件、快捷键录制、多步宏、Prompt 短语、本地命令、实体卡片拖拽排序），修改实时同步至全部在线设备。
+   - Windows 端可视化管理共享按键组（支持 HeroUI v3 与液态玻璃双风格设置内实时切换；打开/唤醒置顶软件、快捷键录制、多步宏、Prompt 短语、本地命令、实体卡片拖拽排序），修改实时同步至全部在线设备。
 5. **系统主音量 + WASAPI 分应用独立混音**：
    - 独立调节或静音任意出声应用（Edge、抖音桌面版、网易云、PotPlayer 等）。
 6. **视频播放控制 & 抖音/多源媒体同播切换**：
@@ -49,7 +49,7 @@
 ```text
 Muse_Helm/
 ├── protocol/            # 协议规范 (PROTOCOL.md) 与共享类型 (types.ts)
-├── windows/             # Windows 中枢 (Tauri v2 + Rust + React 19 + Liquid Glass)
+├── windows/             # Windows 中枢 (Tauri v2 + Rust + React 19 + HeroUI v3 / Liquid Glass)
 ├── web-lite/            # 附带轻量 Web 伴生控制台（内嵌进 PC 服务端 GET /）
 ├── browser-extension/   # Chrome / Edge MV3 多标签媒体桥接扩展
 ├── android/             # Android 主力 App (Kotlin 2.2.10 + Jetpack Compose, 零 GMS)

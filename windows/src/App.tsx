@@ -4,8 +4,12 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { Clipboard, Upload } from 'lucide-react';
 import { setGlassTempo } from '@/components/liquid-glass/engine';
-import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
-import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
+import {
+  AppTabs,
+  AppToaster,
+  toast,
+  UiStyleProvider,
+} from '@/components/ui';
 import { TitleBar, type NavTab } from '@/components/TitleBar';
 import { ConnectView } from '@/components/ConnectView';
 import { ClipboardView } from '@/components/ClipboardView';
@@ -26,9 +30,18 @@ import type {
   FileTransferConfig,
   FileTransferProgress,
   PreparedFileSend,
+  UiStyle,
 } from '@/types';
 
 setGlassTempo('quick');
+
+function readInitialUiStyle(): UiStyle {
+  try {
+    return localStorage.getItem('musehelm_ui_style') === 'glass' ? 'glass' : 'heroui';
+  } catch {
+    return 'heroui';
+  }
+}
 
 function applyTheme(mode: 'system' | 'light' | 'dark') {
   const root = document.documentElement;
@@ -36,10 +49,18 @@ function applyTheme(mode: 'system' | 'light' | 'dark') {
     mode === 'dark' ||
     (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   root.classList.toggle('dark', isDark);
+  root.classList.toggle('light', !isDark);
+  root.setAttribute('data-theme', isDark ? 'dark' : 'light');
   root.style.colorScheme = isDark ? 'dark' : 'light';
+  try {
+    localStorage.setItem('musehelm_theme', mode);
+  } catch {
+    // ignore
+  }
 }
 
 export function App() {
+  const [uiStyle, setUiStyle] = useState<UiStyle>(readInitialUiStyle);
   const [activeTab, setActiveTab] = useState<NavTab>('connect');
   const [transferSubTab, setTransferSubTab] = useState<'clipboard' | 'files'>('clipboard');
   const [data, setData] = useState<DashboardPayload | null>(null);
@@ -49,6 +70,7 @@ export function App() {
   const [dragHovering, setDragHovering] = useState(false);
   const [pendingSendBatch, setPendingSendBatch] = useState<PreparedFileSend | null>(null);
   const lastThemeRef = useRef<string | null>(null);
+  const lastUiStyleRef = useRef<UiStyle | null>(null);
   const activeTabRef = useRef<NavTab>(activeTab);
   activeTabRef.current = activeTab;
   const dataRef = useRef<DashboardPayload | null>(null);
@@ -75,6 +97,11 @@ export function App() {
       if (lastThemeRef.current !== payload.config.theme) {
         lastThemeRef.current = payload.config.theme;
         applyTheme(payload.config.theme);
+      }
+      const nextStyle: UiStyle = payload.config.uiStyle === 'glass' ? 'glass' : 'heroui';
+      if (lastUiStyleRef.current !== nextStyle) {
+        lastUiStyleRef.current = nextStyle;
+        setUiStyle(nextStyle);
       }
       if (
         !hasHydratedProgressRef.current ||
@@ -387,7 +414,23 @@ export function App() {
     }
   }, []);
 
+  const handleChangeUiStyle = useCallback(
+    async (next: UiStyle) => {
+      lastUiStyleRef.current = next;
+      setUiStyle(next);
+      try {
+        await invoke<string>('save_ui_style', { uiStyle: next });
+        await fetchState();
+        toast.success(next === 'heroui' ? '已切换为 HeroUI 界面风格' : '已切换为液态玻璃界面风格');
+      } catch (e) {
+        toast.error(String(e));
+      }
+    },
+    [fetchState],
+  );
+
   return (
+    <UiStyleProvider style={uiStyle}>
     <div className="app-ambient-bg flex h-full w-full flex-col overflow-hidden">
       <TitleBar
         activeTab={activeTab}
@@ -455,7 +498,7 @@ export function App() {
             {activeTab === 'clipboard' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <GlassTabs<'clipboard' | 'files'>
+                  <AppTabs<'clipboard' | 'files'>
                     aria-label="剪贴板与文件子页"
                     size="sm"
                     value={transferSubTab}
@@ -629,10 +672,16 @@ export function App() {
                   return found;
                 }}
                 onPreviewTheme={applyTheme}
+                uiStyle={uiStyle}
+                onChangeUiStyle={handleChangeUiStyle}
                 onSaveSettings={async (payload) => {
                   await invoke('save_general_settings', payload);
                   lastThemeRef.current = payload.theme;
                   applyTheme(payload.theme);
+                  if (payload.uiStyle) {
+                    lastUiStyleRef.current = payload.uiStyle;
+                    setUiStyle(payload.uiStyle);
+                  }
                   await fetchState();
                 }}
                 onSaveUpdateSettings={async (payload) => {
@@ -754,7 +803,7 @@ export function App() {
         onRetryCheck={handleCheckUpdate}
       />
 
-      <GlassToaster
+      <AppToaster
         side="bottom"
         align="end"
         title="通知"
@@ -762,6 +811,7 @@ export function App() {
         labels={{ less: '收起', clear: '清空' }}
       />
     </div>
+    </UiStyleProvider>
   );
 }
 export default App;

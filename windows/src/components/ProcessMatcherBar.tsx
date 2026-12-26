@@ -3,8 +3,7 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { AppWindow, Check, FolderOpen, Plus, RefreshCw, Search, X } from 'lucide-react';
-import { GlassButton } from '@/components/liquid-glass/glass-button';
-import { toast } from '@/components/liquid-glass/glass-toast';
+import { AppButton, toast, useUiStyle } from '@/components/ui';
 import type { RunningAppInfo } from '@/types';
 
 interface ProcessMatcherBarProps {
@@ -25,6 +24,8 @@ export function ProcessMatcherBar({
   onChange,
   compact = false,
 }: ProcessMatcherBarProps) {
+  const uiStyle = useUiStyle();
+  const isHero = uiStyle === 'heroui';
   const [draft, setDraft] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loadingApps, setLoadingApps] = useState(false);
@@ -228,9 +229,11 @@ export function ProcessMatcherBar({
       }`}
     >
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden rounded-2xl border border-black/10 bg-white/70 px-2.5 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] backdrop-blur-md transition focus-within:border-[var(--accent)]/45 dark:border-white/12 dark:bg-white/6 ${
-          compact ? 'min-h-9 w-full' : 'min-h-8 flex-1'
-        }`}
+        className={`flex min-w-0 flex-wrap items-center gap-1.5 overflow-hidden px-2.5 py-1.5 transition focus-within:border-[var(--accent)]/55 ${
+          isHero
+            ? 'rounded-xl border border-[var(--hairline)] bg-[var(--surface-secondary)]'
+            : 'rounded-2xl border border-black/10 bg-white/70 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] backdrop-blur-md dark:border-white/12 dark:bg-white/6'
+        } ${compact ? 'min-h-9 w-full' : 'min-h-8 flex-1'}`}
       >
         {processes.map((proc) => (
           <span
@@ -274,7 +277,7 @@ export function ProcessMatcherBar({
       </div>
 
       <div ref={buttonWrapRef} className={compact ? 'w-full' : 'shrink-0'}>
-        <GlassButton
+        <AppButton
           size="sm"
           onClick={() => {
             setFilter('');
@@ -289,7 +292,7 @@ export function ProcessMatcherBar({
           className={compact ? 'w-full' : ''}
         >
           选择程序
-        </GlassButton>
+        </AppButton>
       </div>
 
       {pickerOpen &&
@@ -299,7 +302,11 @@ export function ProcessMatcherBar({
             ref={popupRef}
             popover="manual"
             style={popupStyle}
-            className="m-0 overflow-hidden rounded-2xl border border-black/10 bg-white/95 p-0 text-[var(--text-primary)] shadow-[0_20px_52px_rgba(15,23,42,0.18),0_4px_12px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/96 dark:shadow-[0_22px_58px_rgba(0,0,0,0.55)]"
+            className={`m-0 overflow-hidden rounded-2xl p-0 text-[var(--text-primary)] ${
+              isHero
+                ? 'border border-[var(--border)] bg-[var(--overlay)] shadow-[var(--overlay-shadow)]'
+                : 'border border-black/10 bg-white/95 shadow-[0_20px_52px_rgba(15,23,42,0.18),0_4px_12px_rgba(15,23,42,0.06)] backdrop-blur-2xl dark:border-white/15 dark:bg-[#192132]/96 dark:shadow-[0_22px_58px_rgba(0,0,0,0.55)]'
+            }`}
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3 py-2">
               <div className="flex items-center gap-1.5 text-[12px] font-semibold">

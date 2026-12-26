@@ -11,12 +11,16 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { GlassButton } from '@/components/liquid-glass/glass-button';
-import { GlassInput } from '@/components/liquid-glass/glass-input';
-import { GlassSelect } from '@/components/GlassSelect';
-import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
-import { Switch } from '@/components/liquid-glass/controls/Switch';
-import { toast } from '@/components/liquid-glass/glass-toast';
+import {
+  AppButton,
+  AppChip,
+  AppInput,
+  AppProgressBar,
+  AppSelect,
+  AppSwitch,
+  AppTabs,
+  toast,
+} from '@/components/ui';
 import type { AsrConfig, AsrEngineKind, ModelInstallProgress } from '@/types';
 
 interface VoiceViewProps {
@@ -118,7 +122,7 @@ export function VoiceView({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
-        <GlassTabs<AsrEngineKind>
+        <AppTabs<AsrEngineKind>
           aria-label="语音识别引擎"
           size="sm"
           value={form.engine}
@@ -129,7 +133,7 @@ export function VoiceView({
             { value: 'cloud_openai_compat', label: '云端兼容 API', icon: <Cloud /> },
           ]}
         />
-        <GlassButton
+        <AppButton
           size="sm"
           material="tinted"
           disabled={saving}
@@ -139,7 +143,7 @@ export function VoiceView({
           className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
         >
           {saving ? '保存中...' : '保存语音配置'}
-        </GlassButton>
+        </AppButton>
       </div>
 
       {/* Engine Detail Card */}
@@ -148,18 +152,12 @@ export function VoiceView({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="text-[14px] font-semibold">PC 本地离线 SenseVoice-Small (ONNX)</span>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                  localReady
-                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                }`}
-              >
+              <AppChip color={localReady ? 'success' : 'warning'}>
                 {localReady && <CheckCircle2 className="h-3 w-3" />}
                 {localReady ? '已就绪' : '未下载模型'}
-              </span>
+              </AppChip>
             </div>
-            <GlassButton
+            <AppButton
               size="sm"
               material="tinted"
               disabled={installProgress.running}
@@ -173,33 +171,33 @@ export function VoiceView({
                 : localReady
                   ? '校验 / 重装模型'
                   : '一键下载到 D 盘 (~250 MB)'}
-            </GlassButton>
+            </AppButton>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">模型存储目录（严格落 D 盘）</div>
               <div className="flex items-center gap-2">
-                <GlassInput
+                <AppInput
                   size="sm"
                   clearable={false}
                   value={form.modelDir}
                   onValueChange={(v) => setForm({ ...form, modelDir: v })}
                   className="w-full min-w-0 flex-1"
                 />
-                <GlassButton
+                <AppButton
                   size="sm"
                   onClick={() => void handlePickModelDir()}
                   icon={<FolderOpen />}
                   iconPosition="start"
                 >
                   选择目录
-                </GlassButton>
+                </AppButton>
               </div>
             </div>
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">识别语言</div>
-              <GlassSelect
+              <AppSelect
                 aria-label="识别语言"
                 value={form.language}
                 onValueChange={(language) => setForm({ ...form, language })}
@@ -218,12 +216,11 @@ export function VoiceView({
                 <span>{installProgress.stage}</span>
                 <span className="font-mono tabular-nums">{installProgress.percent}%</span>
               </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
-                <div
-                  className="h-full rounded-full bg-[#007AFF] transition-all duration-300"
-                  style={{ width: `${installProgress.percent}%` }}
-                />
-              </div>
+              <AppProgressBar
+                aria-label="语音模型下载进度"
+                value={installProgress.percent}
+                color="accent"
+              />
               {installProgress.error && (
                 <div className="text-rose-500">{installProgress.error}</div>
               )}
@@ -258,7 +255,7 @@ export function VoiceView({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">API Endpoint</div>
-              <GlassInput
+              <AppInput
                 size="sm"
                 value={form.cloudBaseUrl}
                 onValueChange={(v) => setForm({ ...form, cloudBaseUrl: v })}
@@ -267,7 +264,7 @@ export function VoiceView({
             </div>
             <div>
               <div className="mb-1 text-[12px] text-[var(--text-muted)]">模型名</div>
-              <GlassInput
+              <AppInput
                 size="sm"
                 value={form.cloudModel}
                 onValueChange={(v) => setForm({ ...form, cloudModel: v })}
@@ -278,12 +275,15 @@ export function VoiceView({
 
           <div>
             <div className="mb-1 text-[12px] text-[var(--text-muted)]">API Key</div>
-            <input
+            <AppInput
+              size="sm"
               type="password"
+              clearable={false}
               value={form.cloudApiKey}
-              onChange={(e) => setForm({ ...form, cloudApiKey: e.target.value })}
+              onValueChange={(v) => setForm({ ...form, cloudApiKey: v })}
               placeholder="sk-..."
-              className="h-9 w-full rounded-xl border border-[var(--hairline)] bg-[var(--surface-card-solid)] px-3 font-mono text-[12px]"
+              className="w-full"
+              inputClassName="font-mono"
             />
           </div>
         </div>
@@ -296,7 +296,7 @@ export function VoiceView({
             Vibe Coding 编程术语热词替换表（{form.glossary.length}）
           </div>
           <div className="flex items-center gap-2">
-            <GlassInput
+            <AppInput
               size="sm"
               value={newFrom}
               onValueChange={setNewFrom}
@@ -304,16 +304,16 @@ export function VoiceView({
               className="flex-1"
             />
             <span className="text-[var(--text-muted)]">→</span>
-            <GlassInput
+            <AppInput
               size="sm"
               value={newTo}
               onValueChange={setNewTo}
               placeholder="标准术语（如：Tauri）"
               className="flex-1"
             />
-            <GlassButton size="sm" onClick={handleAddGlossary} icon={<Plus />}>
+            <AppButton size="sm" onClick={handleAddGlossary} icon={<Plus />}>
               添加
-            </GlassButton>
+            </AppButton>
           </div>
           <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
             {form.glossary.map((item, idx) => (
@@ -349,7 +349,7 @@ export function VoiceView({
             <Sparkles className="h-4 w-4 text-indigo-500" />
             <span>云端 LLM 口语纠偏（扩展入口）</span>
           </div>
-          <Switch
+          <AppSwitch
             size="sm"
             color="#5E5CE6"
             checked={form.llmPolishEnabled}
@@ -359,24 +359,27 @@ export function VoiceView({
           />
           {form.llmPolishEnabled && (
             <div className="space-y-2 pt-1">
-              <GlassInput
+              <AppInput
                 size="sm"
                 value={form.llmBaseUrl}
                 onValueChange={(v) => setForm({ ...form, llmBaseUrl: v })}
                 placeholder="Chat Completions Endpoint"
               />
-              <GlassInput
+              <AppInput
                 size="sm"
                 value={form.llmModel}
                 onValueChange={(v) => setForm({ ...form, llmModel: v })}
                 placeholder="模型名（如 deepseek-chat）"
               />
-              <input
+              <AppInput
+                size="sm"
                 type="password"
+                clearable={false}
                 value={form.llmApiKey}
-                onChange={(e) => setForm({ ...form, llmApiKey: e.target.value })}
+                onValueChange={(v) => setForm({ ...form, llmApiKey: v })}
                 placeholder="LLM API Key"
-                className="h-8 w-full rounded-xl border border-[var(--hairline)] bg-[var(--surface-card-solid)] px-3 font-mono text-[12px]"
+                className="w-full"
+                inputClassName="font-mono"
               />
             </div>
           )}

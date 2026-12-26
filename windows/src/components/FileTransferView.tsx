@@ -10,10 +10,14 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { GlassButton } from '@/components/liquid-glass/glass-button';
-import { GlassInput } from '@/components/liquid-glass/glass-input';
-import { Switch } from '@/components/liquid-glass/controls/Switch';
-import { toast } from '@/components/liquid-glass/glass-toast';
+import {
+  AppButton,
+  AppChip,
+  AppInput,
+  AppProgressBar,
+  AppSwitch,
+  toast,
+} from '@/components/ui';
 import type {
   FileTransferConfig,
   FileTransferItem,
@@ -94,27 +98,19 @@ function TransferProgressBar({
   const pct = hasTotal
     ? Math.min(100, Math.max(0, (progress.bytesTransferred / progress.totalBytes) * 100))
     : null;
-  const fillCls =
-    tone === 'incoming'
-      ? 'bg-emerald-500 dark:bg-emerald-400'
-      : 'bg-[#007AFF] dark:bg-[#0A84FF]';
   const pctCls =
     tone === 'incoming'
       ? 'text-emerald-600 dark:text-emerald-400'
-      : 'text-[#007AFF] dark:text-[#60A5FA]';
+      : 'text-[var(--accent)]';
 
   return (
     <div className="space-y-1 pt-0.5">
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/10 dark:bg-white/10">
-        {pct !== null ? (
-          <div
-            className={`h-full rounded-full transition-[width] duration-150 ease-out ${fillCls}`}
-            style={{ width: `${pct}%` }}
-          />
-        ) : (
-          <div className={`h-full w-2/5 animate-pulse rounded-full ${fillCls}`} />
-        )}
-      </div>
+      <AppProgressBar
+        aria-label={progress.fileName}
+        value={pct ?? undefined}
+        isIndeterminate={pct === null}
+        color={tone === 'incoming' ? 'success' : 'accent'}
+      />
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <span className="truncate font-mono tabular-nums text-[var(--text-muted)]">
           {showPeer && progress.peerDeviceName ? `→ ${progress.peerDeviceName} · ` : ''}
@@ -220,19 +216,13 @@ export function FileTransferView({
           <div className="flex items-center gap-2.5">
             <Upload className="h-4 w-4 text-[var(--accent)]" />
             <span className="text-[14px] font-semibold">双向文件传输</span>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                cfg.enabled
-                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                  : 'bg-slate-500/15 text-[var(--text-muted)]'
-              }`}
-            >
+            <AppChip color={cfg.enabled ? 'success' : 'default'}>
               {cfg.enabled ? '已开启' : '已暂停'}
-            </span>
+            </AppChip>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <GlassButton
+            <AppButton
               size="sm"
               material="tinted"
               disabled={!cfg.enabled}
@@ -242,17 +232,17 @@ export function FileTransferView({
               className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
             >
               选择文件发送
-            </GlassButton>
-            <GlassButton
+            </AppButton>
+            <AppButton
               size="sm"
               onClick={() => void onOpenDownloadDir().catch((e) => toast.error(String(e)))}
               icon={<FolderOpen />}
               iconPosition="start"
             >
               接收目录
-            </GlassButton>
+            </AppButton>
             {fileTransfer.items.length > 0 && (
-              <GlassButton
+              <AppButton
                 size="sm"
                 onClick={() =>
                   void onClearHistory()
@@ -263,20 +253,20 @@ export function FileTransferView({
                 iconPosition="start"
               >
                 清空记录
-              </GlassButton>
+              </AppButton>
             )}
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 pt-1 md:grid-cols-3">
-          <Switch
+          <AppSwitch
             size="sm"
             color="#007AFF"
             checked={cfg.enabled}
             onChange={(enabled) => void updateConfig({ enabled })}
             label="总开关"
           />
-          <Switch
+          <AppSwitch
             size="sm"
             color="#10B981"
             checked={cfg.autoOfferClipboardFiles}
@@ -286,7 +276,7 @@ export function FileTransferView({
             }
             label="复制文件推送待收卡片"
           />
-          <Switch
+          <AppSwitch
             size="sm"
             color="#5E5CE6"
             checked={fileTransfer.sendToInstalled}
@@ -302,7 +292,7 @@ export function FileTransferView({
               拖拽自动接收阈值（LAN/USB）
             </span>
             <div className="w-24">
-              <GlassInput
+              <AppInput
                 size="sm"
                 type="number"
                 min={1}
@@ -325,19 +315,19 @@ export function FileTransferView({
             >
               {fileTransfer.effectiveDownloadDir}
             </span>
-            <GlassButton
+            <AppButton
               size="sm"
               onClick={() => void onChooseDownloadDir().catch((e) => toast.error(String(e)))}
             >
               更改
-            </GlassButton>
+            </AppButton>
             {cfg.downloadDir.trim() !== '' && (
-              <GlassButton
+              <AppButton
                 size="sm"
                 onClick={() => void updateConfig({ downloadDir: '' })}
               >
                 默认
-              </GlassButton>
+              </AppButton>
             )}
           </div>
         </div>
@@ -489,7 +479,7 @@ export function FileTransferView({
                       !isActivelySending &&
                       (item.status === 'pending' || item.status === 'queued') &&
                       onlineDevices.length > 0 && (
-                        <GlassButton
+                        <AppButton
                           size="sm"
                           disabled={isBusy}
                           onClick={() =>
@@ -499,23 +489,23 @@ export function FileTransferView({
                           iconPosition="start"
                         >
                           推送
-                        </GlassButton>
+                        </AppButton>
                       )}
-                    <GlassButton
+                    <AppButton
                       size="sm"
                       disabled={isBusy}
                       aria-label="打开文件"
                       onClick={() => void runItemAction(item.id, () => onOpenItem(item.id))}
                       icon={<ExternalLink />}
                     />
-                    <GlassButton
+                    <AppButton
                       size="sm"
                       disabled={isBusy}
                       aria-label="打开所在文件夹"
                       onClick={() => void runItemAction(item.id, () => onRevealItem(item.id))}
                       icon={<FolderOpen />}
                     />
-                    <GlassButton
+                    <AppButton
                       size="sm"
                       disabled={isBusy}
                       aria-label="删除记录"
