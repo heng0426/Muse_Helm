@@ -14,12 +14,11 @@ import {
 } from 'lucide-react';
 import appIconUrl from '../../src-tauri/icons/128x128.png';
 import {
-  AppButtonGroup,
-  AppButtonGroupItem,
-  AppButtonGroupSeparator,
-  AppChip,
-  AppTabs,
-} from '@/components/ui';
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+  GlassButtonGroupSeparator,
+} from '@/components/liquid-glass/glass-button-group';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 
 export type NavTab = 'connect' | 'layout' | 'clipboard' | 'voice' | 'media' | 'settings';
 
@@ -78,28 +77,27 @@ export function TitleBar({
         >
           Muse Helm
         </span>
-        <AppChip
-          color={onlineCount > 0 ? 'success' : 'default'}
-          className="px-2 py-0.5 text-[11px]"
+        <span
+          data-tauri-drag-region
+          className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            onlineCount > 0
+              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+              : 'bg-slate-500/12 text-[var(--text-muted)]'
+          }`}
         >
           <span
-            data-tauri-drag-region
-            className="inline-flex items-center gap-1.5"
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                onlineCount > 0
-                  ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.65)]'
-                  : 'bg-slate-400'
-              }`}
-            />
-            {onlineCount > 0 ? `${onlineCount} 台在线` : '待连接'}
-          </span>
-        </AppChip>
+            className={`h-1.5 w-1.5 rounded-full ${
+              onlineCount > 0
+                ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.65)]'
+                : 'bg-slate-400'
+            }`}
+          />
+          {onlineCount > 0 ? `${onlineCount} 台在线` : '待连接'}
+        </span>
       </div>
 
       <div data-tauri-drag-region className="flex flex-1 items-center justify-center">
-        <AppTabs<NavTab>
+        <GlassTabs<NavTab>
           aria-label="主功能导航"
           size="sm"
           value={activeTab}
@@ -135,30 +133,30 @@ export function TitleBar({
       </div>
 
       <div className="flex shrink-0 items-center">
-        <AppButtonGroup size="sm" material="clear" heroVariant="tertiary" aria-label="窗口控制">
-          <AppButtonGroupItem
+        <GlassButtonGroup size="sm" material="clear" aria-label="窗口控制">
+          <GlassButtonGroupItem
             onClick={handleMinimize}
             aria-label="最小化"
             className="px-2.5"
           >
             <Minus />
-          </AppButtonGroupItem>
-          <AppButtonGroupItem
+          </GlassButtonGroupItem>
+          <GlassButtonGroupItem
             onClick={handleToggleMax}
             aria-label={maximized ? '还原窗口' : '最大化窗口'}
             className="px-2.5"
           >
             {maximized ? <Copy /> : <Square />}
-          </AppButtonGroupItem>
-          <AppButtonGroupSeparator />
-          <AppButtonGroupItem
+          </GlassButtonGroupItem>
+          <GlassButtonGroupSeparator />
+          <GlassButtonGroupItem
             onClick={handleClose}
             aria-label="隐藏到托盘或关闭"
             className="px-2.5 text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300"
           >
             <X />
-          </AppButtonGroupItem>
-        </AppButtonGroup>
+          </GlassButtonGroupItem>
+        </GlassButtonGroup>
       </div>
     </header>
   );

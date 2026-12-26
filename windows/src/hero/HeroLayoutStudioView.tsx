@@ -19,21 +19,26 @@ import {
   Undo2,
 } from 'lucide-react';
 import {
-  AppButton,
-  AppDialog,
-  AppDialogContent,
-  AppDialogFooter,
-  AppDialogTitle,
-  AppInput,
-  AppSelect,
-  AppSwitch,
-  AppTabs,
-  toast,
-  type SelectOption,
-} from '@/components/ui';
-import { MacroGroupsEditor } from '@/components/MacrosView';
+  Button,
+  Card,
+  Chip,
+  Input,
+  Kbd,
+  Label,
+  Modal,
+  ScrollShadow,
+  Separator,
+  Surface,
+  Switch,
+  Tabs,
+  TextField,
+  Tooltip,
+} from '@heroui/react';
+import { notify } from '@/lib/notify';
 import { PhoneCanvasStage } from '@/components/layout/PhoneCanvasStage';
-import { WidgetInspector } from '@/components/layout/WidgetInspector';
+import { HeroSelect, type HeroSelectOption } from './HeroSelect';
+import { HeroMacroGroupsEditor } from './HeroMacrosView';
+import { HeroWidgetInspector } from './HeroWidgetInspector';
 import {
   clonePageWithFreshIds,
   createBlankWorkspacePage,
@@ -52,7 +57,7 @@ import {
   type WorkspacePage,
 } from '@/types';
 
-interface LayoutStudioViewProps {
+interface HeroLayoutStudioViewProps {
   data: DashboardPayload;
   onRefreshState: () => Promise<void>;
 }
@@ -63,18 +68,20 @@ interface LayoutDraftState {
   autoSwitchPages: boolean;
 }
 
-const RATIO_PRESETS: SelectOption<string>[] = [
+const RATIO_PRESETS: HeroSelectOption<string>[] = [
   { value: 'auto', label: '跟随已连手机比例' },
   { value: '2.22', label: '20:9 直板机（小米 11）' },
   { value: '2.16', label: '19.5:9 全面屏' },
   { value: '1.60', label: '16:10 平板' },
 ];
 
-export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps) {
+export function HeroLayoutStudioView({
+  data,
+  onRefreshState,
+}: HeroLayoutStudioViewProps) {
   const [studioMode, setStudioMode] = useState<'canvas' | 'macros'>('canvas');
   const [macroEditFocusGroupId, setMacroEditFocusGroupId] = useState<string | undefined>();
 
-  // Build selectable target devices: online Android phones -> saved offline phones -> Default Template
   const deviceOptions = useMemo(() => {
     const map = new Map<
       string,
@@ -103,18 +110,16 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
         });
       }
     }
-    const phones = Array.from(map.values()).sort((a, b) => {
+    return Array.from(map.values()).sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-    return phones;
   }, [data.devices, data.config.deviceLayouts]);
 
   const [targetDeviceKey, setTargetDeviceKey] = useState<string>(
     () => deviceOptions[0]?.key || DEFAULT_TEMPLATE_KEY,
   );
 
-  // If currently selected phone was deleted, fall back cleanly
   useEffect(() => {
     if (
       targetDeviceKey !== DEFAULT_TEMPLATE_KEY &&
@@ -149,18 +154,16 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
   const [selectedWidgetId, setSelectedWidgetId] = useState<string | null>(null);
   const [orientation, setOrientation] = useState<CanvasOrientation>('portrait');
   const [ratioPreset, setRatioPreset] = useState<string>('auto');
-  const [previewDark, setPreviewDark] = useState<boolean>(
-    () => document.documentElement.classList.contains('dark'),
+  const [previewDark, setPreviewDark] = useState<boolean>(() =>
+    document.documentElement.classList.contains('dark'),
   );
   const [liveSync, setLiveSync] = useState<boolean>(true);
   const [followPreviewPage, setFollowPreviewPage] = useState<boolean>(true);
   const [dirtyPendingPush, setDirtyPendingPush] = useState<boolean>(false);
 
-  // Undo / Redo stacks (up to 40 steps)
   const [past, setPast] = useState<LayoutDraftState[]>([]);
   const [future, setFuture] = useState<LayoutDraftState[]>([]);
 
-  // Modals & auxiliary state
   const [addWidgetOpen, setAddWidgetOpen] = useState(false);
   const [newPageOpen, setNewPageOpen] = useState(false);
   const [newPageName, setNewPageName] = useState('');
@@ -173,7 +176,6 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
   const lastServerSigRef = useRef<string>('');
   const lastTargetRef = useRef<string>(targetDeviceKey);
 
-  // Sync draft when switching target device or receiving fresh server edits (e.g., from Android!)
   useEffect(() => {
     const sig = JSON.stringify(serverDraftForTarget);
     const switchedDevice = lastTargetRef.current !== targetDeviceKey;
@@ -254,7 +256,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
         setDirtyPendingPush(false);
         await onRefreshState();
       } catch (e) {
-        toast.error(`保存布局失败: ${String(e)}`);
+        notify.error(`保存布局失败: ${String(e)}`);
       }
     },
     [targetDeviceKey, followPreviewPage, selectedPageId, onRefreshState],
@@ -305,7 +307,6 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
     }
   }, [future, draft, liveSync, persistDraftNow, selectedPageId]);
 
-  // Global Ctrl+Z / Ctrl+Y shortcuts inside Canvas mode
   useEffect(() => {
     if (studioMode !== 'canvas') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -347,7 +348,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
     if (!currentPage || !currentCanvas) return;
     const slot = findFirstOpenSlot(currentCanvas, type, orientation);
     if (!slot) {
-      toast.error('当前画布已满，请先缩小或删除其他组件腾出空位');
+      notify.error('当前画布已满，请先缩小或删除其他组件腾出空位');
       return;
     }
     const meta = WIDGET_META_MAP[type];
@@ -369,7 +370,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
     handleUpdateCanvasWidgets([...currentCanvas.widgets, newWidget]);
     setSelectedWidgetId(newWidget.id);
     setAddWidgetOpen(false);
-    toast.success(`已添加「${meta.label}」`);
+    notify.success(`已添加「${meta.label}」`);
   };
 
   const handleDeleteWidget = (id: string) => {
@@ -392,7 +393,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
     setNewPageOpen(false);
     setNewPageName('');
     commitDraft(nextDraft, page.id);
-    toast.success(`已新建页面「${page.name}」`);
+    notify.success(`已新建页面「${page.name}」`);
   };
 
   const handleMovePage = (idx: number, dir: -1 | 1) => {
@@ -406,7 +407,7 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
 
   const handleDeletePage = (id: string) => {
     if (draft.pages.length <= 1) {
-      toast.info('至少需要保留 1 个页面');
+      notify.info('至少需要保留 1 个页面');
       return;
     }
     const nextPages = draft.pages.filter((p) => p.id !== id);
@@ -428,9 +429,9 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
       setCloneModalOpen(false);
       setDirtyPendingPush(false);
       await onRefreshState();
-      toast.success('已深拷贝布局，之后可独立调整互不影响');
+      notify.success('已深拷贝布局，之后可独立调整互不影响');
     } catch (e) {
-      toast.error(`复制布局失败: ${String(e)}`);
+      notify.error(`复制布局失败: ${String(e)}`);
     }
   };
 
@@ -446,9 +447,9 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
         pushToDevice: false,
       });
       await onRefreshState();
-      toast.success('已将此手机布局设为新设备默认模板');
+      notify.success('已将此手机布局设为新设备默认模板');
     } catch (e) {
-      toast.error(`设置默认模板失败: ${String(e)}`);
+      notify.error(`设置默认模板失败: ${String(e)}`);
     }
   };
 
@@ -460,54 +461,64 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
       });
       setDirtyPendingPush(false);
       await onRefreshState();
-      toast.success('已恢复出厂 5 套默认页面');
+      notify.success('已恢复出厂 5 套默认页面');
     } catch (e) {
-      toast.error(`重置失败: ${String(e)}`);
+      notify.error(`重置失败: ${String(e)}`);
     }
   };
 
-  const deviceSelectOptions: SelectOption<string>[] = [
+  const deviceSelectOptions: HeroSelectOption<string>[] = [
     ...deviceOptions.map((d) => ({
       value: d.key,
       label: `${d.name}${d.online ? ' · 在线' : ' · 离线'}${d.hasLayout ? '' : ' (默认)'}`,
-      dotClassName: d.online ? 'bg-emerald-500' : 'bg-slate-400',
+      dotClassName: d.online ? 'bg-success' : 'bg-muted/50',
     })),
     {
       value: DEFAULT_TEMPLATE_KEY,
       label: '新设备默认模板',
-      dotClassName: 'bg-indigo-500',
+      dotClassName: 'bg-accent',
     },
   ];
 
-  const cloneSourceOptions: SelectOption<string>[] = deviceSelectOptions.filter(
-    (o) => o.value !== targetDeviceKey,
-  );
+  const cloneSourceOptions = deviceSelectOptions.filter((o) => o.value !== targetDeviceKey);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
-      {/* Top Studio Header Bar: Device Target + Cross-Device Actions + Mode Switch */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <AppTabs<'canvas' | 'macros'>
-            aria-label="工作台视图切换"
-            size="sm"
-            value={studioMode}
-            onValueChange={setStudioMode}
-            highlightClassName="bg-white dark:bg-[#232B3B]"
-            options={[
-              { value: 'canvas', label: '画布预览与排布', icon: <LayoutGrid /> },
-              {
-                value: 'macros',
-                label: `共享按键组库 (${data.config.macroGroups.length})`,
-                icon: <Keyboard />,
-              },
-            ]}
-          />
+    <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
+      {/* Top Studio Control Strip */}
+      <Surface
+        variant="default"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2 shadow-surface"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs
+            selectedKey={studioMode}
+            onSelectionChange={(key) => {
+              if (key === 'canvas' || key === 'macros') setStudioMode(key);
+            }}
+            className="w-auto"
+          >
+            <Tabs.ListContainer>
+              <Tabs.List aria-label="工作台视图切换" className="p-0.5">
+                <Tabs.Tab id="canvas" className="h-7.5 gap-1.5 px-3 text-xs">
+                  <LayoutGrid className="size-3.5" />
+                  画布排布
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+                <Tabs.Tab id="macros" className="h-7.5 gap-1.5 px-3 text-xs">
+                  <Keyboard className="size-3.5" />
+                  按键组库 ({data.config.macroGroups.length})
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+              </Tabs.List>
+            </Tabs.ListContainer>
+          </Tabs>
 
           {studioMode === 'canvas' && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <>
+              <Separator orientation="vertical" className="h-5" />
+
               <div className="w-44">
-                <AppSelect
+                <HeroSelect
                   aria-label="选择目标手机"
                   value={targetDeviceKey}
                   onValueChange={setTargetDeviceKey}
@@ -516,83 +527,107 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
               </div>
 
               {cloneSourceOptions.length > 0 && (
-                <AppButton
-                  size="sm"
-                  onClick={() => {
-                    setCloneSourceKey(cloneSourceOptions[0].value);
-                    setCloneModalOpen(true);
-                  }}
-                  icon={<Copy />}
-                  iconPosition="start"
-                >
-                  复制其他手机
-                </AppButton>
+                <Tooltip>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      setCloneSourceKey(cloneSourceOptions[0].value);
+                      setCloneModalOpen(true);
+                    }}
+                    className="[&_svg]:size-3.5"
+                  >
+                    <Copy />
+                    复制自其他
+                  </Button>
+                  <Tooltip.Content>深拷贝其他设备的全套页面布局</Tooltip.Content>
+                </Tooltip>
               )}
 
               {targetDeviceKey !== DEFAULT_TEMPLATE_KEY && (
-                <AppButton
-                  size="sm"
-                  onClick={() => void handleSetAsDefaultTemplate()}
-                  icon={<BookmarkCheck />}
-                  iconPosition="start"
-                >
-                  设为默认模板
-                </AppButton>
+                <Tooltip>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => void handleSetAsDefaultTemplate()}
+                    className="[&_svg]:size-3.5"
+                  >
+                    <BookmarkCheck />
+                    设为默认
+                  </Button>
+                  <Tooltip.Content>将此手机布局保存为新设备默认模板</Tooltip.Content>
+                </Tooltip>
               )}
 
-              <AppButton
-                size="sm"
-                onClick={() => void handleResetFactory()}
-                icon={<RotateCcw />}
-                iconPosition="start"
-              >
-                恢复 5 套默认
-              </AppButton>
-            </div>
+              <Tooltip>
+                <Button
+                  isIconOnly
+                  size="sm"
+                  variant="tertiary"
+                  aria-label="恢复出厂 5 套默认页面"
+                  onPress={() => void handleResetFactory()}
+                  className="[&_svg]:size-3.5"
+                >
+                  <RotateCcw />
+                </Button>
+                <Tooltip.Content>恢复 5 套出厂默认页面</Tooltip.Content>
+              </Tooltip>
+            </>
           )}
         </div>
 
         {studioMode === 'canvas' && (
-          <div className="flex items-center gap-2.5">
-            <AppSwitch
+          <div className="flex items-center gap-3">
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={liveSync}
+              isSelected={liveSync}
               onChange={(checked) => {
                 setLiveSync(checked);
                 if (checked && dirtyPendingPush) {
                   void persistDraftNow(draft, true, selectedPageId);
                 }
               }}
-              label="实时同步"
-            />
+            >
+              <Switch.Content className="gap-2 text-xs">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                实时同步
+              </Switch.Content>
+            </Switch>
+
             {liveSync && targetDeviceKey !== DEFAULT_TEMPLATE_KEY && (
-              <AppSwitch
+              <Switch
                 size="sm"
-                color="#007AFF"
-                checked={followPreviewPage}
+                isSelected={followPreviewPage}
                 onChange={setFollowPreviewPage}
-                label="跟随预览页"
-              />
-            )}
-            {(!liveSync || dirtyPendingPush) && (
-              <AppButton
-                size="sm"
-                material="tinted"
-                onClick={() => void persistDraftNow(draft, true, selectedPageId)}
-                icon={<Send />}
-                iconPosition="start"
-                className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
               >
-                {dirtyPendingPush ? '推送改动' : '同步到手机'}
-              </AppButton>
+                <Switch.Content className="gap-2 text-xs">
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  跟随预览页
+                </Switch.Content>
+              </Switch>
+            )}
+
+            {(!liveSync || dirtyPendingPush) && (
+              <Button
+                size="sm"
+                variant="primary"
+                onPress={() => void persistDraftNow(draft, true, selectedPageId)}
+                className="[&_svg]:size-3.5"
+              >
+                <Send />
+                {dirtyPendingPush ? '推送改动' : '同步手机'}
+              </Button>
             )}
           </div>
         )}
-      </div>
+      </Surface>
 
       {studioMode === 'macros' ? (
-        <MacroGroupsEditor
+        <HeroMacroGroupsEditor
           macroGroups={data.config.macroGroups}
           initialGroupId={macroEditFocusGroupId}
           onSaveMacroGroups={async (groups: MacroGroup[]) => {
@@ -604,22 +639,25 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
           }}
         />
       ) : (
-        <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+        <div className="flex min-h-0 flex-1 gap-3.5 overflow-hidden">
           {/* Left Page Rail */}
-          <div className="flex min-h-0 w-48 shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3">
-            <div className="flex shrink-0 items-center justify-between">
-              <span className="text-[13px] font-semibold">页面列表 ({draft.pages.length})</span>
-              <AppButton
+          <Card className="flex min-h-0 w-48 shrink-0 flex-col gap-2.5 overflow-hidden p-3">
+            <div className="flex shrink-0 items-center justify-between gap-1.5">
+              <span className="text-[13px] font-semibold text-foreground">
+                页面 ({draft.pages.length})
+              </span>
+              <Button
                 size="sm"
-                onClick={() => setNewPageOpen(true)}
-                icon={<Plus />}
-                iconPosition="start"
+                variant="secondary"
+                onPress={() => setNewPageOpen(true)}
+                className="h-7 px-2 text-xs [&_svg]:size-3.5"
               >
+                <Plus />
                 新建
-              </AppButton>
+              </Button>
             </div>
 
-            <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
+            <ScrollShadow className="min-h-0 flex-1 space-y-1 pr-0.5">
               {draft.pages.map((p, idx) => {
                 const selected = p.id === currentPage?.id;
                 const count =
@@ -636,19 +674,20 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                         void persistDraftNow({ ...draft, activePageId: p.id }, true, p.id);
                       }
                     }}
-                    className={`group flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-[12.5px] transition ${
+                    className={`group flex cursor-pointer items-center justify-between gap-1 rounded-xl px-2.5 py-2 text-[12.5px] transition-colors ${
                       selected
-                        ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
-                        : 'hover:bg-black/5 dark:hover:bg-white/5'
+                        ? 'bg-accent-soft font-medium text-accent'
+                        : 'text-foreground/85 hover:bg-surface-secondary'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate">{p.name}</div>
-                      <div className="text-[10px] opacity-60">
+                      <div className="text-[10.5px] opacity-65">
                         {count} 组件
-                        {p.matchProcesses.length > 0 ? ` · 自动匹配` : ''}
+                        {p.matchProcesses.length > 0 ? ' · 自动匹配' : ''}
                       </div>
                     </div>
+
                     <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                       <button
                         type="button"
@@ -657,10 +696,10 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                           e.stopPropagation();
                           handleMovePage(idx, -1);
                         }}
-                        className="cursor-pointer rounded p-0.5 hover:bg-black/10 disabled:opacity-25 dark:hover:bg-white/10"
+                        className="cursor-pointer rounded p-0.5 hover:bg-default disabled:opacity-25"
                         aria-label="上移"
                       >
-                        <ArrowUp className="h-3 w-3" />
+                        <ArrowUp className="size-3" />
                       </button>
                       <button
                         type="button"
@@ -669,10 +708,10 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                           e.stopPropagation();
                           handleMovePage(idx, 1);
                         }}
-                        className="cursor-pointer rounded p-0.5 hover:bg-black/10 disabled:opacity-25 dark:hover:bg-white/10"
+                        className="cursor-pointer rounded p-0.5 hover:bg-default disabled:opacity-25"
                         aria-label="下移"
                       >
-                        <ArrowDown className="h-3 w-3" />
+                        <ArrowDown className="size-3" />
                       </button>
                       {draft.pages.length > 1 && (
                         <button
@@ -681,53 +720,68 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                             e.stopPropagation();
                             handleDeletePage(p.id);
                           }}
-                          className="cursor-pointer rounded p-0.5 text-rose-500 hover:bg-rose-500/15"
+                          className="cursor-pointer rounded p-0.5 text-danger hover:bg-danger/15"
                           aria-label="删除页面"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="size-3" />
                         </button>
                       )}
                     </div>
                   </div>
                 );
               })}
-            </div>
+            </ScrollShadow>
 
-            <div className="border-t border-[var(--hairline)] pt-2.5">
-              <AppSwitch
-                size="sm"
-                color="#007AFF"
-                checked={draft.autoSwitchPages}
-                onChange={(autoSwitchPages) =>
-                  commitDraft({ ...draft, autoSwitchPages }, currentPage?.id)
-                }
-                label="随前台窗口自动切页"
-              />
-            </div>
-          </div>
+            <Separator />
 
-          {/* Center Live Preview & Interactive Canvas */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3">
-            {/* Canvas Toolbar */}
-            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] pb-2">
-              <div className="flex items-center gap-1.5">
-                <AppTabs<CanvasOrientation>
-                  aria-label="预览画布方向"
-                  size="sm"
-                  value={orientation}
-                  onValueChange={(next) => {
-                    setOrientation(next);
-                    setSelectedWidgetId(null);
+            <Switch
+              size="sm"
+              isSelected={draft.autoSwitchPages}
+              onChange={(autoSwitchPages) =>
+                commitDraft({ ...draft, autoSwitchPages }, currentPage?.id)
+              }
+            >
+              <Switch.Content className="gap-2 text-[12px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                随前台窗口自动切页
+              </Switch.Content>
+            </Switch>
+          </Card>
+
+          {/* Center Interactive Phone Canvas */}
+          <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-3">
+            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 pb-2">
+              <div className="flex items-center gap-2">
+                <Tabs
+                  selectedKey={orientation}
+                  onSelectionChange={(key) => {
+                    if (key === 'portrait' || key === 'landscape') {
+                      setOrientation(key);
+                      setSelectedWidgetId(null);
+                    }
                   }}
-                  highlightClassName="bg-white dark:bg-[#232B3B]"
-                  options={[
-                    { value: 'portrait', label: '竖屏 4×10', icon: <Smartphone /> },
-                    { value: 'landscape', label: '横屏 12×6', icon: <Tablet className="rotate-90" /> },
-                  ]}
-                />
+                  className="w-auto"
+                >
+                  <Tabs.ListContainer>
+                    <Tabs.List aria-label="画布方向" className="p-0.5">
+                      <Tabs.Tab id="portrait" className="h-7 gap-1 px-2.5 text-xs">
+                        <Smartphone className="size-3.5" />
+                        竖屏 4×10
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                      <Tabs.Tab id="landscape" className="h-7 gap-1 px-2.5 text-xs">
+                        <Tablet className="size-3.5 rotate-90" />
+                        横屏 12×6
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                    </Tabs.List>
+                  </Tabs.ListContainer>
+                </Tabs>
 
                 <div className="w-40">
-                  <AppSelect
+                  <HeroSelect
                     aria-label="预览比例"
                     value={ratioPreset}
                     onValueChange={setRatioPreset}
@@ -735,41 +789,77 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                   />
                 </div>
 
-                <AppButton
-                  size="sm"
-                  onClick={() => setPreviewDark((d) => !d)}
-                  aria-label="切换手机预览深浅主题"
-                  icon={previewDark ? <Sun /> : <Moon />}
-                />
+                <Tooltip>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="secondary"
+                    aria-label="切换预览深浅主题"
+                    onPress={() => setPreviewDark((d) => !d)}
+                    className="[&_svg]:size-3.5"
+                  >
+                    {previewDark ? <Sun /> : <Moon />}
+                  </Button>
+                  <Tooltip.Content>
+                    {previewDark ? '预览浅色手机主题' : '预览深色手机主题'}
+                  </Tooltip.Content>
+                </Tooltip>
               </div>
 
               <div className="flex items-center gap-1.5">
-                <AppButton
+                <Tooltip>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={past.length === 0}
+                    aria-label="撤销"
+                    onPress={handleUndo}
+                    className="[&_svg]:size-3.5"
+                  >
+                    <Undo2 />
+                  </Button>
+                  <Tooltip.Content className="flex items-center gap-1.5">
+                    <span>撤销</span>
+                    <Kbd>
+                      <Kbd.Content>Ctrl+Z</Kbd.Content>
+                    </Kbd>
+                  </Tooltip.Content>
+                </Tooltip>
+
+                <Tooltip>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={future.length === 0}
+                    aria-label="重做"
+                    onPress={handleRedo}
+                    className="[&_svg]:size-3.5"
+                  >
+                    <Redo2 />
+                  </Button>
+                  <Tooltip.Content className="flex items-center gap-1.5">
+                    <span>重做</span>
+                    <Kbd>
+                      <Kbd.Content>Ctrl+Y</Kbd.Content>
+                    </Kbd>
+                  </Tooltip.Content>
+                </Tooltip>
+
+                <Button
                   size="sm"
-                  disabled={past.length === 0}
-                  onClick={handleUndo}
-                  aria-label="撤销 (Ctrl+Z)"
-                  icon={<Undo2 />}
-                />
-                <AppButton
-                  size="sm"
-                  disabled={future.length === 0}
-                  onClick={handleRedo}
-                  aria-label="重做 (Ctrl+Y)"
-                  icon={<Redo2 />}
-                />
-                <AppButton
-                  size="sm"
-                  material="tinted"
-                  onClick={() => setAddWidgetOpen(true)}
-                  icon={<Plus />}
-                  iconPosition="start"
-                  className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+                  variant="primary"
+                  onPress={() => setAddWidgetOpen(true)}
+                  className="[&_svg]:size-3.5"
                 >
+                  <Plus />
                   添加组件
-                </AppButton>
+                </Button>
               </div>
             </div>
+
+            <Separator />
 
             {currentPage && (
               <PhoneCanvasStage
@@ -793,11 +883,11 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
                 onDeleteWidget={handleDeleteWidget}
               />
             )}
-          </div>
+          </Card>
 
           {/* Right Inspector */}
           {currentPage && (
-            <WidgetInspector
+            <HeroWidgetInspector
               page={currentPage}
               pages={draft.pages}
               orientation={orientation}
@@ -822,137 +912,146 @@ export function LayoutStudioView({ data, onRefreshState }: LayoutStudioViewProps
         </div>
       )}
 
-      {/* Add Widget Dialog (11 Adaptive Widgets) */}
-      <AppDialog open={addWidgetOpen} onOpenChange={setAddWidgetOpen}>
-        <AppDialogContent className="w-[min(42rem,calc(100%-2rem))]!">
-          <AppDialogTitle>添加功能组件（{orientation === 'portrait' ? '竖屏 4×10' : '横屏 12×6'}）</AppDialogTitle>
-          <div className="grid max-h-[60vh] grid-cols-2 gap-2.5 overflow-y-auto py-1 pr-1">
-            {WIDGET_CATALOG.map((meta) => {
-              const [defW, defH] =
-                orientation === 'landscape' ? meta.defaultLandscape : meta.defaultPortrait;
-              const [minW, minH] =
-                orientation === 'landscape' ? meta.minLandscape : meta.minPortrait;
-              const canFit = currentCanvas
-                ? Boolean(findFirstOpenSlot(currentCanvas, meta.type, orientation))
-                : false;
-              return (
-                <button
-                  key={meta.type}
-                  type="button"
-                  disabled={!canFit}
-                  onClick={() => handleAddWidget(meta.type)}
-                  className="flex cursor-pointer flex-col items-start gap-1 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3 text-left transition hover:border-[#007AFF]/60 hover:bg-[var(--accent-soft)]/50 disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold">{meta.label}</span>
-                    <span className="rounded-full bg-black/5 px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)] dark:bg-white/10">
-                      推荐 {defW}×{defH} · 最小 {minW}×{minH}
-                    </span>
-                  </div>
-                  <p className="text-[11.5px] leading-snug text-[var(--text-muted)]">
-                    {meta.description}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-          <AppDialogFooter>
-            <AppButton size="md" material="clear" onClick={() => setAddWidgetOpen(false)}>
-              关闭
-            </AppButton>
-          </AppDialogFooter>
-        </AppDialogContent>
-      </AppDialog>
+      {/* Add Widget Modal */}
+      <Modal.Backdrop isOpen={addWidgetOpen} onOpenChange={setAddWidgetOpen} variant="blur">
+        <Modal.Container placement="center" scroll="inside">
+          <Modal.Dialog className="w-[min(42rem,calc(100vw-2rem))] max-w-none">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Heading>
+                添加功能组件（{orientation === 'portrait' ? '竖屏 4×10' : '横屏 12×6'}）
+              </Modal.Heading>
+            </Modal.Header>
+            <Modal.Body>
+              <div className="grid max-h-[58vh] grid-cols-2 gap-2.5 overflow-y-auto pr-1">
+                {WIDGET_CATALOG.map((meta) => {
+                  const [defW, defH] =
+                    orientation === 'landscape' ? meta.defaultLandscape : meta.defaultPortrait;
+                  const [minW, minH] =
+                    orientation === 'landscape' ? meta.minLandscape : meta.minPortrait;
+                  const canFit = currentCanvas
+                    ? Boolean(findFirstOpenSlot(currentCanvas, meta.type, orientation))
+                    : false;
+                  return (
+                    <button
+                      key={meta.type}
+                      type="button"
+                      disabled={!canFit}
+                      onClick={() => handleAddWidget(meta.type)}
+                      className="flex cursor-pointer flex-col items-start gap-1.5 rounded-2xl border border-border bg-surface-secondary/70 p-3.5 text-left transition-colors hover:border-accent/55 hover:bg-accent-soft/50 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-foreground">
+                          {meta.label}
+                        </span>
+                        <Chip size="sm" variant="soft" color="default" className="font-mono text-[10px]">
+                          {defW}×{defH} (最小 {minW}×{minH})
+                        </Chip>
+                      </div>
+                      <p className="text-xs leading-snug text-muted">{meta.description}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onPress={() => setAddWidgetOpen(false)}>
+                关闭
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
 
-      {/* New Page From Template Dialog */}
-      <AppDialog
-        open={newPageOpen}
+      {/* New Page Modal */}
+      <Modal.Backdrop
+        isOpen={newPageOpen}
         onOpenChange={(o) => {
           setNewPageOpen(o);
           if (!o) setNewPageName('');
         }}
+        variant="blur"
       >
-        <AppDialogContent className="w-[min(36rem,calc(100%-2rem))]!">
-          <AppDialogTitle>新建页面</AppDialogTitle>
-          <div className="space-y-3 py-1">
-            <div>
-              <div className="mb-1 text-[12px] text-[var(--text-muted)]">页面名称（可选）</div>
-              <AppInput
-                size="sm"
-                clearable={false}
-                value={newPageName}
-                onValueChange={setNewPageName}
-                placeholder="留空则沿用模板名，如：剪辑工作台"
-                className="w-full"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleCreatePageFromTemplate(null)}
-                className="flex cursor-pointer flex-col items-start rounded-2xl border border-dashed border-[#007AFF]/50 p-3 text-left transition hover:bg-[var(--accent-soft)]/45"
-              >
-                <span className="text-[13px] font-semibold text-[var(--accent)]">空白画布</span>
-                <span className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                  从零自由摆放竖屏与横屏组件
-                </span>
-              </button>
-              {templates.map((tpl) => (
+        <Modal.Container placement="center" scroll="inside">
+          <Modal.Dialog className="w-[min(36rem,calc(100vw-2rem))] max-w-none">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Heading>新建页面</Modal.Heading>
+            </Modal.Header>
+            <Modal.Body className="space-y-4">
+              <TextField fullWidth variant="secondary" value={newPageName} onChange={setNewPageName}>
+                <Label className="text-xs text-muted">页面名称（可选）</Label>
+                <Input variant="secondary" placeholder="留空则沿用模板名，如：剪辑工作台" className="h-9 text-[13px]" />
+              </TextField>
+
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
-                  key={tpl.id}
                   type="button"
-                  onClick={() => handleCreatePageFromTemplate(tpl)}
-                  className="flex cursor-pointer flex-col items-start rounded-2xl border border-[var(--hairline)] p-3 text-left transition hover:border-[#007AFF]/50 hover:bg-[var(--accent-soft)]/45"
+                  onClick={() => handleCreatePageFromTemplate(null)}
+                  className="flex cursor-pointer flex-col items-start rounded-2xl border border-dashed border-accent/55 bg-accent-soft/35 p-3.5 text-left transition-colors hover:bg-accent-soft/65"
                 >
-                  <span className="text-[13px] font-semibold">{tpl.name}</span>
-                  <span className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                    竖屏 {tpl.portrait.widgets.length} 组件 · 横屏 {tpl.landscape.widgets.length} 组件
+                  <span className="text-[13px] font-semibold text-accent">空白画布</span>
+                  <span className="mt-0.5 text-xs text-muted">
+                    从零自由摆放竖屏与横屏组件
                   </span>
                 </button>
-              ))}
-            </div>
-          </div>
-          <AppDialogFooter>
-            <AppButton size="md" material="clear" onClick={() => setNewPageOpen(false)}>
-              取消
-            </AppButton>
-          </AppDialogFooter>
-        </AppDialogContent>
-      </AppDialog>
+                {templates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => handleCreatePageFromTemplate(tpl)}
+                    className="flex cursor-pointer flex-col items-start rounded-2xl border border-border bg-surface-secondary/70 p-3.5 text-left transition-colors hover:border-accent/50 hover:bg-accent-soft/45"
+                  >
+                    <span className="text-[13px] font-semibold text-foreground">{tpl.name}</span>
+                    <span className="mt-0.5 text-xs text-muted">
+                      竖屏 {tpl.portrait.widgets.length} 组件 · 横屏 {tpl.landscape.widgets.length} 组件
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onPress={() => setNewPageOpen(false)}>
+                取消
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
 
-      {/* Clone From Another Phone Dialog */}
-      <AppDialog open={cloneModalOpen} onOpenChange={setCloneModalOpen}>
-        <AppDialogContent className="w-[min(28rem,calc(100%-2rem))]!">
-          <AppDialogTitle>从其他手机复制布局</AppDialogTitle>
-          <div className="space-y-3 py-1">
-            <p className="text-[12px] text-[var(--text-muted)]">
-              深拷贝选定来源的全部页面与横竖屏排布到当前目标设备，复制完成后双方依然完全独立。
-            </p>
-            <div>
-              <div className="mb-1 text-[12px] text-[var(--text-muted)]">选择复制来源</div>
-              <AppSelect
-                aria-label="选择复制来源"
-                value={cloneSourceKey}
-                onValueChange={setCloneSourceKey}
-                options={cloneSourceOptions}
-              />
-            </div>
-          </div>
-          <AppDialogFooter>
-            <AppButton size="md" material="clear" onClick={() => setCloneModalOpen(false)}>
-              取消
-            </AppButton>
-            <AppButton
-              size="md"
-              material="tinted"
-              onClick={() => void handleCloneFromDevice()}
-              className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-            >
-              确认复制覆盖
-            </AppButton>
-          </AppDialogFooter>
-        </AppDialogContent>
-      </AppDialog>
+      {/* Clone From Another Device Modal */}
+      <Modal.Backdrop isOpen={cloneModalOpen} onOpenChange={setCloneModalOpen} variant="blur">
+        <Modal.Container placement="center">
+          <Modal.Dialog className="w-[min(28rem,calc(100vw-2rem))] max-w-none">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Heading>从其他手机复制布局</Modal.Heading>
+            </Modal.Header>
+            <Modal.Body className="space-y-3.5">
+              <p className="text-xs leading-relaxed text-muted">
+                深拷贝选定来源的全部页面与横竖屏排布到当前目标设备，复制完成后双方依然完全独立。
+              </p>
+              <div className="space-y-1.5">
+                <Label className="block text-xs text-muted">选择复制来源</Label>
+                <HeroSelect
+                  aria-label="选择复制来源"
+                  value={cloneSourceKey}
+                  onValueChange={setCloneSourceKey}
+                  options={cloneSourceOptions}
+                />
+              </div>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onPress={() => setCloneModalOpen(false)}>
+                取消
+              </Button>
+              <Button variant="primary" onPress={() => void handleCloneFromDevice()}>
+                确认复制覆盖
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
     </div>
   );
 }

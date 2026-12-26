@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import {
-  AppButton,
-  AppInput,
-  AppSelect,
-  AppSwitch,
-  type SelectOption,
-} from '@/components/ui';
-import { ProcessMatcherBar } from '@/components/ProcessMatcherBar';
-import {
-  BUTTON_COLOR_OPTIONS,
-  ButtonEditorDialog,
-} from '@/components/MacrosView';
+  Button,
+  Card,
+  Input,
+  Label,
+  Separator,
+  Surface,
+  Switch,
+  TextField,
+  Tooltip,
+} from '@heroui/react';
+import { HeroSelect, type HeroSelectOption } from './HeroSelect';
+import { HeroProcessMatcherBar } from './HeroProcessMatcherBar';
+import { HERO_BUTTON_COLOR_OPTIONS, HeroButtonEditorDialog } from './HeroMacrosView';
 import {
   createInlineDefaultButton,
   CURSOR_KEY_OPTIONS,
@@ -29,7 +31,7 @@ import type {
   WorkspacePage,
 } from '@/types';
 
-interface WidgetInspectorProps {
+interface HeroWidgetInspectorProps {
   page: WorkspacePage;
   pages: WorkspacePage[];
   orientation: CanvasOrientation;
@@ -43,7 +45,7 @@ interface WidgetInspectorProps {
   onJumpEditMacroGroup: (groupId: string) => void;
 }
 
-export function WidgetInspector({
+export function HeroWidgetInspector({
   page,
   pages,
   orientation,
@@ -55,42 +57,42 @@ export function WidgetInspector({
   onDeleteWidget,
   onOpenAddWidget,
   onJumpEditMacroGroup,
-}: WidgetInspectorProps) {
+}: HeroWidgetInspectorProps) {
   const [editingInlineBtn, setEditingInlineBtn] = useState<CustomButton | null>(null);
   const canvas: PageCanvas = orientation === 'landscape' ? page.landscape : page.portrait;
 
   if (!selectedWidget) {
     return (
-      <div className="scroll-stable flex min-h-0 w-[268px] shrink-0 flex-col gap-3 overflow-x-hidden overflow-y-auto rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
-        <div className="flex items-center justify-between border-b border-[var(--hairline)] pb-2.5">
-          <span className="text-[13px] font-semibold">页面属性</span>
-          <AppButton
+      <Card className="scroll-stable flex min-h-0 w-[272px] shrink-0 flex-col gap-3.5 overflow-x-hidden overflow-y-auto p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[13.5px] font-semibold text-foreground">页面属性</span>
+          <Button
             size="sm"
-            material="tinted"
-            onClick={onOpenAddWidget}
-            icon={<Plus />}
-            iconPosition="start"
-            className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+            variant="primary"
+            onPress={onOpenAddWidget}
+            className="h-7.5 px-2.5 text-xs [&_svg]:size-3.5"
           >
+            <Plus />
             添加组件
-          </AppButton>
+          </Button>
         </div>
 
-        <div className="space-y-3">
-          <div>
-            <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">页面名称</div>
-            <AppInput
-              size="sm"
-              clearable={false}
-              value={page.name}
-              onValueChange={(name) => onUpdatePage({ name })}
-              className="w-full"
-            />
-          </div>
+        <Separator />
 
-          <div>
-            <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">页面图标</div>
-            <AppSelect
+        <div className="space-y-3.5">
+          <TextField
+            fullWidth
+            variant="secondary"
+            value={page.name}
+            onChange={(name) => onUpdatePage({ name })}
+          >
+            <Label className="text-xs text-muted">页面名称</Label>
+            <Input variant="secondary" className="h-8.5 text-[12.5px]" />
+          </TextField>
+
+          <div className="space-y-1.5">
+            <Label className="block text-xs text-muted">页面图标</Label>
+            <HeroSelect
               aria-label="页面图标"
               value={page.icon}
               onValueChange={(icon) => onUpdatePage({ icon })}
@@ -98,35 +100,46 @@ export function WidgetInspector({
             />
           </div>
 
-          <div>
-            <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">
-              前台软件自动切到此页
-            </div>
-            <ProcessMatcherBar
+          <div className="space-y-1.5">
+            <Label className="block text-xs text-muted">前台软件自动切到此页</Label>
+            <HeroProcessMatcherBar
               compact
               processes={page.matchProcesses}
               onChange={(matchProcesses) => onUpdatePage({ matchProcesses })}
             />
           </div>
 
-          <div className="space-y-2.5 border-t border-[var(--hairline)] pt-2.5">
-            <AppSwitch
+          <Separator />
+
+          <div className="space-y-3">
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={page.lockAutoLeave}
+              isSelected={page.lockAutoLeave}
               onChange={(lockAutoLeave) => onUpdatePage({ lockAutoLeave })}
-              label="防自动切走（专心页锁）"
-            />
-            <AppSwitch
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                防自动切走（专心页锁）
+              </Switch.Content>
+            </Switch>
+
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={page.immersive}
+              isSelected={page.immersive}
               onChange={(immersive) => onUpdatePage({ immersive })}
-              label="沉浸大屏（折叠顶/底栏）"
-            />
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                沉浸大屏（折叠顶/底栏）
+              </Switch.Content>
+            </Switch>
           </div>
         </div>
-      </div>
+      </Card>
     );
   }
 
@@ -148,9 +161,7 @@ export function WidgetInspector({
       nextRect.y = Math.max(0, canvas.rows - nextRect.h);
     }
     const resolved = resolveWidgetPlacement(canvas, selectedWidget.id, nextRect);
-    if (resolved) {
-      onUpdateCanvas(resolved);
-    }
+    if (resolved) onUpdateCanvas(resolved);
   };
 
   const patchConfig = (patch: Record<string, unknown>) => {
@@ -160,43 +171,52 @@ export function WidgetInspector({
     }));
   };
 
-  const groupOptions: SelectOption<string>[] = macroGroups.map((g) => ({
+  const groupOptions: HeroSelectOption<string>[] = macroGroups.map((g) => ({
     value: g.id,
     label: `${g.name} (${g.buttons.length})`,
   }));
 
-  const pageOptions: SelectOption<string>[] = pages.map((p) => ({
+  const pageOptions: HeroSelectOption<string>[] = pages.map((p) => ({
     value: p.id,
     label: p.name,
   }));
 
   const selectedRefGroup =
     macroGroups.find((g) => g.id === cfg.groupId) || macroGroups[0];
-  const buttonOptions: SelectOption<string>[] = (selectedRefGroup?.buttons || []).map(
+  const buttonOptions: HeroSelectOption<string>[] = (selectedRefGroup?.buttons || []).map(
     (b) => ({ value: b.id, label: b.label }),
   );
 
   return (
-    <div className="scroll-stable flex min-h-0 w-[268px] shrink-0 flex-col gap-3 overflow-x-hidden overflow-y-auto rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
-      <div className="flex items-center justify-between border-b border-[var(--hairline)] pb-2.5">
+    <Card className="scroll-stable flex min-h-0 w-[272px] shrink-0 flex-col gap-3.5 overflow-x-hidden overflow-y-auto p-3.5">
+      <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="truncate text-[13px] font-semibold">{meta.label}</div>
-          <div className="text-[10.5px] font-mono text-[var(--text-muted)]">
+          <div className="truncate text-[13.5px] font-semibold text-foreground">
+            {meta.label}
+          </div>
+          <div className="font-mono text-[11px] text-muted tabular-nums">
             ({selectedWidget.x},{selectedWidget.y}) · {selectedWidget.w}×{selectedWidget.h}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => onDeleteWidget(selectedWidget.id)}
-          aria-label="删除组件"
-          className="cursor-pointer rounded-lg p-1.5 text-rose-500 hover:bg-rose-500/12"
-        >
-          <Trash2 className="h-4 w-4" />
-        </button>
+        <Tooltip>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="danger-soft"
+            aria-label="删除组件"
+            onPress={() => onDeleteWidget(selectedWidget.id)}
+            className="size-7.5 min-w-7.5 [&_svg]:size-3.5"
+          >
+            <Trash2 />
+          </Button>
+          <Tooltip.Content>删除组件</Tooltip.Content>
+        </Tooltip>
       </div>
 
+      <Separator />
+
       {/* Geometry Controls */}
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         <div className="grid grid-cols-2 gap-2">
           {(
             [
@@ -206,35 +226,35 @@ export function WidgetInspector({
               ['h', '高 H', minH, canvas.rows],
             ] as const
           ).map(([key, label, min, max]) => (
-            <div key={key} className="rounded-xl border border-[var(--hairline)] px-2 py-1.5">
-              <div className="text-[10px] text-[var(--text-muted)]">{label}</div>
+            <Surface key={key} variant="secondary" className="rounded-xl px-2.5 py-2">
+              <div className="text-[10.5px] text-muted">{label}</div>
               <div className="mt-1 flex items-center justify-between gap-1">
                 <button
                   type="button"
                   disabled={selectedWidget[key] <= min}
                   onClick={() => updateRect({ [key]: selectedWidget[key] - 1 })}
-                  className="h-5 w-5 cursor-pointer rounded-md bg-black/5 text-[12px] font-bold disabled:opacity-30 dark:bg-white/10"
+                  className="flex size-5.5 cursor-pointer items-center justify-center rounded-md bg-surface text-xs font-bold text-foreground transition-colors hover:bg-default disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   -
                 </button>
-                <span className="font-mono text-[12px] font-semibold tabular-nums">
+                <span className="font-mono text-xs font-semibold text-foreground tabular-nums">
                   {selectedWidget[key]}
                 </span>
                 <button
                   type="button"
                   disabled={selectedWidget[key] >= max}
                   onClick={() => updateRect({ [key]: selectedWidget[key] + 1 })}
-                  className="h-5 w-5 cursor-pointer rounded-md bg-black/5 text-[12px] font-bold disabled:opacity-30 dark:bg-white/10"
+                  className="flex size-5.5 cursor-pointer items-center justify-center rounded-md bg-surface text-xs font-bold text-foreground transition-colors hover:bg-default disabled:cursor-not-allowed disabled:opacity-30"
                 >
                   +
                 </button>
               </div>
-            </div>
+            </Surface>
           ))}
         </div>
 
         {/* Quick Size Presets */}
-        <div className="flex flex-wrap gap-1.5">
+        <div className="grid grid-cols-4 gap-1.5">
           {[
             { label: '最小', w: minW, h: minH },
             { label: '满宽', w: canvas.cols, h: selectedWidget.h },
@@ -249,39 +269,44 @@ export function WidgetInspector({
             };
             const enabled = Boolean(resolveWidgetPlacement(canvas, selectedWidget.id, candidate));
             return (
-              <button
+              <Button
                 key={preset.label}
-                type="button"
-                disabled={!enabled}
-                onClick={() => updateRect(candidate)}
-                className="cursor-pointer rounded-lg border border-[var(--hairline)] px-2 py-1 text-[11px] font-medium hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/8"
+                size="sm"
+                variant="secondary"
+                isDisabled={!enabled}
+                onPress={() => updateRect(candidate)}
+                className="h-7 min-w-0 px-1.5 text-[11px]"
               >
                 {preset.label}
-              </button>
+              </Button>
             );
           })}
         </div>
       </div>
 
+      <Separator />
+
       {/* Widget-Specific Config */}
-      <div className="space-y-3 border-t border-[var(--hairline)] pt-3">
+      <div className="space-y-3.5">
         {selectedWidget.type === 'macro_grid' && (
           <>
-            <div>
-              <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">绑定共享按键组</div>
-              <AppSelect
+            <div className="space-y-1.5">
+              <Label className="block text-xs text-muted">绑定共享按键组</Label>
+              <HeroSelect
                 aria-label="绑定按键组"
                 value={String(cfg.groupId || macroGroups[0]?.id || '')}
                 onValueChange={(groupId) => patchConfig({ groupId })}
                 options={groupOptions}
               />
             </div>
-            <div>
-              <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">列数</div>
-              <AppSelect
+            <div className="space-y-1.5">
+              <Label className="block text-xs text-muted">列数</Label>
+              <HeroSelect
                 aria-label="列数"
                 value={String(cfg.columns ?? 'auto')}
-                onValueChange={(v) => patchConfig({ columns: v === 'auto' ? 'auto' : Number(v) })}
+                onValueChange={(v) =>
+                  patchConfig({ columns: v === 'auto' ? 'auto' : Number(v) })
+                }
                 options={[
                   { value: 'auto', label: '自适应列数' },
                   { value: '1', label: '1 列' },
@@ -291,32 +316,38 @@ export function WidgetInspector({
                 ]}
               />
             </div>
-            <AppSwitch
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={Boolean(cfg.showHeader)}
+              isSelected={Boolean(cfg.showHeader)}
               onChange={(showHeader) => patchConfig({ showHeader })}
-              label="显示按键组标题栏"
-            />
-            <AppButton
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                显示按键组标题栏
+              </Switch.Content>
+            </Switch>
+            <Button
               size="sm"
-              onClick={() =>
+              variant="secondary"
+              fullWidth
+              onPress={() =>
                 onJumpEditMacroGroup(String(cfg.groupId || macroGroups[0]?.id || ''))
               }
-              icon={<Pencil />}
-              iconPosition="start"
-              className="w-full"
+              className="[&_svg]:size-3.5"
             >
+              <Pencil />
               编辑该按键组内容
-            </AppButton>
+            </Button>
           </>
         )}
 
         {selectedWidget.type === 'single_macro' && (
           <>
-            <div>
-              <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">按键来源</div>
-              <AppSelect
+            <div className="space-y-1.5">
+              <Label className="block text-xs text-muted">按键来源</Label>
+              <HeroSelect
                 aria-label="按键来源"
                 value={String(cfg.source || 'ref')}
                 onValueChange={(source) => {
@@ -344,25 +375,25 @@ export function WidgetInspector({
             </div>
 
             {cfg.source === 'inline' ? (
-              <AppButton
+              <Button
                 size="sm"
-                material="tinted"
-                onClick={() =>
+                variant="primary"
+                fullWidth
+                onPress={() =>
                   setEditingInlineBtn(
                     (cfg.button as CustomButton) || createInlineDefaultButton(),
                   )
                 }
-                icon={<Pencil />}
-                iconPosition="start"
-                className="w-full bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+                className="[&_svg]:size-3.5"
               >
+                <Pencil />
                 配置独立按键动作
-              </AppButton>
+              </Button>
             ) : (
               <>
-                <div>
-                  <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">所属按键组</div>
-                  <AppSelect
+                <div className="space-y-1.5">
+                  <Label className="block text-xs text-muted">所属按键组</Label>
+                  <HeroSelect
                     aria-label="所属按键组"
                     value={String(cfg.groupId || selectedRefGroup?.id || '')}
                     onValueChange={(groupId) => {
@@ -376,9 +407,9 @@ export function WidgetInspector({
                   />
                 </div>
                 {buttonOptions.length > 0 && (
-                  <div>
-                    <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">目标按键</div>
-                    <AppSelect
+                  <div className="space-y-1.5">
+                    <Label className="block text-xs text-muted">目标按键</Label>
+                    <HeroSelect
                       aria-label="目标按键"
                       value={String(cfg.buttonId || buttonOptions[0]?.value || '')}
                       onValueChange={(buttonId) => patchConfig({ buttonId })}
@@ -392,29 +423,39 @@ export function WidgetInspector({
         )}
 
         {selectedWidget.type === 'voice_pad' && (
-          <>
-            <AppSwitch
+          <div className="space-y-3">
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={Boolean(cfg.showHistory)}
+              isSelected={Boolean(cfg.showHistory)}
               onChange={(showHistory) => patchConfig({ showHistory })}
-              label="强制展示最近识别历史"
-            />
-            <AppSwitch
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                强制展示最近识别历史
+              </Switch.Content>
+            </Switch>
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={cfg.showControls !== false}
+              isSelected={cfg.showControls !== false}
               onChange={(showControls) => patchConfig({ showControls })}
-              label="显示回车 / 草稿 / 输入法开关"
-            />
-          </>
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                显示回车 / 草稿 / 输入法开关
+              </Switch.Content>
+            </Switch>
+          </div>
         )}
 
         {selectedWidget.type === 'trackpad' && (
           <>
-            <div>
-              <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">默认模式</div>
-              <AppSelect
+            <div className="space-y-1.5">
+              <Label className="block text-xs text-muted">默认模式</Label>
+              <HeroSelect
                 aria-label="触控板默认模式"
                 value={String(cfg.defaultMode || 'cursor')}
                 onValueChange={(defaultMode) => patchConfig({ defaultMode })}
@@ -424,19 +465,24 @@ export function WidgetInspector({
                 ]}
               />
             </div>
-            <AppSwitch
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={cfg.showBottomKeys !== false}
+              isSelected={cfg.showBottomKeys !== false}
               onChange={(showBottomKeys) => patchConfig({ showBottomKeys })}
-              label="显示底部实体左/右键条"
-            />
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                显示底部实体左/右键条
+              </Switch.Content>
+            </Switch>
           </>
         )}
 
         {selectedWidget.type === 'cursor_bar' && (
-          <div>
-            <div className="mb-1.5 text-[11.5px] text-[var(--text-muted)]">启用的编辑键</div>
+          <div className="space-y-2">
+            <Label className="block text-xs text-muted">启用的编辑键</Label>
             <div className="flex flex-wrap gap-1.5">
               {CURSOR_KEY_OPTIONS.map((opt) => {
                 const current = Array.isArray(cfg.keys)
@@ -444,10 +490,11 @@ export function WidgetInspector({
                   : ['backspace', 'delete_word', 'enter', 'undo', 'select_all'];
                 const active = current.includes(opt.id);
                 return (
-                  <button
+                  <Button
                     key={opt.id}
-                    type="button"
-                    onClick={() => {
+                    size="sm"
+                    variant={active ? 'primary' : 'secondary'}
+                    onPress={() => {
                       const next = active
                         ? current.length > 1
                           ? current.filter((k) => k !== opt.id)
@@ -455,14 +502,10 @@ export function WidgetInspector({
                         : [...current, opt.id];
                       patchConfig({ keys: next });
                     }}
-                    className={`cursor-pointer rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
-                      active
-                        ? 'bg-[#007AFF] text-white'
-                        : 'border border-[var(--hairline)] hover:bg-black/5 dark:hover:bg-white/8'
-                    }`}
+                    className="h-7 px-2.5 text-[11px]"
                   >
                     {opt.label}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -470,19 +513,24 @@ export function WidgetInspector({
         )}
 
         {selectedWidget.type === 'media_player' && (
-          <AppSwitch
+          <Switch
             size="sm"
-            color="#007AFF"
-            checked={cfg.showSourcePills !== false}
+            isSelected={cfg.showSourcePills !== false}
             onChange={(showSourcePills) => patchConfig({ showSourcePills })}
-            label="显示多源媒体切换胶囊"
-          />
+          >
+            <Switch.Content className="gap-2.5 text-[12.5px]">
+              <Switch.Control>
+                <Switch.Thumb />
+              </Switch.Control>
+              显示多源媒体切换胶囊
+            </Switch.Content>
+          </Switch>
         )}
 
         {selectedWidget.type === 'master_volume' && (
-          <div>
-            <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">推子方向</div>
-            <AppSelect
+          <div className="space-y-1.5">
+            <Label className="block text-xs text-muted">推子方向</Label>
+            <HeroSelect
               aria-label="推子方向"
               value={String(cfg.orientation || 'auto')}
               onValueChange={(o) => patchConfig({ orientation: o })}
@@ -496,60 +544,68 @@ export function WidgetInspector({
         )}
 
         {selectedWidget.type === 'system_hud' && (
-          <>
-            <AppSwitch
+          <div className="space-y-3">
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={cfg.showCpuRam !== false}
+              isSelected={cfg.showCpuRam !== false}
               onChange={(showCpuRam) => patchConfig({ showCpuRam })}
-              label="显示 CPU / 内存占用"
-            />
-            <AppSwitch
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                显示 CPU / 内存占用
+              </Switch.Content>
+            </Switch>
+            <Switch
               size="sm"
-              color="#007AFF"
-              checked={cfg.showRtt !== false}
+              isSelected={cfg.showRtt !== false}
               onChange={(showRtt) => patchConfig({ showRtt })}
-              label="显示 RTT 网络延迟"
-            />
-          </>
+            >
+              <Switch.Content className="gap-2.5 text-[12.5px]">
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                显示 RTT 网络延迟
+              </Switch.Content>
+            </Switch>
+          </div>
         )}
 
         {selectedWidget.type === 'page_jump' && (
           <>
-            <div>
-              <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">跳转目标页面</div>
-              <AppSelect
+            <div className="space-y-1.5">
+              <Label className="block text-xs text-muted">跳转目标页面</Label>
+              <HeroSelect
                 aria-label="跳转目标页面"
                 value={String(cfg.targetPageId || pages[0]?.id || '')}
                 onValueChange={(targetPageId) => patchConfig({ targetPageId })}
                 options={pageOptions}
               />
             </div>
-            <div>
-              <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">自定义按钮文字</div>
-              <AppInput
-                size="sm"
-                clearable={false}
-                value={String(cfg.label || '')}
-                onValueChange={(label) => patchConfig({ label })}
-                placeholder="留空则显示目标页名"
-                className="w-full"
-              />
-            </div>
-            <div>
-              <div className="mb-1 text-[11.5px] text-[var(--text-muted)]">按钮色系</div>
-              <AppSelect
+            <TextField
+              fullWidth
+              variant="secondary"
+              value={String(cfg.label || '')}
+              onChange={(label) => patchConfig({ label })}
+            >
+              <Label className="text-xs text-muted">自定义按钮文字</Label>
+              <Input variant="secondary" placeholder="留空则显示目标页名" className="h-8.5 text-[12.5px]" />
+            </TextField>
+            <div className="space-y-1.5">
+              <Label className="block text-xs text-muted">按钮色系</Label>
+              <HeroSelect
                 aria-label="按钮色系"
                 value={String(cfg.color || 'secondary')}
                 onValueChange={(color) => patchConfig({ color })}
-                options={BUTTON_COLOR_OPTIONS}
+                options={HERO_BUTTON_COLOR_OPTIONS}
               />
             </div>
           </>
         )}
       </div>
 
-      <ButtonEditorDialog
+      <HeroButtonEditorDialog
         button={editingInlineBtn}
         title="配置独立按键动作"
         onClose={() => setEditingInlineBtn(null)}
@@ -558,6 +614,6 @@ export function WidgetInspector({
           setEditingInlineBtn(null);
         }}
       />
-    </div>
+    </Card>
   );
 }

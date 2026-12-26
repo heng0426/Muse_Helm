@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Smartphone, Usb, Wifi } from 'lucide-react';
 import {
-  AppButton,
-  AppChip,
-  AppDialog,
-  AppDialogContent,
-  AppDialogFooter,
-  AppDialogIcon,
-  AppDialogTitle,
-} from '@/components/ui';
+  GlassDialog,
+  GlassDialogContent,
+  GlassDialogFooter,
+  GlassDialogIcon,
+  GlassDialogTitle,
+} from '@/components/liquid-glass/glass-dialog';
 import type { PendingPairRequest } from '@/types';
 
 interface PairRequestDialogProps {
@@ -45,28 +43,28 @@ export function PairRequestDialog({ requests, onRespond }: PairRequestDialogProp
   const spacedCode = current ? current.verifyCode.split('').join(' ') : '';
 
   return (
-    <AppDialog alert open={Boolean(current)} onOpenChange={() => {}}>
-      <AppDialogContent>
+    <GlassDialog alert open={Boolean(current)} onOpenChange={() => {}}>
+      <GlassDialogContent>
         {current && (
           <>
             <div className="flex items-center justify-between">
-              <AppDialogIcon className="text-[var(--accent)]">
+              <GlassDialogIcon className="text-[var(--accent)]">
                 <Smartphone />
-              </AppDialogIcon>
+              </GlassDialogIcon>
               <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--text-muted)]">
                 {requests.length > 1 && (
-                  <AppChip color="default" className="font-mono text-[11px] tabular-nums">
+                  <span className="rounded-full bg-current/10 px-2 py-0.5 font-mono text-[11px] tabular-nums">
                     1 / {requests.length}
-                  </AppChip>
+                  </span>
                 )}
                 <span className="font-mono tabular-nums">{remainingSec}s</span>
               </div>
             </div>
 
-            <AppDialogTitle>允许「{current.deviceName}」连接？</AppDialogTitle>
+            <GlassDialogTitle>允许「{current.deviceName}」连接？</GlassDialogTitle>
 
             <div className="-mt-2 flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
-              <AppChip color="accent">
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
                 {current.transport === 'usb' ? (
                   <>
                     <Usb className="h-3 w-3" />
@@ -78,7 +76,7 @@ export function PairRequestDialog({ requests, onRespond }: PairRequestDialogProp
                     局域网
                   </>
                 )}
-              </AppChip>
+              </span>
               <span className="font-mono text-[12px]">{current.peerIp}</span>
             </div>
 
@@ -89,30 +87,27 @@ export function PairRequestDialog({ requests, onRespond }: PairRequestDialogProp
               </div>
             </div>
 
-            <AppDialogFooter>
-              <AppButton
-                size="md"
-                material="clear"
-                heroVariant="secondary"
+            <GlassDialogFooter>
+              <button
+                type="button"
                 disabled={busy !== null}
                 onClick={() => void handleAction(false)}
+                className="inline-flex h-12 cursor-pointer items-center justify-center rounded-full bg-current/10 px-5 text-[15px] font-semibold whitespace-nowrap transition-[background-color,scale] duration-150 select-none hover:bg-current/15 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {busy === 'reject' ? '已拒绝...' : '拒绝'}
-              </AppButton>
-              <AppButton
-                size="md"
-                material="tinted"
-                heroVariant="primary"
+              </button>
+              <button
+                type="button"
                 disabled={busy !== null}
                 onClick={() => void handleAction(true)}
-                className="bg-[#0088ff] text-white dark:bg-[#0091ff]"
+                className="inline-flex h-12 cursor-pointer items-center justify-center rounded-full bg-[#0088ff] px-5 text-[15px] font-semibold text-white whitespace-nowrap transition-[filter,scale] duration-150 select-none hover:brightness-95 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[#0091ff]"
               >
                 {busy === 'approve' ? '正在授权...' : '允许连接'}
-              </AppButton>
-            </AppDialogFooter>
+              </button>
+            </GlassDialogFooter>
           </>
         )}
-      </AppDialogContent>
-    </AppDialog>
+      </GlassDialogContent>
+    </GlassDialog>
   );
 }

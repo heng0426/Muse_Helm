@@ -14,7 +14,9 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { AppButton, AppChip, AppInput, toast } from '@/components/ui';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { GlassInput } from '@/components/liquid-glass/glass-input';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import type {
   AdbTunnelResult,
   ConnectionTransport,
@@ -30,31 +32,31 @@ function renderTransportBadge(
   switch (transport) {
     case 'tailscale':
       return (
-        <AppChip color="success" className="px-2 py-0.5 text-[10px]">
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
           <Network className="h-3 w-3" />
           Tailscale
-        </AppChip>
+        </span>
       );
     case 'lan':
       return (
-        <AppChip color="accent" className="px-2 py-0.5 text-[10px]">
+        <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
           <Wifi className="h-3 w-3" />
           局域网
-        </AppChip>
+        </span>
       );
     case 'usb':
       return (
-        <AppChip color="accent" className="px-2 py-0.5 text-[10px]">
+        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
           <Usb className="h-3 w-3" />
           {platform === 'web' ? '本机' : 'USB 隧道'}
-        </AppChip>
+        </span>
       );
     case 'remote':
       return (
-        <AppChip color="warning" className="px-2 py-0.5 text-[10px]">
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
           <Globe className="h-3 w-3" />
           远程反代
-        </AppChip>
+        </span>
       );
   }
 }
@@ -146,14 +148,14 @@ export function ConnectView({
               当前检测到管理员权限窗口（{data.hud.foregroundApp || '未知'}），普通权限下无法向该窗口注入文字或光标。
             </span>
           </div>
-          <AppButton
+          <GlassButton
             size="sm"
             material="tinted"
             onClick={() => void onRelaunchAdmin()}
             className="shrink-0 bg-amber-500 text-white"
           >
             提权重启
-          </AppButton>
+          </GlassButton>
         </div>
       )}
 
@@ -207,7 +209,7 @@ export function ConnectView({
             <span>快捷通道</span>
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <AppButton
+            <GlassButton
               size="sm"
               onClick={handleAdb}
               disabled={adbBusy}
@@ -215,8 +217,8 @@ export function ConnectView({
               iconPosition="start"
             >
               {adbBusy ? '映射中...' : 'USB 极速隧道'}
-            </AppButton>
-            <AppButton
+            </GlassButton>
+            <GlassButton
               size="sm"
               onClick={handleNotify}
               disabled={notifyBusy}
@@ -224,7 +226,7 @@ export function ConnectView({
               iconPosition="start"
             >
               唤醒提醒测试
-            </AppButton>
+            </GlassButton>
           </div>
         </div>
       </div>
@@ -237,7 +239,7 @@ export function ConnectView({
               <Smartphone className="h-4 w-4 text-[var(--accent)]" />
               <span className="text-[14px] font-semibold">Android 端扫码配对</span>
             </div>
-            <AppButton
+            <GlassButton
               size="sm"
               onClick={handleRotate}
               disabled={rotating}
@@ -245,7 +247,7 @@ export function ConnectView({
               iconPosition="start"
             >
               刷新
-            </AppButton>
+            </GlassButton>
           </div>
 
           <div className="mt-4 flex items-center gap-5">
@@ -273,7 +275,7 @@ export function ConnectView({
               <Globe className="h-4 w-4 text-indigo-500" />
               <span className="text-[14px] font-semibold">Web 伴生控制台</span>
             </div>
-            <AppButton
+            <GlassButton
               size="sm"
               onClick={() => {
                 void navigator.clipboard.writeText(data.endpoints.webUrl);
@@ -281,7 +283,7 @@ export function ConnectView({
               }}
             >
               复制链接
-            </AppButton>
+            </GlassButton>
           </div>
 
           <div className="mt-4 flex items-center gap-5">
@@ -329,7 +331,7 @@ export function ConnectView({
                       {isEditing ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <div className="w-52 max-w-full">
-                            <AppInput
+                            <GlassInput
                               size="sm"
                               autoFocus
                               value={draftName}
@@ -344,14 +346,14 @@ export function ConnectView({
                               }}
                             />
                           </div>
-                          <AppButton
+                          <GlassButton
                             size="sm"
                             disabled={renaming}
                             aria-label="保存名称"
                             onClick={() => void commitRename(dev.id)}
                             icon={<Check className="text-emerald-500" />}
                           />
-                          <AppButton
+                          <GlassButton
                             size="sm"
                             disabled={renaming}
                             aria-label="取消改名"
@@ -392,7 +394,7 @@ export function ConnectView({
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {!isEditing && (
-                      <AppButton
+                      <GlassButton
                         size="sm"
                         aria-label="修改设备名称"
                         onClick={() => {
@@ -402,14 +404,14 @@ export function ConnectView({
                         icon={<Pencil />}
                       />
                     )}
-                    <AppButton
+                    <GlassButton
                       size="sm"
                       onClick={() => void onRevokeDevice(dev.id)}
                       icon={<Trash2 className="text-rose-500" />}
                       iconPosition="start"
                     >
                       移除
-                    </AppButton>
+                    </GlassButton>
                   </div>
                 </div>
               );

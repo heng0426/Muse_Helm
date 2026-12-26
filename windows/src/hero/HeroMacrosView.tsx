@@ -18,21 +18,26 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
-  AppButton,
-  AppDialog,
-  AppDialogContent,
-  AppDialogFooter,
-  AppDialogTitle,
-  AppInput,
-  AppSelect,
-  AppSwitch,
-  toast,
-  type SelectOption,
-} from '@/components/ui';
+  Button,
+  Card,
+  Chip,
+  Input,
+  Kbd,
+  Label,
+  Modal,
+  ScrollShadow,
+  Separator,
+  Surface,
+  Switch,
+  TextField,
+  Tooltip,
+} from '@heroui/react';
+import { notify } from '@/lib/notify';
 import { BUTTON_ICON_OPTIONS, SemanticButtonIcon } from '@/components/ButtonIcons';
+import { HeroSelect, type HeroSelectOption } from './HeroSelect';
 import type { CustomButton, MacroActionType, MacroGroup } from '@/types';
 
-export const ACTION_LABELS: Record<MacroActionType, string> = {
+export const HERO_ACTION_LABELS: Record<MacroActionType, string> = {
   launch_app: '打开 / 置顶软件',
   hotkey: '快捷键组合',
   inject_text: '输入常用 Prompt / 文本',
@@ -41,11 +46,11 @@ export const ACTION_LABELS: Record<MacroActionType, string> = {
   console_action: '控制台动作',
 };
 
-const ACTION_OPTIONS: SelectOption<MacroActionType>[] = (
-  Object.entries(ACTION_LABELS) as [MacroActionType, string][]
+const ACTION_OPTIONS: HeroSelectOption<MacroActionType>[] = (
+  Object.entries(HERO_ACTION_LABELS) as [MacroActionType, string][]
 ).map(([value, label]) => ({ value, label }));
 
-export const BUTTON_COLOR_OPTIONS: SelectOption<string>[] = [
+export const HERO_BUTTON_COLOR_OPTIONS: HeroSelectOption<string>[] = [
   { value: 'neutral', label: '柔和中性', dotClassName: 'bg-slate-400' },
   { value: 'primary', label: '主色高亮', dotClassName: 'bg-blue-500' },
   { value: 'secondary', label: '靛紫强调', dotClassName: 'bg-indigo-500' },
@@ -53,27 +58,27 @@ export const BUTTON_COLOR_OPTIONS: SelectOption<string>[] = [
   { value: 'danger', label: '警示红', dotClassName: 'bg-rose-500' },
 ];
 
-const COLOR_STYLES: Record<string, string> = {
-  primary: 'border-blue-500/35 bg-blue-500/12',
-  secondary: 'border-indigo-500/35 bg-indigo-500/12',
-  tertiary: 'border-emerald-500/35 bg-emerald-500/12',
-  danger: 'border-rose-500/35 bg-rose-500/12',
-  neutral: 'border-[var(--hairline)] bg-[var(--surface-card)]',
+const CARD_TONE_STYLES: Record<string, string> = {
+  primary: 'border-accent/30 bg-accent-soft/55',
+  secondary: 'border-indigo-500/30 bg-indigo-500/10',
+  tertiary: 'border-success/30 bg-success-soft/55',
+  danger: 'border-danger/30 bg-danger-soft/55',
+  neutral: 'border-border bg-surface-secondary/80',
 };
 
-interface ButtonEditorDialogProps {
+interface HeroButtonEditorDialogProps {
   button: CustomButton | null;
   title: string;
   onClose: () => void;
   onSave: (button: CustomButton) => void | Promise<void>;
 }
 
-export function ButtonEditorDialog({
+export function HeroButtonEditorDialog({
   button,
   title,
   onClose,
   onSave,
-}: ButtonEditorDialogProps) {
+}: HeroButtonEditorDialogProps) {
   const [draft, setDraft] = useState<CustomButton | null>(button);
   const [recordingKey, setRecordingKey] = useState(false);
   const recordingRef = useRef(false);
@@ -130,10 +135,10 @@ export function ButtonEditorDialog({
       const chord = await invoke<string | null>('record_hotkey_once');
       if (chord && chord.trim()) {
         setDraft((prev) => (prev ? { ...prev, target: chord } : prev));
-        toast.success(`已录制快捷键：${chord}`);
+        notify.success(`已录制快捷键：${chord}`);
       }
     } catch (e) {
-      toast.error(`录制失败: ${String(e)}`);
+      notify.error(`录制失败: ${String(e)}`);
     } finally {
       recordingRef.current = false;
       setRecordingKey(false);
@@ -158,7 +163,7 @@ export function ButtonEditorDialog({
   const handleConfirm = async () => {
     if (!draft) return;
     if (!draft.label.trim() || !draft.target.trim()) {
-      toast.error('请填写按键名称与目标内容');
+      notify.error('请填写按键名称与目标内容');
       return;
     }
     stopRecordingHotkey();
@@ -166,183 +171,192 @@ export function ButtonEditorDialog({
   };
 
   return (
-    <AppDialog
-      open={Boolean(draft)}
+    <Modal.Backdrop
+      isOpen={Boolean(draft)}
       onOpenChange={(o) => {
         if (!o) handleClose();
       }}
+      variant="blur"
     >
-      <AppDialogContent className="w-[min(34rem,calc(100%-2rem))]!">
-        <AppDialogTitle>{title}</AppDialogTitle>
-        {draft && (
-          <div className="space-y-3 py-1">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <div className="mb-1 text-[12px] text-[var(--text-muted)]">名称</div>
-                <AppInput
-                  size="sm"
-                  clearable={false}
+      <Modal.Container placement="center" scroll="inside">
+        <Modal.Dialog className="w-[min(35rem,calc(100vw-2rem))] max-w-none">
+          <Modal.CloseTrigger />
+          <Modal.Header>
+            <Modal.Heading>{title}</Modal.Heading>
+          </Modal.Header>
+
+          {draft && (
+            <Modal.Body className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <TextField
+                  fullWidth
+                  variant="secondary"
                   value={draft.label}
-                  onValueChange={(v) => setDraft({ ...draft, label: v })}
-                  placeholder="如：打开 VS Code"
-                  className="w-full"
-                />
-              </div>
-              <div>
-                <div className="mb-1 text-[12px] text-[var(--text-muted)]">副标题</div>
-                <AppInput
-                  size="sm"
-                  clearable={false}
+                  onChange={(label) => setDraft({ ...draft, label })}
+                >
+                  <Label className="text-xs text-muted">名称</Label>
+                  <Input variant="secondary" placeholder="如：打开 VS Code" className="h-9 text-[13px]" />
+                </TextField>
+
+                <TextField
+                  fullWidth
+                  variant="secondary"
                   value={draft.subtitle}
-                  onValueChange={(v) => setDraft({ ...draft, subtitle: v })}
-                  placeholder="如：Ctrl+Shift+P"
-                  className="w-full"
-                />
+                  onChange={(subtitle) => setDraft({ ...draft, subtitle })}
+                >
+                  <Label className="text-xs text-muted">副标题</Label>
+                  <Input variant="secondary" placeholder="如：Ctrl+Shift+P" className="h-9 text-[13px]" />
+                </TextField>
               </div>
-            </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <div className="mb-1 text-[12px] text-[var(--text-muted)]">动作类型</div>
-                <AppSelect<MacroActionType>
-                  aria-label="动作类型"
-                  value={draft.actionType}
-                  onValueChange={(actionType) => {
-                    stopRecordingHotkey();
-                    setDraft({ ...draft, actionType });
-                  }}
-                  options={ACTION_OPTIONS}
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="block text-xs text-muted">动作类型</Label>
+                  <HeroSelect<MacroActionType>
+                    aria-label="动作类型"
+                    value={draft.actionType}
+                    onValueChange={(actionType) => {
+                      stopRecordingHotkey();
+                      setDraft({ ...draft, actionType });
+                    }}
+                    options={ACTION_OPTIONS}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="block text-xs text-muted">色系</Label>
+                  <HeroSelect
+                    aria-label="色系"
+                    value={draft.color}
+                    onValueChange={(color) => setDraft({ ...draft, color })}
+                    options={HERO_BUTTON_COLOR_OPTIONS}
+                  />
+                </div>
               </div>
-              <div>
-                <div className="mb-1 text-[12px] text-[var(--text-muted)]">色系</div>
-                <AppSelect
-                  aria-label="色系"
-                  value={draft.color}
-                  onValueChange={(color) => setDraft({ ...draft, color })}
-                  options={BUTTON_COLOR_OPTIONS}
-                />
-              </div>
-            </div>
 
-            <div>
-              <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--text-muted)]">
-                <span>按键图标</span>
-                <span className="font-mono text-[11px] opacity-75">
-                  {BUTTON_ICON_OPTIONS.find((o) => o.id === (draft.icon || 'zap'))?.label || draft.icon || '快捷闪电'}
-                </span>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-muted">
+                  <span>按键图标</span>
+                  <span className="font-mono text-[11px]">
+                    {BUTTON_ICON_OPTIONS.find((o) => o.id === (draft.icon || 'zap'))?.label ||
+                      draft.icon ||
+                      '快捷闪电'}
+                  </span>
+                </div>
+                <Surface
+                  variant="secondary"
+                  className="grid grid-cols-10 gap-1.5 rounded-xl p-2"
+                >
+                  {BUTTON_ICON_OPTIONS.map(({ id, label, Icon }) => {
+                    const active = (draft.icon || 'zap').toLowerCase() === id;
+                    return (
+                      <Tooltip key={id}>
+                        <button
+                          type="button"
+                          aria-label={label}
+                          aria-pressed={active}
+                          onClick={() => setDraft({ ...draft, icon: id })}
+                          className={`flex h-8 w-full cursor-pointer items-center justify-center rounded-lg transition-colors ${
+                            active
+                              ? 'bg-accent text-accent-foreground'
+                              : 'text-muted hover:bg-default hover:text-foreground'
+                          }`}
+                        >
+                          <Icon className="size-3.5" />
+                        </button>
+                        <Tooltip.Content>{label}</Tooltip.Content>
+                      </Tooltip>
+                    );
+                  })}
+                </Surface>
               </div>
-              <div className="grid grid-cols-10 gap-1.5 rounded-2xl border border-[var(--hairline)] bg-black/[0.025] p-2 dark:bg-white/[0.04]">
-                {BUTTON_ICON_OPTIONS.map(({ id, label, Icon }) => {
-                  const active = (draft.icon || 'zap').toLowerCase() === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      title={label}
-                      aria-label={label}
-                      aria-pressed={active}
-                      onClick={() => setDraft({ ...draft, icon: id })}
-                      className={`flex h-8 w-full cursor-pointer items-center justify-center rounded-xl transition ${
-                        active
-                          ? 'bg-[#007AFF] text-white shadow-sm ring-2 ring-[#007AFF]/35 dark:bg-[#0A84FF]'
-                          : 'text-[var(--text-secondary)] hover:bg-black/8 hover:text-[var(--text-primary)] dark:hover:bg-white/10'
-                      }`}
+
+              <div className="space-y-1.5">
+                <Label className="block text-xs text-muted">
+                  {draft.actionType === 'launch_app'
+                    ? '软件路径 / 命令名'
+                    : draft.actionType === 'hotkey'
+                      ? '快捷键组合（支持 F1、Win+Shift+S 等系统/全局快捷键）'
+                      : draft.actionType === 'inject_text'
+                        ? '待输入文本 / Prompt'
+                        : '目标命令或动作 ID'}
+                </Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    variant="secondary"
+                    readOnly={recordingKey}
+                    value={recordingKey ? '请直接按下组合键（Esc 取消）...' : draft.target}
+                    onChange={(e) => {
+                      if (!recordingKey) {
+                        setDraft({ ...draft, target: e.target.value });
+                      }
+                    }}
+                    placeholder="输入路径、快捷键或文本"
+                    className={`h-9 flex-1 text-[12.5px] ${
+                      recordingKey ? 'font-medium text-accent ring-2 ring-accent/50' : 'font-mono'
+                    }`}
+                  />
+                  {draft.actionType === 'hotkey' && (
+                    <Button
+                      size="sm"
+                      variant={recordingKey ? 'danger' : 'secondary'}
+                      onPress={() => void startRecordingHotkey()}
+                      className="h-9 shrink-0 [&_svg]:size-3.5"
                     >
-                      <Icon className="h-3.5 w-3.5" />
-                    </button>
-                  );
-                })}
+                      <Keyboard />
+                      {recordingKey ? '取消录制' : '录制快捷键'}
+                    </Button>
+                  )}
+                  {draft.actionType === 'launch_app' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => void pickExecutable()}
+                      className="h-9 shrink-0 [&_svg]:size-3.5"
+                    >
+                      <FolderOpen />
+                      选择文件
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
 
-            <div>
-              <div className="mb-1 text-[12px] text-[var(--text-muted)]">
-                {draft.actionType === 'launch_app'
-                  ? '软件路径 / 命令名'
-                  : draft.actionType === 'hotkey'
-                    ? '快捷键组合（支持 F1、Win+Shift+S 等系统/全局快捷键）'
-                    : draft.actionType === 'inject_text'
-                      ? '待输入文本 / Prompt'
-                      : '目标命令或动作 ID'}
-              </div>
-              <div className="flex items-center gap-2">
-                <AppInput
+              {draft.actionType === 'inject_text' && (
+                <Switch
                   size="sm"
-                  clearable={false}
-                  readOnly={recordingKey}
-                  value={recordingKey ? '请直接按下组合键（Esc 取消）...' : draft.target}
-                  onValueChange={(v) => {
-                    if (!recordingKey) {
-                      setDraft({ ...draft, target: v });
-                    }
-                  }}
-                  placeholder="输入路径、快捷键或文本"
-                  className={`w-full min-w-0 flex-1 ${
-                    recordingKey ? 'ring-2 ring-[#007AFF]/60' : ''
-                  }`}
-                  inputClassName={recordingKey ? 'text-[var(--accent)] font-medium' : 'font-mono'}
-                />
-                {draft.actionType === 'hotkey' && (
-                  <AppButton
-                    size="sm"
-                    material={recordingKey ? 'tinted' : 'clear'}
-                    onClick={() => void startRecordingHotkey()}
-                    icon={<Keyboard />}
-                    iconPosition="start"
-                    className={recordingKey ? 'bg-rose-500 text-white' : undefined}
-                  >
-                    {recordingKey ? '取消录制' : '录制快捷键'}
-                  </AppButton>
-                )}
-                {draft.actionType === 'launch_app' && (
-                  <AppButton
-                    size="sm"
-                    onClick={() => void pickExecutable()}
-                    icon={<FolderOpen />}
-                    iconPosition="start"
-                  >
-                    选择文件
-                  </AppButton>
-                )}
-              </div>
-            </div>
+                  isSelected={draft.autoEnter}
+                  onChange={(autoEnter) => setDraft({ ...draft, autoEnter })}
+                >
+                  <Switch.Content className="gap-2.5 text-[13px]">
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                    注入文本后自动按回车
+                  </Switch.Content>
+                </Switch>
+              )}
+            </Modal.Body>
+          )}
 
-            {draft.actionType === 'inject_text' && (
-              <div className="pt-1">
-                <AppSwitch
-                  size="sm"
-                  color="#007AFF"
-                  checked={draft.autoEnter}
-                  onChange={(checked) => setDraft({ ...draft, autoEnter: checked })}
-                  label="注入文本后自动按回车"
-                />
-              </div>
-            )}
-
-            <AppDialogFooter>
-              <AppButton size="md" material="clear" onClick={handleClose}>
-                取消
-              </AppButton>
-              <AppButton
-                size="md"
-                material="tinted"
-                onClick={() => void handleConfirm()}
-                icon={<Save />}
-                iconPosition="start"
-                className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-              >
-                保存按键
-              </AppButton>
-            </AppDialogFooter>
-          </div>
-        )}
-      </AppDialogContent>
-    </AppDialog>
+          <Modal.Footer>
+            <Button variant="secondary" onPress={handleClose}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              onPress={() => void handleConfirm()}
+              className="[&_svg]:size-4"
+            >
+              <Save />
+              保存按键
+            </Button>
+          </Modal.Footer>
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
   );
 }
 
-interface MacroGroupsEditorProps {
+interface HeroMacroGroupsEditorProps {
   macroGroups: MacroGroup[];
   initialGroupId?: string;
   onSaveMacroGroups: (groups: MacroGroup[]) => Promise<void>;
@@ -355,11 +369,11 @@ interface ActiveDrag {
   dropping: boolean;
 }
 
-export function MacroGroupsEditor({
+export function HeroMacroGroupsEditor({
   macroGroups,
   initialGroupId,
   onSaveMacroGroups,
-}: MacroGroupsEditorProps) {
+}: HeroMacroGroupsEditorProps) {
   const [selectedGroupId, setSelectedGroupId] = useState(
     initialGroupId || macroGroups[0]?.id || '',
   );
@@ -421,7 +435,7 @@ export function MacroGroupsEditor({
           { transform: `translate3d(${dx}px, ${dy}px, 0)` },
           { transform: 'translate3d(0, 0, 0)' },
         ],
-        { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+        { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
       );
       runningAnimsRef.current.set(id, anim);
       anim.onfinish = () => {
@@ -441,8 +455,8 @@ export function MacroGroupsEditor({
     ghostAnimRef.current?.cancel();
     ghostAnimRef.current = el.animate(
       [
-        { scale: '1', boxShadow: '0 0 0 0px rgba(0,122,255,0), 0 4px 12px rgba(15,23,42,0.08)' },
-        { scale: '1.035', boxShadow: '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)' },
+        { scale: '1', boxShadow: '0 0 0 0px rgba(37,99,235,0), 0 4px 12px rgba(0,0,0,0.08)' },
+        { scale: '1.03', boxShadow: '0 0 0 2px rgba(37,99,235,0.45), 0 18px 36px rgba(0,0,0,0.22)' },
       ],
       { duration: 140, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
     );
@@ -453,7 +467,7 @@ export function MacroGroupsEditor({
       await onSaveMacroGroups(nextGroups);
       return true;
     } catch (e) {
-      toast.error(`保存按键组失败: ${String(e)}`);
+      notify.error(`保存按键组失败: ${String(e)}`);
       return false;
     }
   };
@@ -461,7 +475,7 @@ export function MacroGroupsEditor({
   const handleCreateGroup = async () => {
     const trimmed = groupName.trim();
     if (!trimmed) {
-      toast.error('请填写按键组名称');
+      notify.error('请填写按键组名称');
       return;
     }
     const id = `group-${Date.now()}`;
@@ -471,13 +485,13 @@ export function MacroGroupsEditor({
     setGroupModalOpen(false);
     setGroupName('');
     if (await persist(updated)) {
-      toast.success(`已创建共享按键组「${trimmed}」`);
+      notify.success(`已创建共享按键组「${trimmed}」`);
     }
   };
 
   const handleDeleteGroup = async (id: string) => {
     if (macroGroups.length <= 1) {
-      toast.info('至少保留一个按键组');
+      notify.info('至少保留一个按键组');
       return;
     }
     const updated = macroGroups.filter((g) => g.id !== id);
@@ -485,7 +499,7 @@ export function MacroGroupsEditor({
       setSelectedGroupId(updated[0].id);
     }
     if (await persist(updated)) {
-      toast.success('已删除按键组');
+      notify.success('已删除按键组');
     }
   };
 
@@ -516,7 +530,7 @@ export function MacroGroupsEditor({
     });
     setEditingBtn(null);
     if (await persist(updated)) {
-      toast.success('按键已保存并同步到在线设备');
+      notify.success('按键已保存并同步到在线设备');
     }
   };
 
@@ -528,7 +542,7 @@ export function MacroGroupsEditor({
         : g,
     );
     if (await persist(updated)) {
-      toast.success('已移除按键');
+      notify.success('已移除按键');
     }
   };
 
@@ -638,17 +652,17 @@ export function MacroGroupsEditor({
               ghostAnimRef.current = null;
               if (veilEl) {
                 veilEl.animate([{ opacity: 0.92 }, { opacity: 0 }], {
-                  duration: 200,
+                  duration: 180,
                   easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
                   fill: 'forwards',
                 });
               }
               const anim = ghostEl.animate(
                 [
-                  { transform: `translate3d(${x}px, ${y}px, 0)`, scale: '1.035' },
+                  { transform: `translate3d(${x}px, ${y}px, 0)`, scale: '1.03' },
                   { transform: `translate3d(${destRect.left}px, ${destRect.top}px, 0)`, scale: '1' },
                 ],
-                { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+                { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
               );
               anim.onfinish = () => resolve();
               anim.oncancel = () => resolve();
@@ -663,7 +677,7 @@ export function MacroGroupsEditor({
         void savePromise.then((ok) => {
           dragOrderRef.current = null;
           setDragOrder(null);
-          if (ok) toast.success('按键顺序已更新并同步');
+          if (ok) notify.success('按键顺序已更新并同步');
         });
       });
     };
@@ -674,36 +688,40 @@ export function MacroGroupsEditor({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 gap-4 overflow-hidden">
-      <div className="flex min-h-0 w-56 shrink-0 flex-col gap-3 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-3.5">
-        <div className="flex shrink-0 items-center justify-between">
-          <span className="text-[13px] font-semibold">共享按键组</span>
-          <AppButton
+    <div className="flex min-h-0 flex-1 gap-3.5 overflow-hidden">
+      {/* Left Macro Group Rail */}
+      <Card className="flex min-h-0 w-56 shrink-0 flex-col gap-3 overflow-hidden p-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-2">
+          <span className="text-[13.5px] font-semibold text-foreground">共享按键组</span>
+          <Button
             size="sm"
-            onClick={() => setGroupModalOpen(true)}
-            icon={<Plus />}
-            iconPosition="start"
+            variant="secondary"
+            onPress={() => setGroupModalOpen(true)}
+            className="h-7.5 px-2.5 text-xs [&_svg]:size-3.5"
           >
+            <Plus />
             新建
-          </AppButton>
+          </Button>
         </div>
 
-        <div className="scroll-stable min-h-0 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
+        <ScrollShadow className="min-h-0 flex-1 space-y-1 pr-0.5">
           {macroGroups.map((g) => {
             const selected = g.id === currentGroup?.id;
             return (
               <div
                 key={g.id}
                 onClick={() => setSelectedGroupId(g.id)}
-                className={`group flex cursor-pointer items-center justify-between rounded-xl px-3 py-2.5 text-[13px] transition ${
+                className={`group flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-[13px] transition-colors ${
                   selected
-                    ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
-                    : 'hover:bg-black/5 dark:hover:bg-white/5'
+                    ? 'bg-accent-soft font-medium text-accent'
+                    : 'text-foreground/80 hover:bg-surface-secondary'
                 }`}
               >
                 <span className="truncate">{g.name}</span>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] opacity-65 tabular-nums">{g.buttons.length}</span>
+                  <span className="font-mono text-[11px] opacity-65 tabular-nums">
+                    {g.buttons.length}
+                  </span>
                   {macroGroups.length > 1 && (
                     <button
                       type="button"
@@ -711,41 +729,48 @@ export function MacroGroupsEditor({
                         e.stopPropagation();
                         void handleDeleteGroup(g.id);
                       }}
-                      className="opacity-0 transition group-hover:opacity-80 hover:text-rose-500"
+                      className="cursor-pointer opacity-0 transition group-hover:opacity-80 hover:text-danger"
                       aria-label="删除按键组"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="size-3.5" />
                     </button>
                   )}
                 </div>
               </div>
             );
           })}
-        </div>
-      </div>
+        </ScrollShadow>
+      </Card>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-4">
+      {/* Right Draggable Macro Grid */}
+      <Card className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden p-4">
         {currentGroup && (
           <>
-            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--hairline)] pb-3">
-              <div className="min-w-0">
-                <div className="truncate text-[15px] font-semibold">{currentGroup.name}</div>
+            <div className="flex shrink-0 items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-[15px] font-semibold text-foreground">
+                  {currentGroup.name}
+                </span>
+                <Chip size="sm" variant="soft" color="default" className="font-mono tabular-nums">
+                  {currentGroup.buttons.length}
+                </Chip>
               </div>
-              <AppButton
+              <Button
                 size="sm"
-                material="tinted"
-                onClick={openNewButton}
-                icon={<Plus />}
-                iconPosition="start"
-                className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
+                variant="primary"
+                onPress={openNewButton}
+                className="[&_svg]:size-3.5"
               >
+                <Plus />
                 添加按键
-              </AppButton>
+              </Button>
             </div>
+
+            <Separator />
 
             <div
               ref={gridRef}
-              className="scroll-stable grid min-h-0 flex-1 grid-cols-3 content-start gap-3 overflow-x-hidden overflow-y-auto px-1 pt-1.5 pb-2"
+              className="scroll-stable grid min-h-0 flex-1 grid-cols-3 content-start gap-3 overflow-x-hidden overflow-y-auto px-0.5 py-1"
             >
               {displayedButtons.map((btn) => {
                 const isDragging = activeDrag?.btn.id === btn.id;
@@ -761,8 +786,8 @@ export function MacroGroupsEditor({
                     onPointerLeave={() => {
                       if (justDroppedId === btn.id) setJustDroppedId(null);
                     }}
-                    className={`group relative flex cursor-grab flex-col justify-between rounded-2xl border p-3.5 transition-[transform,translate,scale,box-shadow] duration-200 ease-out select-none active:cursor-grabbing ${
-                      COLOR_STYLES[btn.color] || COLOR_STYLES.neutral
+                    className={`group relative flex cursor-grab flex-col justify-between gap-2.5 rounded-2xl border p-3.5 transition-[transform,translate,scale,box-shadow] duration-200 ease-out select-none active:cursor-grabbing ${
+                      CARD_TONE_STYLES[btn.color] || CARD_TONE_STYLES.neutral
                     } ${
                       isDropping
                         ? 'invisible'
@@ -770,46 +795,62 @@ export function MacroGroupsEditor({
                           ? 'border-dashed opacity-30'
                           : activeDrag || justDroppedId === btn.id
                             ? ''
-                            : 'hover:-translate-y-0.5 hover:shadow-[0_8px_22px_rgba(15,23,42,0.09)]'
+                            : 'hover:-translate-y-0.5'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-55 transition group-hover:opacity-90" />
-                        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-black/6 text-[var(--text-primary)] dark:bg-white/10">
-                          <SemanticButtonIcon name={btn.icon} className="h-3 w-3" />
+                        <GripVertical className="size-3.5 shrink-0 text-muted opacity-55 transition group-hover:opacity-90" />
+                        <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg bg-surface text-foreground">
+                          <SemanticButtonIcon name={btn.icon} className="size-3.5" />
                         </span>
-                        <span className="truncate text-[13px] font-semibold">{btn.label}</span>
+                        <span className="truncate text-[13px] font-semibold text-foreground">
+                          {btn.label}
+                        </span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setIsNewBtn(false);
-                            setEditingBtn(btn);
-                          }}
-                          aria-label="编辑按键"
-                          className="cursor-pointer rounded-lg p-1 hover:bg-black/10 dark:hover:bg-white/10"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteButton(btn.id)}
-                          aria-label="删除按键"
-                          className="cursor-pointer rounded-lg p-1 text-rose-500 hover:bg-rose-500/15"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                        <Tooltip>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsNewBtn(false);
+                              setEditingBtn(btn);
+                            }}
+                            aria-label="编辑按键"
+                            className="cursor-pointer rounded-lg p-1 text-muted hover:bg-default hover:text-foreground"
+                          >
+                            <Pencil className="size-3.5" />
+                          </button>
+                          <Tooltip.Content>编辑</Tooltip.Content>
+                        </Tooltip>
+                        <Tooltip>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteButton(btn.id)}
+                            aria-label="删除按键"
+                            className="cursor-pointer rounded-lg p-1 text-muted hover:bg-danger/15 hover:text-danger"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                          <Tooltip.Content>删除</Tooltip.Content>
+                        </Tooltip>
                       </div>
                     </div>
-                    <div className="mt-2 space-y-0.5">
-                      <div className="truncate text-[11px] text-[var(--text-muted)]">
-                        {ACTION_LABELS[btn.actionType]}
+
+                    <div className="space-y-1">
+                      <div className="truncate text-[11px] text-muted">
+                        {HERO_ACTION_LABELS[btn.actionType]}
                       </div>
-                      <div className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
-                        {btn.target}
-                      </div>
+                      {btn.actionType === 'hotkey' ? (
+                        <Kbd className="max-w-full truncate text-[11px]">
+                          <Kbd.Content>{btn.target}</Kbd.Content>
+                        </Kbd>
+                      ) : (
+                        <div className="truncate font-mono text-[11px] text-foreground/80">
+                          {btn.target}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -817,7 +858,7 @@ export function MacroGroupsEditor({
             </div>
           </>
         )}
-      </div>
+      </Card>
 
       {activeDrag && (
         <div
@@ -830,34 +871,36 @@ export function MacroGroupsEditor({
             height: activeDrag.height,
             zIndex: 60,
             transform: `translate3d(${dragPosRef.current.x}px, ${dragPosRef.current.y}px, 0)`,
-            scale: '1.035',
-            boxShadow: '0 0 0 2px rgba(0,122,255,0.45), 0 22px 46px rgba(15,23,42,0.22)',
+            scale: '1.03',
+            boxShadow: '0 0 0 2px rgba(37,99,235,0.45), 0 18px 36px rgba(0,0,0,0.22)',
             willChange: 'transform',
           }}
           className="pointer-events-none rounded-2xl"
         >
           <div
             ref={ghostVeilRef}
-            style={{ opacity: 0.92 }}
-            className="pointer-events-none absolute inset-0 rounded-2xl bg-[var(--surface-card-solid)]"
+            style={{ opacity: 0.94 }}
+            className="pointer-events-none absolute inset-0 rounded-2xl bg-surface"
           />
           <div
-            className={`relative flex h-full w-full flex-col justify-between rounded-2xl border p-3.5 ${
-              COLOR_STYLES[activeDrag.btn.color] || COLOR_STYLES.neutral
+            className={`relative flex h-full w-full flex-col justify-between gap-2.5 rounded-2xl border p-3.5 ${
+              CARD_TONE_STYLES[activeDrag.btn.color] || CARD_TONE_STYLES.neutral
             }`}
           >
             <div className="flex items-center gap-1.5">
-              <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-55" />
-              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-black/6 text-[var(--text-primary)] dark:bg-white/10">
-                <SemanticButtonIcon name={activeDrag.btn.icon} className="h-3 w-3" />
+              <GripVertical className="size-3.5 shrink-0 text-muted opacity-55" />
+              <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg bg-surface text-foreground">
+                <SemanticButtonIcon name={activeDrag.btn.icon} className="size-3.5" />
               </span>
-              <span className="truncate text-[13px] font-semibold">{activeDrag.btn.label}</span>
+              <span className="truncate text-[13px] font-semibold text-foreground">
+                {activeDrag.btn.label}
+              </span>
             </div>
-            <div className="mt-2 space-y-0.5">
-              <div className="truncate text-[11px] text-[var(--text-muted)]">
-                {ACTION_LABELS[activeDrag.btn.actionType]}
+            <div className="space-y-1">
+              <div className="truncate text-[11px] text-muted">
+                {HERO_ACTION_LABELS[activeDrag.btn.actionType]}
               </div>
-              <div className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
+              <div className="truncate font-mono text-[11px] text-foreground/80">
                 {activeDrag.btn.target}
               </div>
             </div>
@@ -865,48 +908,52 @@ export function MacroGroupsEditor({
         </div>
       )}
 
-      <ButtonEditorDialog
+      <HeroButtonEditorDialog
         button={editingBtn}
         title={isNewBtn ? '添加自定义按键' : '编辑按键'}
         onClose={() => setEditingBtn(null)}
         onSave={handleSaveButton}
       />
 
-      <AppDialog
-        open={groupModalOpen}
+      <Modal.Backdrop
+        isOpen={groupModalOpen}
         onOpenChange={(o) => {
           setGroupModalOpen(o);
           if (!o) setGroupName('');
         }}
+        variant="blur"
       >
-        <AppDialogContent className="w-[min(28rem,calc(100%-2rem))]!">
-          <AppDialogTitle>新建共享按键组</AppDialogTitle>
-          <div className="py-1">
-            <div className="mb-1 text-[12px] text-[var(--text-muted)]">按键组名称</div>
-            <AppInput
-              size="sm"
-              clearable={false}
-              value={groupName}
-              onValueChange={setGroupName}
-              placeholder="如：会议速记 / 剪辑快捷键"
-              className="w-full"
-            />
-          </div>
-          <AppDialogFooter>
-            <AppButton size="md" material="clear" onClick={() => setGroupModalOpen(false)}>
-              取消
-            </AppButton>
-            <AppButton
-              size="md"
-              material="tinted"
-              onClick={() => void handleCreateGroup()}
-              className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-            >
-              创建
-            </AppButton>
-          </AppDialogFooter>
-        </AppDialogContent>
-      </AppDialog>
+        <Modal.Container placement="center">
+          <Modal.Dialog className="w-[min(26rem,calc(100vw-2rem))] max-w-none">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Heading>新建共享按键组</Modal.Heading>
+            </Modal.Header>
+            <Modal.Body>
+              <TextField fullWidth variant="secondary" value={groupName} onChange={setGroupName}>
+                <Label className="text-xs text-muted">按键组名称</Label>
+                <Input
+                  variant="secondary"
+                  autoFocus
+                  placeholder="如：会议速记 / 剪辑快捷键"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleCreateGroup();
+                  }}
+                  className="h-9 text-[13px]"
+                />
+              </TextField>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" onPress={() => setGroupModalOpen(false)}>
+                取消
+              </Button>
+              <Button variant="primary" onPress={() => void handleCreateGroup()}>
+                创建
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
     </div>
   );
 }
