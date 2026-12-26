@@ -487,9 +487,9 @@ export function HeroLayoutStudioView({
       {/* Top Studio Control Strip */}
       <Surface
         variant="default"
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2 shadow-surface"
+        className="flex min-h-[52px] shrink-0 items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2 shadow-surface"
       >
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <Tabs
             selectedKey={studioMode}
             onSelectionChange={(key) => {
@@ -577,7 +577,7 @@ export function HeroLayoutStudioView({
         </div>
 
         {studioMode === 'canvas' && (
-          <div className="flex items-center gap-3">
+          <div className="flex h-8.5 shrink-0 items-center gap-3">
             <Switch
               size="sm"
               isSelected={liveSync}
@@ -752,8 +752,8 @@ export function HeroLayoutStudioView({
 
           {/* Center Interactive Phone Canvas */}
           <Card className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-3">
-            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 pb-2">
-              <div className="flex items-center gap-2">
+            <div className="mb-2 flex min-h-8.5 shrink-0 items-center justify-between gap-2 pb-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <Tabs
                   selectedKey={orientation}
                   onSelectionChange={(key) => {
@@ -762,7 +762,7 @@ export function HeroLayoutStudioView({
                       setSelectedWidgetId(null);
                     }
                   }}
-                  className="w-auto"
+                  className="w-auto shrink-0"
                 >
                   <Tabs.ListContainer>
                     <Tabs.List aria-label="画布方向" className="p-0.5">
@@ -780,7 +780,7 @@ export function HeroLayoutStudioView({
                   </Tabs.ListContainer>
                 </Tabs>
 
-                <div className="w-40">
+                <div className="w-36 shrink-0">
                   <HeroSelect
                     aria-label="预览比例"
                     value={ratioPreset}

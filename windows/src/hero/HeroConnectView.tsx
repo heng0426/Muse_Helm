@@ -53,28 +53,28 @@ function renderTransportChip(
   switch (transport) {
     case 'tailscale':
       return (
-        <Chip size="sm" color="success" variant="soft" className="gap-1">
+        <Chip size="sm" color="success" variant="soft" className="shrink-0 gap-1 whitespace-nowrap">
           <Network className="size-3" />
           Tailscale
         </Chip>
       );
     case 'lan':
       return (
-        <Chip size="sm" color="accent" variant="soft" className="gap-1">
+        <Chip size="sm" color="accent" variant="soft" className="shrink-0 gap-1 whitespace-nowrap">
           <Wifi className="size-3" />
           局域网
         </Chip>
       );
     case 'usb':
       return (
-        <Chip size="sm" color="accent" variant="soft" className="gap-1">
+        <Chip size="sm" color="accent" variant="soft" className="shrink-0 gap-1 whitespace-nowrap">
           <Usb className="size-3" />
           {platform === 'web' ? '本机' : 'USB 隧道'}
         </Chip>
       );
     case 'remote':
       return (
-        <Chip size="sm" color="warning" variant="soft" className="gap-1">
+        <Chip size="sm" color="warning" variant="soft" className="shrink-0 gap-1 whitespace-nowrap">
           <Globe className="size-3" />
           远程反代
         </Chip>
@@ -187,14 +187,14 @@ export function HeroConnectView({
         <div className="col-span-7 space-y-5">
           {/* Authorized Devices Card */}
           <Card className="p-5">
-            <Card.Header className="flex-row items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Card.Title className="text-[15px]">已授权设备</Card.Title>
-                <Chip size="sm" variant="soft" color="default" className="font-mono tabular-nums">
+            <Card.Header className="min-h-8 flex-row items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <Card.Title className="truncate text-[15px]">已授权设备</Card.Title>
+                <Chip size="sm" variant="soft" color="default" className="shrink-0 font-mono tabular-nums">
                   {data.devices.length}
                 </Chip>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <Button
                   size="sm"
                   variant="secondary"
@@ -255,7 +255,7 @@ export function HeroConnectView({
 
                           <div className="min-w-0 flex-1">
                             {isEditing ? (
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex h-7 items-center gap-1.5">
                                 <Input
                                   variant="secondary"
                                   autoFocus
@@ -269,7 +269,7 @@ export function HeroConnectView({
                                       setDraftName('');
                                     }
                                   }}
-                                  className="h-8 w-48 text-[13px]"
+                                  className="h-7 w-48 text-[13px]"
                                 />
                                 <Button
                                   isIconOnly
@@ -278,7 +278,7 @@ export function HeroConnectView({
                                   isDisabled={renaming}
                                   aria-label="保存设备名称"
                                   onPress={() => void commitRename(dev.id)}
-                                  className="[&_svg]:size-3.5"
+                                  className="size-7 min-w-7 [&_svg]:size-3.5"
                                 >
                                   <Check />
                                 </Button>
@@ -292,31 +292,33 @@ export function HeroConnectView({
                                     setEditingId(null);
                                     setDraftName('');
                                   }}
-                                  className="[&_svg]:size-3.5"
+                                  className="size-7 min-w-7 [&_svg]:size-3.5"
                                 >
                                   <X />
                                 </Button>
                               </div>
                             ) : (
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate text-[13.5px] font-medium text-foreground">
+                              <div className="flex h-7 min-w-0 flex-nowrap items-center gap-1.5">
+                                <span className="min-w-0 truncate text-[13.5px] font-medium text-foreground">
                                   {dev.name}
                                 </span>
-                                <Chip size="sm" variant="soft" color="default">
+                                <Chip size="sm" variant="soft" color="default" className="shrink-0 whitespace-nowrap">
                                   {dev.platform === 'android' ? 'Android' : 'Web'}
                                 </Chip>
                                 {dev.online && renderTransportChip(dev.transport, dev.platform)}
                               </div>
                             )}
 
-                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-muted">
+                            <div className="mt-0.5 flex h-4.5 min-w-0 flex-nowrap items-center gap-2 overflow-hidden whitespace-nowrap text-[11.5px] text-muted">
                               {dev.customName && dev.modelName && dev.modelName !== dev.name && (
-                                <span>{dev.modelName}</span>
+                                <span className="min-w-0 truncate">{dev.modelName}</span>
                               )}
                               {dev.online && dev.peerIp && (
-                                <span className="font-mono text-foreground/75">{dev.peerIp}</span>
+                                <span className="shrink-0 font-mono text-foreground/75">{dev.peerIp}</span>
                               )}
-                              <span>活跃于 {new Date(dev.lastSeenAt).toLocaleString()}</span>
+                              <span className="min-w-0 truncate">
+                                活跃于 {new Date(dev.lastSeenAt).toLocaleString()}
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -364,13 +366,13 @@ export function HeroConnectView({
 
           {/* Host Service & Live Telemetry Card */}
           <Card className="p-5">
-            <Card.Header>
+            <Card.Header className="min-h-7">
               <Card.Title className="text-[15px]">本机节点状态</Card.Title>
             </Card.Header>
             <Card.Content className="grid grid-cols-12 gap-4 pt-1">
               <Surface
                 variant="secondary"
-                className="col-span-6 flex flex-col justify-between gap-2 rounded-xl p-3.5"
+                className="col-span-6 flex min-h-[118px] flex-col justify-between gap-2 rounded-xl p-3.5"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-xs text-muted">
@@ -395,33 +397,35 @@ export function HeroConnectView({
                   </Tooltip>
                 </div>
 
-                <div className="font-mono text-[15px] font-semibold tracking-tight text-foreground tabular-nums">
+                <div className="truncate font-mono text-[15px] font-semibold tracking-tight text-foreground tabular-nums">
                   {lanAddress}
                 </div>
 
-                <div className="space-y-0.5 text-[11px]">
-                  {data.endpoints.tailscaleIp &&
-                    data.endpoints.remoteUrl.replace(/^https?:\/\//i, '') !==
-                      `${data.endpoints.tailscaleIp}:${data.endpoints.port}` && (
-                      <div className="truncate font-mono text-muted">
-                        Tailscale: {data.endpoints.tailscaleIp}:{data.endpoints.port}
-                      </div>
-                    )}
-                  {data.endpoints.remoteUrl && (
-                    <div className="truncate font-mono text-success">
-                      {/^https?:\/\/(100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.|[^/]+\.ts\.net)/i.test(
-                        data.endpoints.remoteUrl,
-                      )
-                        ? `Tailscale: ${data.endpoints.remoteUrl.replace(/^https?:\/\//i, '')}`
-                        : `远程: ${data.endpoints.remoteUrl}`}
+                <div className="h-4 min-w-0 text-[11px] leading-4">
+                  {data.endpoints.remoteUrl ? (
+                    <Tooltip>
+                      <Tooltip.Trigger className="block max-w-full truncate font-mono text-success">
+                        {/^https?:\/\/(100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\.|[^/]+\.ts\.net)/i.test(
+                          data.endpoints.remoteUrl,
+                        )
+                          ? `Tailscale: ${data.endpoints.remoteUrl.replace(/^https?:\/\//i, '')}`
+                          : `远程: ${data.endpoints.remoteUrl}`}
+                      </Tooltip.Trigger>
+                      <Tooltip.Content>{data.endpoints.remoteUrl}</Tooltip.Content>
+                    </Tooltip>
+                  ) : data.endpoints.tailscaleIp ? (
+                    <div className="truncate font-mono text-muted">
+                      Tailscale: {data.endpoints.tailscaleIp}:{data.endpoints.port}
                     </div>
+                  ) : (
+                    <div className="truncate text-muted/75">仅局域网监听</div>
                   )}
                 </div>
               </Surface>
 
               <Surface
                 variant="secondary"
-                className="col-span-6 flex flex-col justify-between gap-2.5 rounded-xl p-3.5"
+                className="col-span-6 flex min-h-[118px] flex-col justify-between gap-2.5 rounded-xl p-3.5"
               >
                 <div className="flex items-center justify-between gap-2 text-xs text-muted">
                   <span className="flex min-w-0 items-center gap-1.5 truncate">
@@ -467,18 +471,31 @@ export function HeroConnectView({
         {/* Right Secondary Column: Unified Pairing & Web Access Station */}
         <Card className="col-span-5 p-5">
           <Card.Header className="gap-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex h-8 items-center justify-between gap-2">
               <Card.Title className="text-[15px]">快速连接</Card.Title>
-              {pairTab === 'android' && (
+              {pairTab === 'android' ? (
                 <Button
                   size="sm"
                   variant="tertiary"
                   isDisabled={rotating}
                   onPress={() => void handleRotate()}
-                  className="[&_svg]:size-3.5"
+                  className="shrink-0 [&_svg]:size-3.5"
                 >
                   <RefreshCw className={rotating ? 'animate-spin' : undefined} />
                   刷新码
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onPress={() => {
+                    void navigator.clipboard.writeText(data.endpoints.webUrl);
+                    notify.success('已复制 Web 控制台地址');
+                  }}
+                  className="shrink-0 [&_svg]:size-3.5"
+                >
+                  <Copy />
+                  复制链接
                 </Button>
               )}
             </div>
@@ -519,9 +536,9 @@ export function HeroConnectView({
 
                 <Surface
                   variant="secondary"
-                  className="flex items-center justify-between gap-3 rounded-xl px-4 py-3"
+                  className="flex h-[60px] items-center justify-between gap-3 rounded-xl px-4"
                 >
-                  <span className="text-xs text-muted">一次性配对码</span>
+                  <span className="shrink-0 text-xs text-muted">一次性配对码</span>
                   <span className="font-mono text-[24px] font-bold tracking-[0.2em] text-accent tabular-nums">
                     {data.endpoints.pairCode}
                   </span>
@@ -529,7 +546,7 @@ export function HeroConnectView({
 
                 <Separator />
 
-                <p className="text-xs leading-relaxed text-muted">
+                <p className="min-h-[38px] text-xs leading-relaxed text-muted">
                   局域网内可在手机端直接点选本机并在电脑弹窗确认；跨网直接扫码配对。
                 </p>
               </div>
@@ -542,28 +559,28 @@ export function HeroConnectView({
                   />
                 </div>
 
-                <Surface variant="secondary" className="space-y-2.5 rounded-xl p-3">
-                  <div className="break-all font-mono text-[11.5px] leading-relaxed text-foreground">
-                    {data.endpoints.webUrl}
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    fullWidth
-                    onPress={() => {
-                      void navigator.clipboard.writeText(data.endpoints.webUrl);
-                      notify.success('已复制 Web 控制台地址');
-                    }}
-                    className="[&_svg]:size-3.5"
-                  >
-                    <Copy />
-                    复制访问链接
-                  </Button>
+                <Surface
+                  variant="secondary"
+                  className="flex h-[60px] flex-col justify-center gap-0.5 rounded-xl px-4"
+                >
+                  <span className="text-[11px] text-muted">浏览器访问地址</span>
+                  <Tooltip>
+                    <Tooltip.Trigger
+                      onClick={() => {
+                        void navigator.clipboard.writeText(data.endpoints.webUrl);
+                        notify.success('已复制 Web 控制台地址');
+                      }}
+                      className="block max-w-full cursor-pointer truncate text-left font-mono text-[12px] font-medium text-foreground transition-colors hover:text-accent"
+                    >
+                      {data.endpoints.webUrl}
+                    </Tooltip.Trigger>
+                    <Tooltip.Content>{data.endpoints.webUrl}</Tooltip.Content>
+                  </Tooltip>
                 </Surface>
 
                 <Separator />
 
-                <p className="text-xs leading-relaxed text-muted">
+                <p className="min-h-[38px] text-xs leading-relaxed text-muted">
                   任意手机或平板浏览器扫码免装即用，支持文字输入、光标滑板、宏按键与媒体切换。
                 </p>
               </div>

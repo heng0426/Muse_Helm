@@ -132,7 +132,7 @@ export function HeroAppUpdateDialog({
             <div>
               <Modal.Heading>{title}</Modal.Heading>
               {latest && (
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                <div className="mt-1 flex min-h-5 flex-wrap items-center gap-2 text-xs text-muted">
                   <span className="font-mono">{formatBytes(latest.sizeBytes)}</span>
                   {status.publishedAt && <span>· {status.publishedAt}</span>}
                   {status.stagedReady && !isDownloading && !isVerifying && (

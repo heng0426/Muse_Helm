@@ -250,19 +250,21 @@ export function HeroButtonEditorDialog({
                     const active = (draft.icon || 'zap').toLowerCase() === id;
                     return (
                       <Tooltip key={id}>
-                        <button
-                          type="button"
-                          aria-label={label}
-                          aria-pressed={active}
-                          onClick={() => setDraft({ ...draft, icon: id })}
-                          className={`flex h-8 w-full cursor-pointer items-center justify-center rounded-lg transition-colors ${
-                            active
-                              ? 'bg-accent text-accent-foreground'
-                              : 'text-muted hover:bg-default hover:text-foreground'
-                          }`}
-                        >
-                          <Icon className="size-3.5" />
-                        </button>
+                        <Tooltip.Trigger className="w-full">
+                          <button
+                            type="button"
+                            aria-label={label}
+                            aria-pressed={active}
+                            onClick={() => setDraft({ ...draft, icon: id })}
+                            className={`flex h-8 w-full cursor-pointer items-center justify-center rounded-lg transition-colors ${
+                              active
+                                ? 'bg-accent text-accent-foreground'
+                                : 'text-muted hover:bg-default hover:text-foreground'
+                            }`}
+                          >
+                            <Icon className="size-3.5" />
+                          </button>
+                        </Tooltip.Trigger>
                         <Tooltip.Content>{label}</Tooltip.Content>
                       </Tooltip>
                     );
@@ -811,28 +813,32 @@ export function HeroMacroGroupsEditor({
 
                       <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                         <Tooltip>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsNewBtn(false);
-                              setEditingBtn(btn);
-                            }}
-                            aria-label="编辑按键"
-                            className="cursor-pointer rounded-lg p-1 text-muted hover:bg-default hover:text-foreground"
-                          >
-                            <Pencil className="size-3.5" />
-                          </button>
+                          <Tooltip.Trigger className="inline-flex">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsNewBtn(false);
+                                setEditingBtn(btn);
+                              }}
+                              aria-label="编辑按键"
+                              className="cursor-pointer rounded-lg p-1 text-muted hover:bg-default hover:text-foreground"
+                            >
+                              <Pencil className="size-3.5" />
+                            </button>
+                          </Tooltip.Trigger>
                           <Tooltip.Content>编辑</Tooltip.Content>
                         </Tooltip>
                         <Tooltip>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteButton(btn.id)}
-                            aria-label="删除按键"
-                            className="cursor-pointer rounded-lg p-1 text-muted hover:bg-danger/15 hover:text-danger"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
+                          <Tooltip.Trigger className="inline-flex">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteButton(btn.id)}
+                              aria-label="删除按键"
+                              className="cursor-pointer rounded-lg p-1 text-muted hover:bg-danger/15 hover:text-danger"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          </Tooltip.Trigger>
                           <Tooltip.Content>删除</Tooltip.Content>
                         </Tooltip>
                       </div>

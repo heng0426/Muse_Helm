@@ -143,14 +143,14 @@ export function HeroMediaView({
     <div className="space-y-5">
       {/* Multi-Source Media Deck */}
       <Card className="p-5">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <Card.Title className="text-[15px]">多源媒体控制</Card.Title>
+        <Card.Header className="min-h-8 flex-row items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Card.Title className="shrink-0 text-[15px]">多源媒体控制</Card.Title>
             <Chip
               size="sm"
               variant="soft"
               color={media.extensionConnected ? 'success' : 'warning'}
-              className="gap-1"
+              className="shrink-0 gap-1 whitespace-nowrap"
             >
               <Chrome className="size-3" />
               {media.extensionConnected ? '浏览器扩展已连接' : '仅系统 SMTC'}
@@ -167,7 +167,7 @@ export function HeroMediaView({
                 );
                 notify.info('已复制扩展目录路径，请在浏览器扩展页加载已解压扩展');
               }}
-              className="[&_svg]:size-3.5"
+              className="shrink-0 [&_svg]:size-3.5"
             >
               <Copy />
               复制扩展路径
@@ -197,15 +197,16 @@ export function HeroMediaView({
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex h-6 min-w-0 items-center gap-2">
                         <Chip
                           size="sm"
                           variant="soft"
                           color={activeSource.status === 'playing' ? 'success' : 'default'}
+                          className="shrink-0 whitespace-nowrap"
                         >
                           {activeSource.status === 'playing' ? '播放中' : '已暂停'}
                         </Chip>
-                        <span className="truncate text-xs text-muted">
+                        <span className="min-w-0 truncate text-xs text-muted">
                           {activeSource.appName}
                           {activeSource.artist ? ` · ${activeSource.artist}` : ''}
                         </span>
@@ -310,7 +311,7 @@ export function HeroMediaView({
                   <span>媒体来源</span>
                   <span className="font-mono tabular-nums">{media.sources.length}</span>
                 </div>
-                <ScrollShadow className="max-h-[168px] space-y-1.5 pr-1">
+                <ScrollShadow className="h-[144px] space-y-1.5 pr-1">
                   {media.sources.map((src) => {
                     const selected = src.id === activeSource?.id;
                     return (
@@ -351,7 +352,7 @@ export function HeroMediaView({
 
       {/* WASAPI Mixer Console */}
       <Card className="p-5">
-        <Card.Header className="flex-row items-center justify-between gap-2">
+        <Card.Header className="min-h-7 flex-row items-center justify-between gap-2">
           <Card.Title className="text-[15px]">音量混音台（WASAPI）</Card.Title>
           <span className="font-mono text-xs text-muted tabular-nums">
             {volume.sessions.length} 个音频会话
