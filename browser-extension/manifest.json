@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Muse_Helm 媒体源桥接扩展",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "将浏览器内抖音、B站、YouTube 等多个媒体标签页实时桥接到本机 Muse_Helm，实现免抢焦点精准切源、切集与进度条跳转。",
   "permissions": ["tabs", "storage", "alarms"],
   "host_permissions": ["http://*/*", "https://*/*"],

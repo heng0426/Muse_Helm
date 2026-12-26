@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const APP_VERSION: &str = "2.8.1";
+pub const APP_VERSION: &str = "2.8.3";
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_HTTP_PORT: u16 = 28910;

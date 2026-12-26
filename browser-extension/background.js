@@ -48,7 +48,7 @@ function connect() {
       JSON.stringify({
         v: 1,
         type: "ext.hello",
-        payload: { browserName, version: "1.0.0" },
+        payload: { browserName, version: "1.0.1" },
       })
     );
     scanAllTabs();
