@@ -1,5 +1,3 @@
-import { useEffect, useRef, useState } from 'react';
-import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
   Ban,
@@ -11,7 +9,6 @@ import {
   Monitor,
   Moon,
   RefreshCw,
-  Save,
   Shield,
   SlidersHorizontal,
   Smartphone,
@@ -35,12 +32,12 @@ import {
   Tooltip,
 } from '@heroui/react';
 import { notify } from '@/lib/notify';
+import { useGeneralSettingsForm } from '@/lib/useGeneralSettingsForm';
 import type { GeneralSettingsPayload } from '@/shell-types';
 import type {
   AndroidUpdateManifest,
   AppConfig,
   AppUpdateStatus,
-  ProxyMode,
   UiStyle,
 } from '@/types';
 
@@ -120,153 +117,35 @@ export function HeroSettingsView({
   onSyncAndroidOta,
   onRelaunchAdmin,
 }: HeroSettingsViewProps) {
-  const [serverName, setServerName] = useState(config.serverName);
-  const [port, setPort] = useState(String(config.port));
-  const [theme, setTheme] = useState<'system' | 'light' | 'dark'>(config.theme);
-  const [autostart, setAutostart] = useState(config.autostart);
-  const [minimizeToTray, setMinimizeToTray] = useState(config.minimizeToTray);
-  const [allowLanWebhook, setAllowLanWebhook] = useState(config.allowLanWebhook);
-  const [adbPath, setAdbPath] = useState(config.adbPath);
-  const [autoUsbTunnel, setAutoUsbTunnel] = useState(config.autoUsbTunnel ?? true);
-  const [remoteUrl, setRemoteUrl] = useState(config.remoteUrl ?? '');
-  const [blockRemotePairing, setBlockRemotePairing] = useState(
-    config.blockRemotePairing ?? true,
-  );
-  const [proxyMode, setProxyMode] = useState<ProxyMode>(config.proxy?.mode ?? 'system');
-  const [proxyUrl, setProxyUrl] = useState(config.proxy?.url ?? '');
-  const [detectedProxy, setDetectedProxy] = useState<string | null>(systemProxy);
-  const [scanningProxy, setScanningProxy] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  const serverSnapshot = JSON.stringify({
-    serverName: config.serverName,
-    port: config.port,
-    theme: config.theme,
-    autostart: config.autostart,
-    minimizeToTray: config.minimizeToTray,
-    allowLanWebhook: config.allowLanWebhook,
-    adbPath: config.adbPath,
-    autoUsbTunnel: config.autoUsbTunnel ?? true,
-    remoteUrl: config.remoteUrl ?? '',
-    blockRemotePairing: config.blockRemotePairing ?? true,
-    proxyMode: config.proxy?.mode ?? 'system',
-    proxyUrl: config.proxy?.url ?? '',
+  const {
+    draft,
+    detectedProxy,
+    scanningProxy,
+    updateText,
+    updateToggle,
+    handleThemeChange,
+    handleProxyModeChange,
+    handleProxyUrlChange,
+    handleFieldFocus,
+    handleFieldBlur,
+    handlePickAdbPath,
+    handleScanProxy,
+  } = useGeneralSettingsForm({
+    config,
+    systemProxy,
+    onScanSystemProxy,
+    onPreviewTheme,
+    onSaveSettings,
   });
-  const lastSyncedRef = useRef(serverSnapshot);
-
-  useEffect(() => {
-    setDetectedProxy(systemProxy);
-  }, [systemProxy]);
-
-  useEffect(() => {
-    if (serverSnapshot === lastSyncedRef.current) return;
-    lastSyncedRef.current = serverSnapshot;
-    setServerName(config.serverName);
-    setPort(String(config.port));
-    setTheme(config.theme);
-    setAutostart(config.autostart);
-    setMinimizeToTray(config.minimizeToTray);
-    setAllowLanWebhook(config.allowLanWebhook);
-    setAdbPath(config.adbPath);
-    setAutoUsbTunnel(config.autoUsbTunnel ?? true);
-    setRemoteUrl(config.remoteUrl ?? '');
-    setBlockRemotePairing(config.blockRemotePairing ?? true);
-    setProxyMode(config.proxy?.mode ?? 'system');
-    setProxyUrl(config.proxy?.url ?? '');
-  }, [serverSnapshot, config]);
 
   const webhookCmd = `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${config.port}/api/notify" -ContentType "application/json" -Body '{"title":"Agent 已完成","body":"可以回来验收了","level":"success","vibrate":true,"wakeScreen":true}'`;
-
-  const handlePickAdbPath = async () => {
-    const selected = await open({
-      multiple: false,
-      defaultPath: adbPath || undefined,
-      title: '选择 adb.exe 可执行文件',
-      filters: [{ name: '可执行文件', extensions: ['exe'] }],
-    });
-    if (typeof selected === 'string' && selected.trim()) {
-      setAdbPath(selected);
-    }
-  };
-
-  const handleScanProxy = async () => {
-    setScanningProxy(true);
-    try {
-      const found = await onScanSystemProxy();
-      setDetectedProxy(found);
-      if (proxyMode === 'custom') {
-        if (found) {
-          setProxyUrl(found);
-          notify.success(`已填入系统代理：${found}`);
-        } else {
-          notify.info('当前未检测到系统代理');
-        }
-      } else if (found) {
-        notify.success(`已检测到系统代理：${found}`);
-      } else {
-        notify.info('当前未检测到系统代理（将直连）');
-      }
-    } catch (e) {
-      notify.error(String(e));
-    } finally {
-      setScanningProxy(false);
-    }
-  };
-
-  const handleSave = async () => {
-    const parsedPort = Number(port);
-    if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
-      notify.error('端口需在 1024 - 65535 之间');
-      return;
-    }
-    if (proxyMode === 'custom' && !proxyUrl.trim()) {
-      notify.error('请输入代理地址，或切换为系统代理 / 直连');
-      return;
-    }
-    const portChanged = parsedPort !== config.port;
-    setSaving(true);
-    try {
-      await onSaveSettings({
-        serverName,
-        port: parsedPort,
-        theme,
-        uiStyle,
-        autostart,
-        minimizeToTray,
-        allowLanWebhook,
-        adbPath,
-        autoUsbTunnel,
-        remoteUrl: remoteUrl.trim(),
-        blockRemotePairing,
-        proxy: {
-          mode: proxyMode,
-          url: proxyUrl.trim(),
-        },
-      });
-      notify.success(portChanged ? '设置已保存（修改端口需重启软件生效）' : '设置已保存');
-    } catch (e) {
-      notify.error(String(e));
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <div className="space-y-5">
       {/* Section 1: Appearance & Style */}
       <Card className="p-5">
-        <Card.Header className="min-h-8 flex-row items-center justify-between gap-3">
+        <Card.Header className="min-h-7">
           <Card.Title className="text-[15px]">外观与界面风格</Card.Title>
-          <Button
-            size="sm"
-            variant="primary"
-            isPending={saving}
-            onPress={() => void handleSave()}
-            className="[&_svg]:size-3.5"
-          >
-            <Save />
-            {saving ? '保存中...' : '保存设置'}
-          </Button>
         </Card.Header>
 
         <Card.Content className="space-y-4 pt-2">
@@ -328,11 +207,10 @@ export function HeroSettingsView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-[13px] font-medium text-foreground">深浅主题模式</span>
             <Tabs
-              selectedKey={theme}
+              selectedKey={draft.theme}
               onSelectionChange={(key) => {
                 if (key === 'system' || key === 'light' || key === 'dark') {
-                  setTheme(key);
-                  onPreviewTheme(key);
+                  handleThemeChange(key);
                 }
               }}
               className="w-auto"
@@ -373,25 +251,50 @@ export function HeroSettingsView({
               <TextField
                 fullWidth
                 variant="secondary"
-                value={serverName}
-                onChange={setServerName}
+                value={draft.serverName}
+                onChange={(v) => updateText('serverName', v)}
               >
                 <Label className="text-xs text-muted">主机展示名称</Label>
-                <Input variant="secondary" className="h-9 text-[13px]" />
+                <Input
+                  variant="secondary"
+                  className="h-9 text-[13px]"
+                  onFocus={() => handleFieldFocus('serverName')}
+                  onBlur={() => handleFieldBlur('serverName')}
+                />
               </TextField>
             </div>
             <div className="col-span-4">
-              <TextField fullWidth variant="secondary" value={port} onChange={setPort}>
+              <TextField
+                fullWidth
+                variant="secondary"
+                value={draft.port}
+                onChange={(v) => updateText('port', v)}
+              >
                 <Label className="text-xs text-muted">服务端口</Label>
-                <Input variant="secondary" className="h-9 font-mono text-[13px] tabular-nums" />
+                <Input
+                  variant="secondary"
+                  className="h-9 font-mono text-[13px] tabular-nums"
+                  onFocus={() => handleFieldFocus('port')}
+                  onBlur={() => handleFieldBlur('port')}
+                />
               </TextField>
             </div>
           </div>
 
           <div className="flex items-end gap-2">
-            <TextField fullWidth variant="secondary" value={adbPath} onChange={setAdbPath}>
+            <TextField
+              fullWidth
+              variant="secondary"
+              value={draft.adbPath}
+              onChange={(v) => updateText('adbPath', v)}
+            >
               <Label className="text-xs text-muted">ADB 可执行路径（USB 极速隧道）</Label>
-              <Input variant="secondary" className="h-9 font-mono text-[12.5px]" />
+              <Input
+                variant="secondary"
+                className="h-9 font-mono text-[12.5px]"
+                onFocus={() => handleFieldFocus('adbPath')}
+                onBlur={() => handleFieldBlur('adbPath')}
+              />
             </TextField>
             <Button
               size="sm"
@@ -410,13 +313,10 @@ export function HeroSettingsView({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[13px] font-medium text-foreground">网络代理</span>
               <Tabs
-                selectedKey={proxyMode}
+                selectedKey={draft.proxyMode}
                 onSelectionChange={(key) => {
                   if (key === 'system' || key === 'custom' || key === 'direct') {
-                    setProxyMode(key);
-                    if (key === 'custom' && !proxyUrl.trim() && detectedProxy) {
-                      setProxyUrl(detectedProxy);
-                    }
+                    handleProxyModeChange(key);
                   }
                 }}
                 className="w-auto"
@@ -443,17 +343,16 @@ export function HeroSettingsView({
               </Tabs>
             </div>
 
-            {proxyMode !== 'direct' && (
+            {draft.proxyMode !== 'direct' && (
               <div className="flex items-center gap-2">
                 <Input
                   variant="secondary"
-                  value={proxyMode === 'system' ? (detectedProxy ?? '') : proxyUrl}
-                  onChange={(e) => {
-                    if (proxyMode === 'system') setProxyMode('custom');
-                    setProxyUrl(e.target.value);
-                  }}
+                  value={draft.proxyMode === 'system' ? (detectedProxy ?? '') : draft.proxyUrl}
+                  onChange={(e) => handleProxyUrlChange(e.target.value)}
+                  onFocus={() => handleFieldFocus('proxyUrl')}
+                  onBlur={() => handleFieldBlur('proxyUrl')}
                   placeholder={
-                    proxyMode === 'system'
+                    draft.proxyMode === 'system'
                       ? '未检测到系统代理（可直接输入覆盖）'
                       : 'http://127.0.0.1:7897 或 socks5://127.0.0.1:7897'
                   }
@@ -479,20 +378,20 @@ export function HeroSettingsView({
             <SettingSwitchRow
               label="开机自动启动"
               description="开机后静默最小化到系统托盘运行"
-              checked={autostart}
-              onChange={setAutostart}
+              checked={draft.autostart}
+              onChange={(checked) => updateToggle('autostart', checked)}
             />
             <SettingSwitchRow
               label="关闭窗口时隐藏至托盘"
               description="保持后台服务与手机无线连接不断开"
-              checked={minimizeToTray}
-              onChange={setMinimizeToTray}
+              checked={draft.minimizeToTray}
+              onChange={(checked) => updateToggle('minimizeToTray', checked)}
             />
             <SettingSwitchRow
               label="插线自动开启 USB 隧道"
               description="检测到 USB 调试手机后自动映射端口并通知切换"
-              checked={autoUsbTunnel}
-              onChange={setAutoUsbTunnel}
+              checked={draft.autoUsbTunnel}
+              onChange={(checked) => updateToggle('autoUsbTunnel', checked)}
             />
           </div>
         </Card.Content>
@@ -508,18 +407,29 @@ export function HeroSettingsView({
         </Card.Header>
 
         <Card.Content className="space-y-4 pt-2">
-          <TextField fullWidth variant="secondary" value={remoteUrl} onChange={setRemoteUrl}>
+          <TextField
+            fullWidth
+            variant="secondary"
+            value={draft.remoteUrl}
+            onChange={(v) => updateText('remoteUrl', v)}
+          >
             <Label className="text-xs text-muted">
               Tailscale IP 或远程地址（扫码配对将自动同步给手机）
             </Label>
-            <Input variant="secondary" placeholder="100.116.7.63" className="h-9 font-mono text-[12.5px]" />
+            <Input
+              variant="secondary"
+              placeholder="100.116.7.63"
+              className="h-9 font-mono text-[12.5px]"
+              onFocus={() => handleFieldFocus('remoteUrl')}
+              onBlur={() => handleFieldBlur('remoteUrl')}
+            />
           </TextField>
 
           <SettingSwitchRow
             label="禁止通过反向代理进行首次配对"
             description="避免公网反代暴露配对入口，Tailscale 与局域网不受影响"
-            checked={blockRemotePairing}
-            onChange={setBlockRemotePairing}
+            checked={draft.blockRemotePairing}
+            onChange={(checked) => updateToggle('blockRemotePairing', checked)}
           />
 
           <Separator />
@@ -553,8 +463,8 @@ export function HeroSettingsView({
           <SettingSwitchRow
             label="允许局域网携带 Bearer Token 调用 Webhook"
             description={`默认仅 127.0.0.1 免密调用；Token: ${config.webhookToken}`}
-            checked={allowLanWebhook}
-            onChange={setAllowLanWebhook}
+            checked={draft.allowLanWebhook}
+            onChange={(checked) => updateToggle('allowLanWebhook', checked)}
           />
         </Card.Content>
       </Card>

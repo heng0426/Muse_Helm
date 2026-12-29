@@ -18,7 +18,7 @@ export type GeneralSettingsPayload = {
   serverName: string;
   port: number;
   theme: 'system' | 'light' | 'dark';
-  uiStyle: UiStyle;
+  uiStyle?: UiStyle;
   autostart: boolean;
   minimizeToTray: boolean;
   allowLanWebhook: boolean;
