@@ -443,6 +443,18 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("floating_clipboard_auto_capture", false)
         set(v) = prefs.edit().putBoolean("floating_clipboard_auto_capture", v).apply()
 
+    var floatingBallHaptics: Boolean
+        get() = prefs.getBoolean("floating_ball_haptics", true)
+        set(v) = prefs.edit().putBoolean("floating_ball_haptics", v).apply()
+
+    var floatingBallRipple: Boolean
+        get() = prefs.getBoolean("floating_ball_ripple", true)
+        set(v) = prefs.edit().putBoolean("floating_ball_ripple", v).apply()
+
+    var floatingBallCapsule: Boolean
+        get() = prefs.getBoolean("floating_ball_capsule", true)
+        set(v) = prefs.edit().putBoolean("floating_ball_capsule", v).apply()
+
     var keepAliveAutoStartConfirmed: Boolean
         get() = prefs.getBoolean("keep_alive_autostart_confirmed", false)
         set(v) = prefs.edit().putBoolean("keep_alive_autostart_confirmed", v).apply()

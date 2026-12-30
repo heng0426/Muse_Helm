@@ -99,6 +99,7 @@ class FloatingClipboardOverlay(
 
     private val ballContainerSizePx = dp(52)
     private val ballVisualSizePx = dp(44)
+    private val rippleWindowSizePx = dp(72)
     private val edgeMarginPx = dp(6)
     private val closeZoneSizePx = dp(60)
     private val closeZoneBottomMarginPx = dp(48)
@@ -116,6 +117,8 @@ class FloatingClipboardOverlay(
 
     private var capsuleView: TextView? = null
     private var capsuleDismissRunnable: Runnable? = null
+
+    private var rippleView: RippleOverlayView? = null
 
     private var popoverRoot: PopoverRootFrame? = null
     private var popoverJob: Job? = null
@@ -240,6 +243,7 @@ class FloatingClipboardOverlay(
         snapAnimator = null
         dismissPopover()
         dismissCapsule()
+        removeRippleView()
         hideCloseZone()
         removeProbeView()
         val container = ballContainer
@@ -264,6 +268,10 @@ class FloatingClipboardOverlay(
 
     fun showSyncFeedback(activity: ClipboardSyncActivity) = runOnMain {
         if (!isBallShown) return@runOnMain
+        val showRipple = controller.rippleEnabled.value
+        val showCapsule = controller.capsuleEnabled.value
+        if (!showRipple && !showCapsule) return@runOnMain
+
         val palette = currentPalette()
         val pulseColor = when {
             activity.isError -> palette.danger
@@ -271,14 +279,75 @@ class FloatingClipboardOverlay(
             else -> palette.mint
         }
         wakeBallFromIdle()
-        ballView?.triggerPulse(pulseColor)
-        showCapsule(
-            text = FloatingCapsuleFormatter.formatSyncCapsule(activity),
-            accentColor = pulseColor,
-            isError = activity.isError,
-            durationMs = if (activity.isError) 2200L else 1500L,
-        )
+        if (showRipple) {
+            spawnRipple(pulseColor)
+        }
+        if (showCapsule) {
+            showCapsule(
+                text = FloatingCapsuleFormatter.formatSyncCapsule(activity),
+                accentColor = pulseColor,
+                isError = activity.isError,
+                durationMs = if (activity.isError) 2200L else 1500L,
+            )
+        }
         scheduleIdleTuck()
+    }
+
+    private inline fun runHaptic(block: HapticEngine.() -> Unit) {
+        if (controller.hapticsEnabled.value) {
+            haptics.block()
+        }
+    }
+
+    private fun spawnRipple(color: Int) {
+        if (!isBallShown || !controller.canDrawOverlays()) return
+        val bParams = ballParams ?: return
+        removeRippleView()
+
+        // Ensure the ball sits at its exact untucked center before aligning the ripple overlay.
+        ballView?.let { ball ->
+            ball.animate().cancel()
+            ball.alpha = 1f
+            ball.translationX = 0f
+            isIdleTucked = false
+        }
+
+        val centerX = bParams.x + ballContainerSizePx / 2
+        val centerY = bParams.y + ballContainerSizePx / 2
+        val view = RippleOverlayView(
+            context = appContext,
+            baseRadiusPx = ballVisualSizePx / 2f,
+            maxExpandPx = dp(9).toFloat(),
+            strokeWidthPx = dp(2).toFloat(),
+            rippleColor = color,
+        )
+        val winParams = WindowManager.LayoutParams(
+            rippleWindowSizePx,
+            rippleWindowSizePx,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = centerX - rippleWindowSizePx / 2
+            y = centerY - rippleWindowSizePx / 2
+        }
+        if (!runCatching { wm.addView(view, winParams) }.isSuccess) return
+        rippleView = view
+        view.start {
+            if (rippleView === view) {
+                removeRippleView()
+            }
+        }
+    }
+
+    private fun removeRippleView() {
+        val view = rippleView ?: return
+        rippleView = null
+        view.cancel()
+        runCatching { wm.removeViewImmediate(view) }
     }
 
     /**
@@ -434,7 +503,7 @@ class FloatingClipboardOverlay(
                     val lp = Runnable {
                         longPressFired = true
                         ballView?.setPressedVisual(false)
-                        haptics.modeToggle()
+                        runHaptic { modeToggle() }
                         togglePopover()
                     }
                     longPressRunnable = lp
@@ -476,7 +545,7 @@ class FloatingClipboardOverlay(
                         if (nowInside != insideCloseZone) {
                             insideCloseZone = nowInside
                             closeZoneCircle?.setHighlighted(nowInside)
-                            if (nowInside) haptics.dragSwap()
+                            if (nowInside) runHaptic { dragSwap() }
                         }
                     }
                     true
@@ -489,7 +558,7 @@ class FloatingClipboardOverlay(
                         val dropToClose = event.actionMasked == MotionEvent.ACTION_UP && insideCloseZone
                         hideCloseZone()
                         if (dropToClose) {
-                            haptics.modeToggle()
+                            runHaptic { modeToggle() }
                             controller.exitMode()
                             return@setOnTouchListener true
                         }
@@ -512,7 +581,7 @@ class FloatingClipboardOverlay(
                         animateBallTo(target.xPx, target.yPx)
                         scheduleIdleTuck()
                     } else if (!longPressFired && event.actionMasked == MotionEvent.ACTION_UP) {
-                        haptics.buttonClick()
+                        runHaptic { buttonClick() }
                         if (popoverRoot != null) {
                             dismissPopover()
                         } else if (client.connectionState.value == ConnectionState.CONNECTED) {
@@ -819,19 +888,46 @@ class FloatingClipboardOverlay(
         root.requestFocus()
 
         popoverJob = popoverScope.launch {
-            combine(
+            val baseFlow = combine(
                 client.connectionState,
                 client.transportMode,
                 client.snapshot,
                 controller.isAutoCaptureEnabled,
                 controller.isAccessibilityServiceConnected,
             ) { conn, transport, snap, autoCap, a11yConn ->
-                PopoverState(conn, transport, snap, autoCap, a11yConn)
+                PopoverBaseState(conn, transport, snap, autoCap, a11yConn)
+            }
+            val feedbackFlow = combine(
+                controller.hapticsEnabled,
+                controller.rippleEnabled,
+                controller.capsuleEnabled,
+            ) { hapticsOn, rippleOn, capsuleOn ->
+                Triple(hapticsOn, rippleOn, capsuleOn)
+            }
+            combine(baseFlow, feedbackFlow) { base, fb ->
+                PopoverState(
+                    connState = base.connState,
+                    transport = base.transport,
+                    snap = base.snap,
+                    autoCaptureEnabled = base.autoCaptureEnabled,
+                    a11yConnected = base.a11yConnected,
+                    hapticsEnabled = fb.first,
+                    rippleEnabled = fb.second,
+                    capsuleEnabled = fb.third,
+                )
             }.collect { st ->
                 renderPopover(contentHost, st)
             }
         }
     }
+
+    private data class PopoverBaseState(
+        val connState: ConnectionState,
+        val transport: TransportMode,
+        val snap: com.musehelm.app.model.ConsoleSnapshot,
+        val autoCaptureEnabled: Boolean,
+        val a11yConnected: Boolean,
+    )
 
     private data class PopoverState(
         val connState: ConnectionState,
@@ -839,6 +935,9 @@ class FloatingClipboardOverlay(
         val snap: com.musehelm.app.model.ConsoleSnapshot,
         val autoCaptureEnabled: Boolean,
         val a11yConnected: Boolean,
+        val hapticsEnabled: Boolean,
+        val rippleEnabled: Boolean,
+        val capsuleEnabled: Boolean,
     )
 
     private fun renderPopover(host: LinearLayout, st: PopoverState) {
@@ -932,7 +1031,7 @@ class FloatingClipboardOverlay(
                 setColor(palette.accent)
             }
             setOnClickListener {
-                haptics.buttonClick()
+                runHaptic { buttonClick() }
                 captureAndPushClipboard(manual = true)
             }
         }
@@ -958,7 +1057,7 @@ class FloatingClipboardOverlay(
                 setStroke(dp(1), if (autoActive) withAlpha(palette.mint, 140) else palette.border)
             }
             setOnClickListener {
-                haptics.buttonClick()
+                runHaptic { buttonClick() }
                 if (!a11yReady) {
                     controller.setAutoCaptureEnabled(true)
                     dismissPopover()
@@ -973,6 +1072,38 @@ class FloatingClipboardOverlay(
             actions,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(10)
+            },
+        )
+
+        // 2.5 Feedback Toggle Chips Row: 震动 / 涟漪 / 弹窗
+        val feedbackRow = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        feedbackRow.addView(
+            makeFeedbackToggleChip("震动", st.hapticsEnabled, palette) {
+                val next = !st.hapticsEnabled
+                controller.setHapticsEnabled(next)
+                if (next) haptics.buttonClick()
+            },
+            LinearLayout.LayoutParams(0, dp(28), 1f).apply { marginEnd = dp(6) },
+        )
+        feedbackRow.addView(
+            makeFeedbackToggleChip("涟漪", st.rippleEnabled, palette) {
+                controller.setRippleEnabled(!st.rippleEnabled)
+            },
+            LinearLayout.LayoutParams(0, dp(28), 1f).apply { marginEnd = dp(6) },
+        )
+        feedbackRow.addView(
+            makeFeedbackToggleChip("弹窗", st.capsuleEnabled, palette) {
+                controller.setCapsuleEnabled(!st.capsuleEnabled)
+            },
+            LinearLayout.LayoutParams(0, dp(28), 1f),
+        )
+        host.addView(
+            feedbackRow,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
             },
         )
 
@@ -1033,7 +1164,7 @@ class FloatingClipboardOverlay(
                     setTextColor(palette.amber)
                     setPadding(dp(8), dp(2), dp(2), dp(2))
                     setOnClickListener {
-                        haptics.buttonClick()
+                        runHaptic { buttonClick() }
                         actionBlock()
                     }
                 }
@@ -1098,7 +1229,32 @@ class FloatingClipboardOverlay(
             setColor(bgColor)
         }
         setOnClickListener {
-            haptics.buttonClick()
+            runHaptic { buttonClick() }
+            onClick()
+        }
+    }
+
+    private fun makeFeedbackToggleChip(
+        label: String,
+        active: Boolean,
+        palette: OverlayPalette,
+        onClick: () -> Unit,
+    ): TextView = TextView(appContext).apply {
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        setTextColor(if (active) palette.accent else palette.inkMuted)
+        gravity = Gravity.CENTER
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(999).toFloat()
+            setColor(if (active) withAlpha(palette.accent, 34) else palette.insetBg)
+            setStroke(dp(1), if (active) withAlpha(palette.accent, 145) else palette.border)
+        }
+        setOnClickListener {
+            if (label != "震动") {
+                runHaptic { buttonClick() }
+            }
             onClick()
         }
     }
@@ -1121,7 +1277,7 @@ class FloatingClipboardOverlay(
                 dismissPopover()
                 scope.launch {
                     val ok = clipboardSync.copyEntryToLocal(entry)
-                    if (ok && isBallShown) {
+                    if (ok && isBallShown && controller.capsuleEnabled.value) {
                         val preview = if (entry.kind == "image") "已复制图片" else FloatingCapsuleFormatter.truncateSingleLine(entry.preview, 14)
                         showCapsule("✓ $preview", palette.mint, isError = false, durationMs = 1500L)
                     }
@@ -1166,10 +1322,12 @@ class FloatingClipboardOverlay(
                     setColor(withAlpha(palette.accent, 26))
                 }
                 setOnClickListener {
-                    haptics.buttonClick()
+                    runHaptic { buttonClick() }
                     client.applyClipboardEntry(entry.id)
                     dismissPopover()
-                    showCapsule("↗ 已重推至电脑", palette.mint, isError = false, durationMs = 1500L)
+                    if (controller.capsuleEnabled.value) {
+                        showCapsule("↗ 已重推至电脑", palette.mint, isError = false, durationMs = 1500L)
+                    }
                 }
             }
             row.addView(repushBtn, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(6) })
@@ -1204,7 +1362,6 @@ class FloatingClipboardOverlay(
         ball.updateState(
             palette = palette,
             statusColor = statusColor,
-            autoCaptureActive = controller.isAutoCaptureEffective(),
         )
     }
 
@@ -1315,11 +1472,7 @@ class FloatingClipboardOverlay(
     ) : View(context) {
         private var palette = currentPalette()
         private var statusColor = palette.amber
-        private var autoCaptureActive = false
         private var pressedDown = false
-        private var pulseProgress = 0f
-        private var pulseColor = palette.accent
-        private var pulseAnimator: ValueAnimator? = null
 
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -1330,10 +1483,9 @@ class FloatingClipboardOverlay(
         }
         private val rectTmp = RectF()
 
-        fun updateState(palette: OverlayPalette, statusColor: Int, autoCaptureActive: Boolean) {
+        fun updateState(palette: OverlayPalette, statusColor: Int) {
             this.palette = palette
             this.statusColor = statusColor
-            this.autoCaptureActive = autoCaptureActive
             invalidate()
         }
 
@@ -1347,56 +1499,23 @@ class FloatingClipboardOverlay(
             invalidate()
         }
 
-        fun triggerPulse(color: Int) {
-            pulseColor = color
-            pulseAnimator?.cancel()
-            pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 520L
-                interpolator = DecelerateInterpolator()
-                addUpdateListener {
-                    pulseProgress = it.animatedValue as Float
-                    invalidate()
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        pulseProgress = 0f
-                        invalidate()
-                    }
-                })
-                start()
-            }
-        }
-
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
             val radius = visualSizePx / 2f
 
-            // Subtle ambient ring shadow (hardware-accelerated friendly)
+            // Concentric ambient halo ring (strictly centered at cx, cy)
             fillPaint.style = Paint.Style.FILL
             fillPaint.color = if (palette.isDark) Color.argb(95, 0, 0, 0) else Color.argb(42, 20, 26, 60)
-            canvas.drawCircle(cx, cy + dp(1).toFloat(), radius + dp(2).toFloat(), fillPaint)
-
-            // Sync pulse ring
-            if (pulseProgress > 0f && pulseProgress < 1f) {
-                val pRadius = radius + dp(10) * pulseProgress
-                val pAlpha = ((1f - pulseProgress) * 190f).roundToInt()
-                strokePaint.strokeWidth = dp(2).toFloat()
-                strokePaint.color = withAlpha(pulseColor, pAlpha)
-                canvas.drawCircle(cx, cy, pRadius, strokePaint)
-            }
+            canvas.drawCircle(cx, cy, radius + dp(2).toFloat(), fillPaint)
 
             // Main ball surface
             fillPaint.color = if (pressedDown) palette.insetBg else palette.cardBg
             canvas.drawCircle(cx, cy, radius, fillPaint)
 
-            // Outer border (gains subtle mint halo when accessibility auto-capture is active)
-            strokePaint.strokeWidth = if (autoCaptureActive) (dp(2).toFloat()) else (dp(1).toFloat())
-            strokePaint.color = if (autoCaptureActive) {
-                withAlpha(palette.mint, 175)
-            } else {
-                palette.border
-            }
+            // Concentric outer ring expressing connection state (mint / amber / danger)
+            strokePaint.strokeWidth = dp(2).toFloat()
+            strokePaint.color = statusColor
             canvas.drawCircle(cx, cy, radius - strokePaint.strokeWidth / 2f, strokePaint)
 
             // Minimal crisp clipboard glyph
@@ -1424,15 +1543,64 @@ class FloatingClipboardOverlay(
             iconPaint.color = palette.accent
             canvas.drawLine(lineStart, lineY1, lineEnd, lineY1, iconPaint)
             canvas.drawLine(lineStart, lineY2, lineEnd - bodyW * 0.14f, lineY2, iconPaint)
+        }
+    }
 
-            // Connection status dot on bottom-right rim
-            val dotR = dp(5).toFloat()
-            val dotCx = cx + radius * 0.68f
-            val dotCy = cy + radius * 0.68f
-            fillPaint.color = palette.cardBg
-            canvas.drawCircle(dotCx, dotCy, dotR + dp(2).toFloat(), fillPaint)
-            fillPaint.color = statusColor
-            canvas.drawCircle(dotCx, dotCy, dotR, fillPaint)
+    private class RippleOverlayView(
+        context: Context,
+        private val baseRadiusPx: Float,
+        private val maxExpandPx: Float,
+        private val strokeWidthPx: Float,
+        private val rippleColor: Int,
+    ) : View(context) {
+        private var progress = 0f
+        private var animator: ValueAnimator? = null
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeWidthPx
+        }
+
+        fun start(onEnd: () -> Unit) {
+            animator?.cancel()
+            var endedByCancel = false
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 520L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    progress = it.animatedValue as Float
+                    invalidate()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        endedByCancel = true
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!endedByCancel) onEnd()
+                    }
+                })
+                start()
+            }
+        }
+
+        fun cancel() {
+            animator?.cancel()
+            animator = null
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            if (progress <= 0f || progress >= 1f) return
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = baseRadiusPx + maxExpandPx * progress
+            val alpha = ((1f - progress) * 205f).roundToInt().coerceIn(0, 255)
+            ringPaint.color = Color.argb(
+                alpha,
+                Color.red(rippleColor),
+                Color.green(rippleColor),
+                Color.blue(rippleColor),
+            )
+            canvas.drawCircle(cx, cy, radius, ringPaint)
         }
     }
 

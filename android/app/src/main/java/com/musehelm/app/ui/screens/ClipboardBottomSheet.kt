@@ -90,6 +90,9 @@ fun ClipboardBottomSheet(
     hasCredentials: Boolean = true,
     floatingActive: Boolean = false,
     floatingAutoCapture: Boolean = false,
+    floatingHapticsEnabled: Boolean = true,
+    floatingRippleEnabled: Boolean = true,
+    floatingCapsuleEnabled: Boolean = true,
     accessibilityReady: Boolean = false,
     fileConfig: FileTransferConfig,
     fileRows: List<FileTransferRow>,
@@ -101,7 +104,9 @@ fun ClipboardBottomSheet(
     onEnterFloatingMode: () -> Unit = {},
     onExitFloatingMode: () -> Unit = {},
     onToggleFloatingAutoCapture: (Boolean) -> Unit = {},
-    onOpenAccessibilitySettings: () -> Unit = {},
+    onToggleFloatingHaptics: (Boolean) -> Unit = {},
+    onToggleFloatingRipple: (Boolean) -> Unit = {},
+    onToggleFloatingCapsule: (Boolean) -> Unit = {},
     onSetPeerRoute: (peerKey: String, pushTo: Boolean?, acceptFrom: Boolean?) -> Unit,
     onEnableServerClipboard: () -> Unit,
     onPushPhoneClipboard: () -> Unit,
@@ -268,6 +273,9 @@ fun ClipboardBottomSheet(
                             hasCredentials = hasCredentials,
                             floatingActive = floatingActive,
                             floatingAutoCapture = floatingAutoCapture,
+                            floatingHapticsEnabled = floatingHapticsEnabled,
+                            floatingRippleEnabled = floatingRippleEnabled,
+                            floatingCapsuleEnabled = floatingCapsuleEnabled,
                             accessibilityReady = accessibilityReady,
                             showOptions = showClipOptions,
                             onToggleAutoReceive = onToggleAutoReceive,
@@ -276,7 +284,9 @@ fun ClipboardBottomSheet(
                             onEnterFloatingMode = onEnterFloatingMode,
                             onExitFloatingMode = onExitFloatingMode,
                             onToggleFloatingAutoCapture = onToggleFloatingAutoCapture,
-                            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                            onToggleFloatingHaptics = onToggleFloatingHaptics,
+                            onToggleFloatingRipple = onToggleFloatingRipple,
+                            onToggleFloatingCapsule = onToggleFloatingCapsule,
                             onSetPeerRoute = onSetPeerRoute,
                             onEnableServerClipboard = onEnableServerClipboard,
                             onPushPhoneClipboard = onPushPhoneClipboard,
@@ -383,6 +393,9 @@ private fun ColumnScope.ClipboardTabContent(
     hasCredentials: Boolean,
     floatingActive: Boolean,
     floatingAutoCapture: Boolean,
+    floatingHapticsEnabled: Boolean,
+    floatingRippleEnabled: Boolean,
+    floatingCapsuleEnabled: Boolean,
     accessibilityReady: Boolean,
     showOptions: Boolean,
     onToggleAutoReceive: (Boolean) -> Unit,
@@ -391,7 +404,9 @@ private fun ColumnScope.ClipboardTabContent(
     onEnterFloatingMode: () -> Unit,
     onExitFloatingMode: () -> Unit,
     onToggleFloatingAutoCapture: (Boolean) -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
+    onToggleFloatingHaptics: (Boolean) -> Unit,
+    onToggleFloatingRipple: (Boolean) -> Unit,
+    onToggleFloatingCapsule: (Boolean) -> Unit,
     onSetPeerRoute: (peerKey: String, pushTo: Boolean?, acceptFrom: Boolean?) -> Unit,
     onEnableServerClipboard: () -> Unit,
     onPushPhoneClipboard: () -> Unit,
@@ -512,6 +527,42 @@ private fun ColumnScope.ClipboardTabContent(
                             }
                         },
                     )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.8.dp,
+                    color = p.deckBorder.copy(alpha = 0.55f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "悬浮球反馈",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.inkPrimary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FloatingFeedbackChip(
+                            label = "震动",
+                            checked = floatingHapticsEnabled,
+                            onClick = { onToggleFloatingHaptics(!floatingHapticsEnabled) },
+                        )
+                        FloatingFeedbackChip(
+                            label = "涟漪",
+                            checked = floatingRippleEnabled,
+                            onClick = { onToggleFloatingRipple(!floatingRippleEnabled) },
+                        )
+                        FloatingFeedbackChip(
+                            label = "弹窗",
+                            checked = floatingCapsuleEnabled,
+                            onClick = { onToggleFloatingCapsule(!floatingCapsuleEnabled) },
+                        )
+                    }
                 }
 
                 if (canSyncNow && peers.isNotEmpty()) {
@@ -821,6 +872,63 @@ internal fun BoundedTonalSquareButton(
             contentDescription = contentDescription,
             tint = tint,
             modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun FloatingFeedbackChip(
+    label: String,
+    checked: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
+        label = "floatingFeedbackChipScale",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (checked) p.accentPrimary.copy(alpha = 0.14f) else p.pillTrack,
+        animationSpec = tween(150),
+        label = "floatingFeedbackChipBg",
+    )
+    val borderCol by animateColorAsState(
+        targetValue = if (checked) p.accentPrimary.copy(alpha = 0.55f) else p.deckBorder,
+        animationSpec = tween(150),
+        label = "floatingFeedbackChipBorder",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (checked) p.accentPrimary else p.inkMuted,
+        animationSpec = tween(140),
+        label = "floatingFeedbackChipFg",
+    )
+    Box(
+        modifier = Modifier
+            .height(28.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, borderCol, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = p.accentPrimary),
+                onClick = onClick,
+            )
+            .padding(horizontal = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
         )
     }
 }
