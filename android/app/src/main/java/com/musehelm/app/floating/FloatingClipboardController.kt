@@ -48,6 +48,15 @@ class FloatingClipboardController(
     private val _isAccessibilityServiceConnected = MutableStateFlow(false)
     val isAccessibilityServiceConnected = _isAccessibilityServiceConnected.asStateFlow()
 
+    private val _hapticsEnabled = MutableStateFlow(prefs.floatingBallHaptics)
+    val hapticsEnabled = _hapticsEnabled.asStateFlow()
+
+    private val _rippleEnabled = MutableStateFlow(prefs.floatingBallRipple)
+    val rippleEnabled = _rippleEnabled.asStateFlow()
+
+    private val _capsuleEnabled = MutableStateFlow(prefs.floatingBallCapsule)
+    val capsuleEnabled = _capsuleEnabled.asStateFlow()
+
     private val overlay = FloatingClipboardOverlay(
         appContext = appContext,
         scope = scope,
@@ -174,6 +183,24 @@ class FloatingClipboardController(
         _isAutoCaptureEnabled.value = enabled
         refreshAccessibilityConnectedState()
     }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        prefs.floatingBallHaptics = enabled
+        _hapticsEnabled.value = enabled
+    }
+
+    fun setRippleEnabled(enabled: Boolean) {
+        prefs.floatingBallRipple = enabled
+        _rippleEnabled.value = enabled
+    }
+
+    fun setCapsuleEnabled(enabled: Boolean) {
+        prefs.floatingBallCapsule = enabled
+        _capsuleEnabled.value = enabled
+    }
+
+    fun shouldVibrateOnSync(): Boolean =
+        if (_isModeActive.value && !appRuntime.isAppInForeground) _hapticsEnabled.value else true
 
     fun onAccessibilityServiceConnected(connected: Boolean) {
         _isAccessibilityServiceConnected.value = connected

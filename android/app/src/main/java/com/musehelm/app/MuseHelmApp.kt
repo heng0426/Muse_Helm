@@ -105,6 +105,9 @@ class MuseHelmApp : Application() {
             prefs = prefs,
             client = client,
             haptics = haptics,
+            shouldVibrateProvider = {
+                if (::floatingClipboard.isInitialized) floatingClipboard.shouldVibrateOnSync() else true
+            },
         )
         fileTransfer = FileTransferManager(
             appContext = this,

@@ -92,6 +92,9 @@ fun DeckScreen(
     val clipBusy by vm.clipboardSync.busy.collectAsState()
     val floatingActive by vm.floatingClipboard.isModeActive.collectAsState()
     val floatingAutoCapture by vm.floatingClipboard.isAutoCaptureEnabled.collectAsState()
+    val floatingHapticsEnabled by vm.floatingClipboard.hapticsEnabled.collectAsState()
+    val floatingRippleEnabled by vm.floatingClipboard.rippleEnabled.collectAsState()
+    val floatingCapsuleEnabled by vm.floatingClipboard.capsuleEnabled.collectAsState()
     val a11yConnected by vm.floatingClipboard.isAccessibilityServiceConnected.collectAsState()
     val fileRows by vm.fileTransfer.rows.collectAsState()
     val pendingFileCount by vm.fileTransfer.pendingCount.collectAsState()
@@ -901,6 +904,9 @@ fun DeckScreen(
                 hasCredentials = vm.prefs.hasCredentials(),
                 floatingActive = floatingActive,
                 floatingAutoCapture = floatingAutoCapture,
+                floatingHapticsEnabled = floatingHapticsEnabled,
+                floatingRippleEnabled = floatingRippleEnabled,
+                floatingCapsuleEnabled = floatingCapsuleEnabled,
                 accessibilityReady = a11yConnected || vm.floatingClipboard.isAccessibilityServiceEnabledInSettings(),
                 fileConfig = snap.fileTransfer.config,
                 fileRows = fileRows,
@@ -926,7 +932,12 @@ fun DeckScreen(
                         onOpenAccessibilitySettings()
                     }
                 },
-                onOpenAccessibilitySettings = { onOpenAccessibilitySettings() },
+                onToggleFloatingHaptics = { enabled ->
+                    vm.floatingClipboard.setHapticsEnabled(enabled)
+                    if (enabled) vm.haptics.buttonClick()
+                },
+                onToggleFloatingRipple = { vm.floatingClipboard.setRippleEnabled(it) },
+                onToggleFloatingCapsule = { vm.floatingClipboard.setCapsuleEnabled(it) },
                 onSetPeerRoute = { peerKey, pushTo, acceptFrom ->
                     vm.setClipboardRoute(peerKey, pushTo, acceptFrom)
                 },

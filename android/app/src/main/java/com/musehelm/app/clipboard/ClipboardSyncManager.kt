@@ -54,6 +54,7 @@ class ClipboardSyncManager(
     private val prefs: PrefsStore,
     private val client: MuseHelmClient,
     private val haptics: HapticEngine,
+    private val shouldVibrateProvider: () -> Boolean = { true },
 ) {
     private val clipboardManager =
         appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -184,7 +185,7 @@ class ClipboardSyncManager(
 
         val ok = applyEntryToLocalClipboard(entry, notifyUser = false)
         if (ok) {
-            haptics.buttonClick()
+            if (shouldVibrateProvider()) haptics.buttonClick()
             val from = entry.sourceDeviceName.ifBlank { "设备" }
             val label = if (entry.kind == "image") "已同步来自 $from 的图片" else "已同步来自 $from 的剪贴板"
             _feedback.tryEmit(ClipboardFeedback(label, isError = false))
@@ -203,7 +204,7 @@ class ClipboardSyncManager(
     suspend fun copyEntryToLocal(entry: ClipboardEntry): Boolean {
         val ok = applyEntryToLocalClipboard(entry, notifyUser = true)
         if (ok) {
-            haptics.buttonClick()
+            if (shouldVibrateProvider()) haptics.buttonClick()
             _feedback.tryEmit(
                 ClipboardFeedback(
                     if (entry.kind == "image") "图片已复制到手机剪贴板" else "文本已复制到手机剪贴板",
@@ -386,7 +387,7 @@ class ClipboardSyncManager(
                 val peerLabel = if (peerCount == 0) "无互通设备" else if (peerCount == 1) "电脑" else "${peerCount}台设备"
                 if (manual) {
                     val msg = if (peerCount == 0) "已记录，当前无已互通的接收设备" else "已推送文本至 $peerCount 台互通设备"
-                    haptics.buttonClick()
+                    if (shouldVibrateProvider()) haptics.buttonClick()
                     _feedback.tryEmit(ClipboardFeedback(msg))
                 }
                 _syncActivity.tryEmit(
@@ -417,7 +418,7 @@ class ClipboardSyncManager(
                     } else {
                         "已推送文本至 ${entry.deliveredTo.size} 台互通设备"
                     }
-                    haptics.buttonClick()
+                    if (shouldVibrateProvider()) haptics.buttonClick()
                     _feedback.tryEmit(ClipboardFeedback(msg))
                 }
                 _syncActivity.tryEmit(
@@ -485,7 +486,7 @@ class ClipboardSyncManager(
                 } else {
                     "已推送图片至 ${entry.deliveredTo.size} 台互通设备"
                 }
-                haptics.buttonClick()
+                if (shouldVibrateProvider()) haptics.buttonClick()
                 _feedback.tryEmit(ClipboardFeedback(msg))
             }
             _syncActivity.tryEmit(
