@@ -268,7 +268,8 @@ class FloatingClipboardOverlay(
 
     fun showSyncFeedback(activity: ClipboardSyncActivity) = runOnMain {
         if (!isBallShown) return@runOnMain
-        val showRipple = controller.rippleEnabled.value
+        val isUnchanged = activity.direction == ClipboardSyncDirection.UNCHANGED
+        val showRipple = controller.rippleEnabled.value && !isUnchanged
         val showCapsule = controller.capsuleEnabled.value
         if (!showRipple && !showCapsule) return@runOnMain
 

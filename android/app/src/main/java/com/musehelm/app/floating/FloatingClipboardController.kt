@@ -236,6 +236,9 @@ class FloatingClipboardController(
     fun shouldObserveAccessibilityEvents(): Boolean =
         _isModeActive.value && _isAutoCaptureEnabled.value && !appRuntime.isAppInForeground
 
+    fun shouldSuppressNotificationEvents(): Boolean =
+        clipboardSync.isWithinApplySuppressionWindow()
+
     fun onAccessibilityCopyTriggered() {
         if (!shouldObserveAccessibilityEvents()) return
         overlay.captureAndPushClipboard(manual = false)

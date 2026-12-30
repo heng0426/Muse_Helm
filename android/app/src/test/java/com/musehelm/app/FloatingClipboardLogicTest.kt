@@ -3,6 +3,7 @@ package com.musehelm.app
 import com.musehelm.app.clipboard.ClipboardSyncActivity
 import com.musehelm.app.clipboard.ClipboardSyncDirection
 import com.musehelm.app.floating.AccessibilityCopyHeuristics
+import com.musehelm.app.floating.ClipboardEchoGuard
 import com.musehelm.app.floating.FloatingBallSnapMath
 import com.musehelm.app.floating.FloatingCapsuleFormatter
 import org.junit.Assert.assertEquals
@@ -230,5 +231,131 @@ class FloatingClipboardLogicTest {
             ),
         )
         assertEquals("! 手机剪贴板为空", err)
+
+        val unchanged = FloatingCapsuleFormatter.formatSyncCapsule(
+            ClipboardSyncActivity(
+                direction = ClipboardSyncDirection.UNCHANGED,
+                isImage = false,
+                peerLabel = "电脑",
+                preview = "已是电脑最新内容",
+            ),
+        )
+        assertEquals("✓ 已是电脑最新内容", unchanged)
+
+        val unchangedEmpty = FloatingCapsuleFormatter.formatSyncCapsule(
+            ClipboardSyncActivity(
+                direction = ClipboardSyncDirection.UNCHANGED,
+                isImage = true,
+                peerLabel = "电脑",
+                preview = "",
+            ),
+        )
+        assertEquals("✓ 已是最新内容", unchangedEmpty)
+    }
+
+    @Test
+    fun clipboardEchoGuard_skipsSamePcEchoWithoutBlockingNewOrOtherPcContent() {
+        assertTrue(
+            ClipboardEchoGuard.shouldSkipManualEcho(
+                contentSha256 = "abc",
+                lastAppliedSha256 = "abc",
+                lastAppliedServerId = "pc-1",
+                currentServerId = "pc-1",
+                isRecentlyApplied = true,
+                latestSnapshotSha256 = null,
+                latestSnapshotSourceKey = null,
+                selfClientKey = "phone-1",
+            ),
+        )
+        assertTrue(
+            ClipboardEchoGuard.shouldSkipManualEcho(
+                contentSha256 = "abc",
+                lastAppliedSha256 = "abc",
+                lastAppliedServerId = "pc-1",
+                currentServerId = "pc-1",
+                isRecentlyApplied = false,
+                latestSnapshotSha256 = "abc",
+                latestSnapshotSourceKey = "__pc__",
+                selfClientKey = "phone-1",
+            ),
+        )
+        assertFalse(
+            ClipboardEchoGuard.shouldSkipManualEcho(
+                contentSha256 = "abc",
+                lastAppliedSha256 = "abc",
+                lastAppliedServerId = "pc-1",
+                currentServerId = "pc-2",
+                isRecentlyApplied = true,
+                latestSnapshotSha256 = "abc",
+                latestSnapshotSourceKey = "__pc__",
+                selfClientKey = "phone-1",
+            ),
+        )
+        assertFalse(
+            ClipboardEchoGuard.shouldSkipManualEcho(
+                contentSha256 = "new-hash",
+                lastAppliedSha256 = "abc",
+                lastAppliedServerId = "pc-1",
+                currentServerId = "pc-1",
+                isRecentlyApplied = true,
+                latestSnapshotSha256 = "abc",
+                latestSnapshotSourceKey = "__pc__",
+                selfClientKey = "phone-1",
+            ),
+        )
+        assertFalse(
+            ClipboardEchoGuard.shouldSkipManualEcho(
+                contentSha256 = "abc",
+                lastAppliedSha256 = "abc",
+                lastAppliedServerId = "pc-1",
+                currentServerId = "pc-1",
+                isRecentlyApplied = false,
+                latestSnapshotSha256 = "newer-hash",
+                latestSnapshotSourceKey = "__pc__",
+                selfClientKey = "phone-1",
+            ),
+        )
+        assertFalse(
+            ClipboardEchoGuard.shouldSkipManualEcho(
+                contentSha256 = "abc",
+                lastAppliedSha256 = "abc",
+                lastAppliedServerId = "pc-1",
+                currentServerId = "pc-1",
+                isRecentlyApplied = false,
+                latestSnapshotSha256 = "abc",
+                latestSnapshotSourceKey = "phone-1",
+                selfClientKey = "phone-1",
+            ),
+        )
+    }
+
+    @Test
+    fun accessibilityHeuristics_suppressesOnlyNotificationEventsInsideApplyWindow() {
+        assertFalse(
+            AccessibilityCopyHeuristics.shouldTriggerClipboardCapture(
+                eventType = AccessibilityCopyHeuristics.EVENT_TYPE_NOTIFICATION_STATE_CHANGED,
+                packageName = "com.android.systemui",
+                ownPackageName = "com.musehelm.app",
+                isPassword = false,
+                texts = listOf("已复制到剪贴板"),
+                contentDescription = null,
+                lastTriggerAtMs = 0L,
+                nowMs = 1000L,
+                suppressNotificationEvents = true,
+            ),
+        )
+        assertTrue(
+            AccessibilityCopyHeuristics.shouldTriggerClipboardCapture(
+                eventType = AccessibilityCopyHeuristics.EVENT_TYPE_VIEW_CLICKED,
+                packageName = "com.tencent.mm",
+                ownPackageName = "com.musehelm.app",
+                isPassword = false,
+                texts = listOf("复制"),
+                contentDescription = null,
+                lastTriggerAtMs = 0L,
+                nowMs = 1000L,
+                suppressNotificationEvents = true,
+            ),
+        )
     }
 }

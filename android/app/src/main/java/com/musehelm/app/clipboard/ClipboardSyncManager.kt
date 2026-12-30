@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.FileProvider
 import com.musehelm.app.data.PrefsStore
+import com.musehelm.app.floating.ClipboardEchoGuard
 import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.*
 import com.musehelm.app.network.MuseHelmClient
@@ -33,7 +34,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
-enum class ClipboardSyncDirection { OUTGOING, INCOMING }
+enum class ClipboardSyncDirection { OUTGOING, INCOMING, UNCHANGED }
 
 data class ClipboardSyncActivity(
     val direction: ClipboardSyncDirection,
@@ -99,6 +100,9 @@ class ClipboardSyncManager(
 
     @Volatile
     private var lastAppliedAtMs: Long = 0L
+
+    @Volatile
+    private var lastAppliedServerId: String = ""
 
     @Volatile
     private var lastPushedSha256: String = ""
@@ -253,10 +257,52 @@ class ClipboardSyncManager(
         }
     }
 
+    private fun currentServerId(): String =
+        client.snapshot.value.serverId.ifBlank { prefs.serverId }
+
     private fun markApplied(sha256: String) {
         lastAppliedSha256 = sha256
         lastAppliedAtMs = System.currentTimeMillis()
+        lastAppliedServerId = currentServerId()
         lastPushedSha256 = sha256
+    }
+
+    fun isWithinApplySuppressionWindow(
+        windowMs: Long = ClipboardEchoGuard.APPLY_TOAST_SUPPRESSION_WINDOW_MS,
+    ): Boolean {
+        val appliedAt = lastAppliedAtMs
+        if (appliedAt <= 0L) return false
+        val elapsed = System.currentTimeMillis() - appliedAt
+        return elapsed in 0L until windowMs
+    }
+
+    private fun isManualEchoOfCurrentPc(hash: String): Boolean {
+        val latest = client.snapshot.value.clipboard.entries.firstOrNull()
+        return ClipboardEchoGuard.shouldSkipManualEcho(
+            contentSha256 = hash,
+            lastAppliedSha256 = lastAppliedSha256,
+            lastAppliedServerId = lastAppliedServerId,
+            currentServerId = currentServerId(),
+            isRecentlyApplied = isRecentlyApplied(hash),
+            latestSnapshotSha256 = latest?.sha256,
+            latestSnapshotSourceKey = latest?.sourceDeviceKey,
+            selfClientKey = prefs.clientKey,
+        )
+    }
+
+    private fun emitAlreadyLatestFeedback(isImage: Boolean): Result<String> {
+        val msg = "当前剪贴板已是电脑最新内容"
+        _feedback.tryEmit(ClipboardFeedback(msg, isError = false))
+        _syncActivity.tryEmit(
+            ClipboardSyncActivity(
+                direction = ClipboardSyncDirection.UNCHANGED,
+                isImage = isImage,
+                peerLabel = "电脑",
+                preview = "已是电脑最新内容",
+                isError = false,
+            ),
+        )
+        return Result.success(msg)
     }
 
     private fun isRecentlyApplied(sha256: String): Boolean {
@@ -376,6 +422,9 @@ class ClipboardSyncManager(
         if (!manual && (hash == lastPushedSha256 || isRecentlyApplied(hash))) {
             return Result.success("unchanged")
         }
+        if (manual && isManualEchoOfCurrentPc(hash)) {
+            return emitAlreadyLatestFeedback(isImage = false)
+        }
 
         if (manual) _busy.value = true
         val previewLine = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { text.trim() }
@@ -467,6 +516,9 @@ class ClipboardSyncManager(
             val hash = sha256Hex(pngBytes)
             if (!manual && (hash == lastPushedSha256 || isRecentlyApplied(hash))) {
                 return Result.success("unchanged")
+            }
+            if (manual && isManualEchoOfCurrentPc(hash)) {
+                return emitAlreadyLatestFeedback(isImage = true)
             }
             val entry = postBlobOverHttp("image/png", pngBytes)
             lastPushedSha256 = hash
