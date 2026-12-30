@@ -431,6 +431,18 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("clipboard_sync_images", true)
         set(v) = prefs.edit().putBoolean("clipboard_sync_images", v).apply()
 
+    var floatingBallEdgeRight: Boolean
+        get() = prefs.getBoolean("floating_ball_edge_right", true)
+        set(v) = prefs.edit().putBoolean("floating_ball_edge_right", v).apply()
+
+    var floatingBallYFraction: Float
+        get() = prefs.getFloat("floating_ball_y_fraction", 0.42f).coerceIn(0.05f, 0.92f)
+        set(v) = prefs.edit().putFloat("floating_ball_y_fraction", v.coerceIn(0.05f, 0.92f)).apply()
+
+    var floatingClipboardAutoCapture: Boolean
+        get() = prefs.getBoolean("floating_clipboard_auto_capture", false)
+        set(v) = prefs.edit().putBoolean("floating_clipboard_auto_capture", v).apply()
+
     var keepAliveAutoStartConfirmed: Boolean
         get() = prefs.getBoolean("keep_alive_autostart_confirmed", false)
         set(v) = prefs.edit().putBoolean("keep_alive_autostart_confirmed", v).apply()

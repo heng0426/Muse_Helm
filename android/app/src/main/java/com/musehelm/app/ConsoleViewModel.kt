@@ -56,6 +56,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     val client: MuseHelmClient = appRuntime.client
     val clipboardSync: ClipboardSyncManager = appRuntime.clipboardSync
     val fileTransfer: FileTransferManager = appRuntime.fileTransfer
+    val floatingClipboard = appRuntime.floatingClipboard
     val recorder = VoiceRecorderEngine(viewModelScope)
     val updater = AppUpdateController(application, prefs, viewModelScope) { msg, isError ->
         showBanner(msg, if (isError) BannerLevel.ERROR else BannerLevel.INFO, 4200L)
@@ -1106,6 +1107,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
 
     fun onHostResumed(activityContext: Context) {
         appRuntime.isAppInForeground = true
+        floatingClipboard.onHostForegroundChanged(true)
         updater.onHostResumed(activityContext)
         updater.maybeAutoCheckCloud()
         clipboardSync.onForegroundAttach()
@@ -1119,6 +1121,7 @@ class ConsoleViewModel(application: Application) : AndroidViewModel(application)
     fun onHostPaused() {
         appRuntime.isAppInForeground = false
         clipboardSync.onForegroundDetach()
+        floatingClipboard.onHostForegroundChanged(false)
     }
 
     fun optimizeConnectionLink() {
