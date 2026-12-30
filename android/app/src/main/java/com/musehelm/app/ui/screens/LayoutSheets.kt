@@ -3,6 +3,7 @@ package com.musehelm.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -48,6 +49,7 @@ fun WidgetPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -129,6 +131,7 @@ fun WidgetConfigSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 26.dp),
@@ -173,7 +176,10 @@ fun WidgetConfigSheet(
                         }
                     }
                     Text("按键列数", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.inkSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(null to "自动", 1 to "1 列", 2 to "2 列", 3 to "3 列", 4 to "4 列").forEach { (col, lbl) ->
                             TactileToggleChip(
                                 label = lbl,
@@ -204,7 +210,10 @@ fun WidgetConfigSheet(
                     val curBtnId = draft.cfgString("buttonId")
                     val activeGrp = macroGroups.find { it.id == curGroupId } ?: macroGroups.firstOrNull()
                     Text("选择所属按键组", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.inkSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         macroGroups.forEach { grp ->
                             TactileToggleChip(
                                 label = grp.name,
@@ -292,7 +301,10 @@ fun WidgetConfigSheet(
                 WidgetType.TRACKPAD -> {
                     val isMouse = draft.cfgString("defaultMode", "cursor") == "mouse"
                     val showBottomKeys = draft.cfgBool("showBottomKeys", true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         TactileToggleChip(
                             label = "默认文字光标",
                             active = !isMouse,
@@ -357,7 +369,10 @@ fun WidgetConfigSheet(
                     Text("勾选启用的编辑键", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.inkSecondary)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         allKeys.chunked(4).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 row.forEach { (id, label) ->
                                     val active = selectedKeys.contains(id)
                                     TactileToggleChip(
@@ -380,7 +395,10 @@ fun WidgetConfigSheet(
 
                 WidgetType.MASTER_VOLUME -> {
                     val orient = draft.cfgString("orientation", "auto")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         listOf("auto" to "自动方向", "horizontal" to "横向条", "vertical" to "竖向推子").forEach { (k, lbl) ->
                             TactileToggleChip(
                                 label = lbl,
@@ -427,6 +445,7 @@ fun PageManagerAndSyncSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),

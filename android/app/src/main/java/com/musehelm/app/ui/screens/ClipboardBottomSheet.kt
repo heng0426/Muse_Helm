@@ -87,6 +87,13 @@ fun ClipboardBottomSheet(
     autoPushForeground: Boolean,
     syncImages: Boolean,
     busy: Boolean,
+    hasCredentials: Boolean = true,
+    floatingActive: Boolean = false,
+    floatingAutoCapture: Boolean = false,
+    floatingHapticsEnabled: Boolean = true,
+    floatingRippleEnabled: Boolean = true,
+    floatingCapsuleEnabled: Boolean = true,
+    accessibilityReady: Boolean = false,
     fileConfig: FileTransferConfig,
     fileRows: List<FileTransferRow>,
     pendingFileCount: Int,
@@ -94,6 +101,12 @@ fun ClipboardBottomSheet(
     onToggleAutoReceive: (Boolean) -> Unit,
     onToggleAutoPushForeground: (Boolean) -> Unit,
     onToggleSyncImages: (Boolean) -> Unit,
+    onEnterFloatingMode: () -> Unit = {},
+    onExitFloatingMode: () -> Unit = {},
+    onToggleFloatingAutoCapture: (Boolean) -> Unit = {},
+    onToggleFloatingHaptics: (Boolean) -> Unit = {},
+    onToggleFloatingRipple: (Boolean) -> Unit = {},
+    onToggleFloatingCapsule: (Boolean) -> Unit = {},
     onSetPeerRoute: (peerKey: String, pushTo: Boolean?, acceptFrom: Boolean?) -> Unit,
     onEnableServerClipboard: () -> Unit,
     onPushPhoneClipboard: () -> Unit,
@@ -257,10 +270,23 @@ fun ClipboardBottomSheet(
                             autoPushForeground = autoPushForeground,
                             syncImages = syncImages,
                             busy = busy,
+                            hasCredentials = hasCredentials,
+                            floatingActive = floatingActive,
+                            floatingAutoCapture = floatingAutoCapture,
+                            floatingHapticsEnabled = floatingHapticsEnabled,
+                            floatingRippleEnabled = floatingRippleEnabled,
+                            floatingCapsuleEnabled = floatingCapsuleEnabled,
+                            accessibilityReady = accessibilityReady,
                             showOptions = showClipOptions,
                             onToggleAutoReceive = onToggleAutoReceive,
                             onToggleAutoPushForeground = onToggleAutoPushForeground,
                             onToggleSyncImages = onToggleSyncImages,
+                            onEnterFloatingMode = onEnterFloatingMode,
+                            onExitFloatingMode = onExitFloatingMode,
+                            onToggleFloatingAutoCapture = onToggleFloatingAutoCapture,
+                            onToggleFloatingHaptics = onToggleFloatingHaptics,
+                            onToggleFloatingRipple = onToggleFloatingRipple,
+                            onToggleFloatingCapsule = onToggleFloatingCapsule,
                             onSetPeerRoute = onSetPeerRoute,
                             onEnableServerClipboard = onEnableServerClipboard,
                             onPushPhoneClipboard = onPushPhoneClipboard,
@@ -364,10 +390,23 @@ private fun ColumnScope.ClipboardTabContent(
     autoPushForeground: Boolean,
     syncImages: Boolean,
     busy: Boolean,
+    hasCredentials: Boolean,
+    floatingActive: Boolean,
+    floatingAutoCapture: Boolean,
+    floatingHapticsEnabled: Boolean,
+    floatingRippleEnabled: Boolean,
+    floatingCapsuleEnabled: Boolean,
+    accessibilityReady: Boolean,
     showOptions: Boolean,
     onToggleAutoReceive: (Boolean) -> Unit,
     onToggleAutoPushForeground: (Boolean) -> Unit,
     onToggleSyncImages: (Boolean) -> Unit,
+    onEnterFloatingMode: () -> Unit,
+    onExitFloatingMode: () -> Unit,
+    onToggleFloatingAutoCapture: (Boolean) -> Unit,
+    onToggleFloatingHaptics: (Boolean) -> Unit,
+    onToggleFloatingRipple: (Boolean) -> Unit,
+    onToggleFloatingCapsule: (Boolean) -> Unit,
     onSetPeerRoute: (peerKey: String, pushTo: Boolean?, acceptFrom: Boolean?) -> Unit,
     onEnableServerClipboard: () -> Unit,
     onPushPhoneClipboard: () -> Unit,
@@ -424,6 +463,107 @@ private fun ColumnScope.ClipboardTabContent(
                     checked = syncImages,
                     onCheckedChange = onToggleSyncImages,
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.8.dp,
+                    color = p.deckBorder.copy(alpha = 0.55f),
+                )
+                ClipboardSwitchRow(
+                    title = "悬浮剪贴板模式",
+                    checked = floatingActive,
+                    onCheckedChange = { checked ->
+                        if (checked) onEnterFloatingMode() else onExitFloatingMode()
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.8.dp,
+                    color = p.deckBorder.copy(alpha = 0.55f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = true, color = p.accentPrimary),
+                            onClick = {
+                                if (!accessibilityReady) {
+                                    onToggleFloatingAutoCapture(true)
+                                } else {
+                                    onToggleFloatingAutoCapture(!floatingAutoCapture)
+                                }
+                            },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "无障碍自动捕获",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = p.inkPrimary,
+                        )
+                        Text(
+                            text = if (accessibilityReady) {
+                                "仅悬浮球运行期间监听复制事件"
+                            } else {
+                                "点按前往开启系统无障碍服务"
+                            },
+                            fontSize = 11.sp,
+                            color = if (accessibilityReady) p.inkMuted else p.accentCoral,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Switch(
+                        checked = floatingAutoCapture && accessibilityReady,
+                        onCheckedChange = { checked ->
+                            if (checked && !accessibilityReady) {
+                                onToggleFloatingAutoCapture(true)
+                            } else {
+                                onToggleFloatingAutoCapture(checked)
+                            }
+                        },
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    thickness = 0.8.dp,
+                    color = p.deckBorder.copy(alpha = 0.55f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "悬浮球反馈",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = p.inkPrimary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FloatingFeedbackChip(
+                            label = "震动",
+                            checked = floatingHapticsEnabled,
+                            onClick = { onToggleFloatingHaptics(!floatingHapticsEnabled) },
+                        )
+                        FloatingFeedbackChip(
+                            label = "涟漪",
+                            checked = floatingRippleEnabled,
+                            onClick = { onToggleFloatingRipple(!floatingRippleEnabled) },
+                        )
+                        FloatingFeedbackChip(
+                            label = "弹窗",
+                            checked = floatingCapsuleEnabled,
+                            onClick = { onToggleFloatingCapsule(!floatingCapsuleEnabled) },
+                        )
+                    }
+                }
 
                 if (canSyncNow && peers.isNotEmpty()) {
                     HorizontalDivider(
@@ -466,76 +606,93 @@ private fun ColumnScope.ClipboardTabContent(
         !serverConfig.enabled -> 3
         else -> 0
     }
-    AnimatedContent(
-        targetState = topBarMode,
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(46.dp),
-        transitionSpec = {
-            fadeIn(tween(170)) togetherWith fadeOut(tween(120)) using SizeTransform(clip = false)
-        },
-        label = "clipTopBarMode",
-    ) { mode ->
-        when (mode) {
-            0 -> {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        onClick = onPushPhoneClipboard,
-                        enabled = !busy,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                        shape = RoundedCornerShape(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AnimatedContent(
+            targetState = topBarMode,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            transitionSpec = {
+                fadeIn(tween(170)) togetherWith fadeOut(tween(120)) using SizeTransform(clip = false)
+            },
+            label = "clipTopBarMode",
+        ) { mode ->
+            when (mode) {
+                0 -> {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Upload,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (busy) "正在同步..." else "推送本机剪贴板",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = entries.isNotEmpty(),
-                        enter = expandHorizontally(ExpressiveMotion.layoutSmooth(190)) + fadeIn(tween(150)),
-                        exit = shrinkHorizontally(ExpressiveMotion.layoutExit(150)) + fadeOut(tween(110)),
-                    ) {
-                        Box(modifier = Modifier.padding(start = 8.dp)) {
-                            BoundedTonalSquareButton(
-                                icon = Icons.Rounded.DeleteSweep,
-                                contentDescription = "清空历史",
-                                tint = p.accentDanger,
-                                onClick = onRequestClearHistory,
+                        Button(
+                            onClick = onPushPhoneClipboard,
+                            enabled = !busy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Upload,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
                             )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (busy) "正在同步..." else "推送本机剪贴板",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = entries.isNotEmpty(),
+                            enter = expandHorizontally(ExpressiveMotion.layoutSmooth(190)) + fadeIn(tween(150)),
+                            exit = shrinkHorizontally(ExpressiveMotion.layoutExit(150)) + fadeOut(tween(110)),
+                        ) {
+                            Box(modifier = Modifier.padding(start = 8.dp)) {
+                                BoundedTonalSquareButton(
+                                    icon = Icons.Rounded.DeleteSweep,
+                                    contentDescription = "清空历史",
+                                    tint = p.accentDanger,
+                                    onClick = onRequestClearHistory,
+                                )
+                            }
                         }
                     }
                 }
+                1 -> SheetStatusBar(
+                    icon = Icons.Rounded.PauseCircleOutline,
+                    message = "本机剪贴板同步已暂停",
+                    accent = p.inkSecondary,
+                )
+                2 -> SheetStatusBar(
+                    icon = Icons.Rounded.LinkOff,
+                    message = "尚未连接到电脑",
+                    accent = p.accentCoral,
+                    trailingHint = "去连接",
+                    onClick = onOpenConnect,
+                )
+                else -> SheetStatusBar(
+                    icon = Icons.Rounded.DesktopAccessDisabled,
+                    message = "电脑端剪贴板已暂停",
+                    accent = p.accentCoral,
+                    actionLabel = "开启",
+                    onAction = onEnableServerClipboard,
+                )
             }
-            1 -> SheetStatusBar(
-                icon = Icons.Rounded.PauseCircleOutline,
-                message = "本机剪贴板同步已暂停",
-                accent = p.inkSecondary,
-            )
-            2 -> SheetStatusBar(
-                icon = Icons.Rounded.LinkOff,
-                message = "尚未连接到电脑",
-                accent = p.accentCoral,
-                trailingHint = "去连接",
-                onClick = onOpenConnect,
-            )
-            else -> SheetStatusBar(
-                icon = Icons.Rounded.DesktopAccessDisabled,
-                message = "电脑端剪贴板已暂停",
-                accent = p.accentCoral,
-                actionLabel = "开启",
-                onAction = onEnableServerClipboard,
+        }
+        if (hasCredentials) {
+            Spacer(Modifier.width(8.dp))
+            FloatingBallModeButton(
+                active = floatingActive,
+                onClick = {
+                    if (floatingActive) onExitFloatingMode() else onEnterFloatingMode()
+                },
             )
         }
     }
@@ -715,6 +872,127 @@ internal fun BoundedTonalSquareButton(
             contentDescription = contentDescription,
             tint = tint,
             modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun FloatingFeedbackChip(
+    label: String,
+    checked: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
+        label = "floatingFeedbackChipScale",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (checked) p.accentPrimary.copy(alpha = 0.14f) else p.pillTrack,
+        animationSpec = tween(150),
+        label = "floatingFeedbackChipBg",
+    )
+    val borderCol by animateColorAsState(
+        targetValue = if (checked) p.accentPrimary.copy(alpha = 0.55f) else p.deckBorder,
+        animationSpec = tween(150),
+        label = "floatingFeedbackChipBorder",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (checked) p.accentPrimary else p.inkMuted,
+        animationSpec = tween(140),
+        label = "floatingFeedbackChipFg",
+    )
+    Box(
+        modifier = Modifier
+            .height(28.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, borderCol, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = p.accentPrimary),
+                onClick = onClick,
+            )
+            .padding(horizontal = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun FloatingBallModeButton(
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = LocalExpressivePalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = if (pressed) ExpressiveMotion.keyPress() else ExpressiveMotion.keyRebound(),
+        label = "floatingBallBtnScale",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (active) p.accentPrimary.copy(alpha = 0.16f) else p.pillTrack,
+        animationSpec = tween(160),
+        label = "floatingBallBtnBg",
+    )
+    val borderCol by animateColorAsState(
+        targetValue = if (active) p.accentPrimary.copy(alpha = 0.55f) else p.deckBorder,
+        animationSpec = tween(160),
+        label = "floatingBallBtnBorder",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (active) p.accentPrimary else p.inkPrimary,
+        animationSpec = tween(140),
+        label = "floatingBallBtnFg",
+    )
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = Modifier
+            .height(46.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, borderCol, shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, color = p.accentPrimary),
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PictureInPictureAlt,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(17.dp),
+        )
+        Text(
+            text = if (active) "悬浮中" else "悬浮球",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            maxLines = 1,
         )
     }
 }

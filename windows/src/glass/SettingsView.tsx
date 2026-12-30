@@ -1,5 +1,3 @@
-import { useEffect, useRef, useState } from 'react';
-import { open } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import {
   Ban,
@@ -7,13 +5,14 @@ import {
   Download,
   FolderOpen,
   Globe,
+  Layers,
   Monitor,
   Moon,
   RefreshCw,
-  Save,
   Shield,
   SlidersHorizontal,
   Smartphone,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
@@ -21,12 +20,14 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { Switch } from '@/components/liquid-glass/controls/Switch';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { useGeneralSettingsForm } from '@/lib/useGeneralSettingsForm';
+import type { GeneralSettingsPayload } from '@/shell-types';
 import type {
   AndroidUpdateManifest,
   AppConfig,
   AppUpdateStatus,
-  ProxyConfig,
   ProxyMode,
+  UiStyle,
 } from '@/types';
 
 interface SettingsViewProps {
@@ -39,19 +40,9 @@ interface SettingsViewProps {
   systemProxy: string | null;
   onScanSystemProxy: () => Promise<string | null>;
   onPreviewTheme: (mode: 'system' | 'light' | 'dark') => void;
-  onSaveSettings: (payload: {
-    serverName: string;
-    port: number;
-    theme: 'system' | 'light' | 'dark';
-    autostart: boolean;
-    minimizeToTray: boolean;
-    allowLanWebhook: boolean;
-    adbPath: string;
-    autoUsbTunnel: boolean;
-    remoteUrl: string;
-    blockRemotePairing: boolean;
-    proxy: ProxyConfig;
-  }) => Promise<void>;
+  uiStyle: UiStyle;
+  onChangeUiStyle: (style: UiStyle) => Promise<void>;
+  onSaveSettings: (payload: GeneralSettingsPayload) => Promise<void>;
   onSaveUpdateSettings: (payload: {
     autoCheck: boolean;
     autoSyncAndroidOta: boolean;
@@ -72,6 +63,8 @@ export function SettingsView({
   systemProxy,
   onScanSystemProxy,
   onPreviewTheme,
+  uiStyle,
+  onChangeUiStyle,
   onSaveSettings,
   onSaveUpdateSettings,
   onCheckUpdate,
@@ -79,152 +72,47 @@ export function SettingsView({
   onSyncAndroidOta,
   onRelaunchAdmin,
 }: SettingsViewProps) {
-  const [serverName, setServerName] = useState(config.serverName);
-  const [port, setPort] = useState(String(config.port));
-  const [theme, setTheme] = useState<'system' | 'light' | 'dark'>(config.theme);
-  const [autostart, setAutostart] = useState(config.autostart);
-  const [minimizeToTray, setMinimizeToTray] = useState(config.minimizeToTray);
-  const [allowLanWebhook, setAllowLanWebhook] = useState(config.allowLanWebhook);
-  const [adbPath, setAdbPath] = useState(config.adbPath);
-  const [autoUsbTunnel, setAutoUsbTunnel] = useState(config.autoUsbTunnel ?? true);
-  const [remoteUrl, setRemoteUrl] = useState(config.remoteUrl ?? '');
-  const [blockRemotePairing, setBlockRemotePairing] = useState(
-    config.blockRemotePairing ?? true,
-  );
-  const [proxyMode, setProxyMode] = useState<ProxyMode>(config.proxy?.mode ?? 'system');
-  const [proxyUrl, setProxyUrl] = useState(config.proxy?.url ?? '');
-  const [detectedProxy, setDetectedProxy] = useState<string | null>(systemProxy);
-  const [scanningProxy, setScanningProxy] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  const serverSnapshot = JSON.stringify({
-    serverName: config.serverName,
-    port: config.port,
-    theme: config.theme,
-    autostart: config.autostart,
-    minimizeToTray: config.minimizeToTray,
-    allowLanWebhook: config.allowLanWebhook,
-    adbPath: config.adbPath,
-    autoUsbTunnel: config.autoUsbTunnel ?? true,
-    remoteUrl: config.remoteUrl ?? '',
-    blockRemotePairing: config.blockRemotePairing ?? true,
-    proxyMode: config.proxy?.mode ?? 'system',
-    proxyUrl: config.proxy?.url ?? '',
+  const {
+    draft,
+    detectedProxy,
+    scanningProxy,
+    updateText,
+    updateToggle,
+    handleThemeChange,
+    handleProxyModeChange,
+    handleProxyUrlChange,
+    handleFieldFocus,
+    handleFieldBlur,
+    handlePickAdbPath,
+    handleScanProxy,
+  } = useGeneralSettingsForm({
+    config,
+    systemProxy,
+    onScanSystemProxy,
+    onPreviewTheme,
+    onSaveSettings,
   });
-  const lastSyncedRef = useRef(serverSnapshot);
-
-  useEffect(() => {
-    setDetectedProxy(systemProxy);
-  }, [systemProxy]);
-
-  useEffect(() => {
-    if (serverSnapshot === lastSyncedRef.current) return;
-    lastSyncedRef.current = serverSnapshot;
-    setServerName(config.serverName);
-    setPort(String(config.port));
-    setTheme(config.theme);
-    setAutostart(config.autostart);
-    setMinimizeToTray(config.minimizeToTray);
-    setAllowLanWebhook(config.allowLanWebhook);
-    setAdbPath(config.adbPath);
-    setAutoUsbTunnel(config.autoUsbTunnel ?? true);
-    setRemoteUrl(config.remoteUrl ?? '');
-    setBlockRemotePairing(config.blockRemotePairing ?? true);
-    setProxyMode(config.proxy?.mode ?? 'system');
-    setProxyUrl(config.proxy?.url ?? '');
-  }, [serverSnapshot, config]);
 
   const webhookCmd = `Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:${config.port}/api/notify" -ContentType "application/json" -Body '{"title":"Agent 已完成","body":"可以回来验收了","level":"success","vibrate":true,"wakeScreen":true}'`;
-
-  const handlePickAdbPath = async () => {
-    const selected = await open({
-      multiple: false,
-      defaultPath: adbPath || undefined,
-      title: '选择 adb.exe 可执行文件',
-      filters: [{ name: '可执行文件', extensions: ['exe'] }],
-    });
-    if (typeof selected === 'string' && selected.trim()) {
-      setAdbPath(selected);
-    }
-  };
-
-  const handleScanProxy = async () => {
-    setScanningProxy(true);
-    try {
-      const found = await onScanSystemProxy();
-      setDetectedProxy(found);
-      if (proxyMode === 'custom') {
-        if (found) {
-          setProxyUrl(found);
-          toast.success(`已填入系统代理：${found}`);
-        } else {
-          toast.info('当前未检测到系统代理');
-        }
-      } else if (found) {
-        toast.success(`已检测到系统代理：${found}`);
-      } else {
-        toast.info('当前未检测到系统代理（将直连）');
-      }
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setScanningProxy(false);
-    }
-  };
-
-  const handleSave = async () => {
-    const parsedPort = Number(port);
-    if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
-      toast.error('端口需在 1024 - 65535 之间');
-      return;
-    }
-    if (proxyMode === 'custom' && !proxyUrl.trim()) {
-      toast.error('请输入代理地址，或切换为系统代理 / 直连');
-      return;
-    }
-    const portChanged = parsedPort !== config.port;
-    setSaving(true);
-    try {
-      await onSaveSettings({
-        serverName,
-        port: parsedPort,
-        theme,
-        autostart,
-        minimizeToTray,
-        allowLanWebhook,
-        adbPath,
-        autoUsbTunnel,
-        remoteUrl: remoteUrl.trim(),
-        blockRemotePairing,
-        proxy: {
-          mode: proxyMode,
-          url: proxyUrl.trim(),
-        },
-      });
-      toast.success(portChanged ? '设置已保存（修改端口需重启软件生效）' : '设置已保存');
-    } catch (e) {
-      toast.error(String(e));
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <div className="space-y-4">
       <div className="space-y-4 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-card)] p-5">
+        <div className="text-[14px] font-semibold">外观与常规设置</div>
+
         <div className="flex items-center justify-between">
-          <span className="text-[14px] font-semibold">外观与常规设置</span>
-          <GlassButton
+          <span className="text-[13px]">界面风格</span>
+          <GlassTabs<UiStyle>
+            aria-label="界面风格"
             size="sm"
-            material="tinted"
-            disabled={saving}
-            onClick={() => void handleSave()}
-            icon={<Save />}
-            iconPosition="start"
-            className="bg-[#007AFF] text-white dark:bg-[#0A84FF]"
-          >
-            {saving ? '保存中...' : '保存设置'}
-          </GlassButton>
+            value={uiStyle}
+            onValueChange={(next) => void onChangeUiStyle(next)}
+            highlightClassName="bg-white dark:bg-[#232B3B]"
+            options={[
+              { value: 'heroui', label: 'HeroUI', icon: <Sparkles /> },
+              { value: 'glass', label: '液态玻璃', icon: <Layers /> },
+            ]}
+          />
         </div>
 
         <div className="flex items-center justify-between">
@@ -232,11 +120,8 @@ export function SettingsView({
           <GlassTabs<'system' | 'light' | 'dark'>
             aria-label="主题模式"
             size="sm"
-            value={theme}
-            onValueChange={(next) => {
-              setTheme(next);
-              onPreviewTheme(next);
-            }}
+            value={draft.theme}
+            onValueChange={handleThemeChange}
             highlightClassName="bg-white dark:bg-[#232B3B]"
             options={[
               { value: 'system', label: '跟随系统', icon: <Monitor /> },
@@ -249,11 +134,23 @@ export function SettingsView({
         <div className="grid grid-cols-2 gap-3">
           <div>
             <div className="mb-1 text-[12px] text-[var(--text-muted)]">主机展示名称</div>
-            <GlassInput size="sm" value={serverName} onValueChange={setServerName} />
+            <GlassInput
+              size="sm"
+              value={draft.serverName}
+              onValueChange={(v) => updateText('serverName', v)}
+              onFocus={() => handleFieldFocus('serverName')}
+              onBlur={() => handleFieldBlur('serverName')}
+            />
           </div>
           <div>
             <div className="mb-1 text-[12px] text-[var(--text-muted)]">服务端口</div>
-            <GlassInput size="sm" value={port} onValueChange={setPort} />
+            <GlassInput
+              size="sm"
+              value={draft.port}
+              onValueChange={(v) => updateText('port', v)}
+              onFocus={() => handleFieldFocus('port')}
+              onBlur={() => handleFieldBlur('port')}
+            />
           </div>
         </div>
 
@@ -263,8 +160,10 @@ export function SettingsView({
             <GlassInput
               size="sm"
               clearable={false}
-              value={adbPath}
-              onValueChange={setAdbPath}
+              value={draft.adbPath}
+              onValueChange={(v) => updateText('adbPath', v)}
+              onFocus={() => handleFieldFocus('adbPath')}
+              onBlur={() => handleFieldBlur('adbPath')}
               className="w-full min-w-0 flex-1"
             />
             <GlassButton
@@ -284,13 +183,8 @@ export function SettingsView({
             <GlassTabs<ProxyMode>
               aria-label="网络代理模式"
               size="sm"
-              value={proxyMode}
-              onValueChange={(next) => {
-                setProxyMode(next);
-                if (next === 'custom' && !proxyUrl.trim() && detectedProxy) {
-                  setProxyUrl(detectedProxy);
-                }
-              }}
+              value={draft.proxyMode}
+              onValueChange={handleProxyModeChange}
               highlightClassName="bg-white dark:bg-[#232B3B]"
               options={[
                 { value: 'system', label: '系统代理', icon: <Globe /> },
@@ -299,20 +193,17 @@ export function SettingsView({
               ]}
             />
           </div>
-          {proxyMode !== 'direct' && (
+          {draft.proxyMode !== 'direct' && (
             <div className="flex items-center gap-2">
               <GlassInput
                 size="sm"
                 clearable={false}
-                value={proxyMode === 'system' ? (detectedProxy ?? '') : proxyUrl}
-                onValueChange={(next) => {
-                  if (proxyMode === 'system') {
-                    setProxyMode('custom');
-                  }
-                  setProxyUrl(next);
-                }}
+                value={draft.proxyMode === 'system' ? (detectedProxy ?? '') : draft.proxyUrl}
+                onValueChange={handleProxyUrlChange}
+                onFocus={() => handleFieldFocus('proxyUrl')}
+                onBlur={() => handleFieldBlur('proxyUrl')}
                 placeholder={
-                  proxyMode === 'system'
+                  draft.proxyMode === 'system'
                     ? '未检测到系统代理（可直接输入覆盖）'
                     : 'http://127.0.0.1:7897 或 socks5://127.0.0.1:7897'
                 }
@@ -336,24 +227,24 @@ export function SettingsView({
           <Switch
             size="sm"
             color="#007AFF"
-            checked={autostart}
-            onChange={setAutostart}
+            checked={draft.autostart}
+            onChange={(checked) => updateToggle('autostart', checked)}
             label="开机自动启动"
             description="静默最小化到系统托盘"
           />
           <Switch
             size="sm"
             color="#007AFF"
-            checked={minimizeToTray}
-            onChange={setMinimizeToTray}
+            checked={draft.minimizeToTray}
+            onChange={(checked) => updateToggle('minimizeToTray', checked)}
             label="点关闭隐藏至托盘"
             description="保持后台无线连接不断开"
           />
           <Switch
             size="sm"
             color="#10B981"
-            checked={autoUsbTunnel}
-            onChange={setAutoUsbTunnel}
+            checked={draft.autoUsbTunnel}
+            onChange={(checked) => updateToggle('autoUsbTunnel', checked)}
             label="插线自动 USB 隧道"
             description="自动映射并通知手机切 USB"
           />
@@ -378,8 +269,10 @@ export function SettingsView({
           </div>
           <GlassInput
             size="sm"
-            value={remoteUrl}
-            onValueChange={setRemoteUrl}
+            value={draft.remoteUrl}
+            onValueChange={(v) => updateText('remoteUrl', v)}
+            onFocus={() => handleFieldFocus('remoteUrl')}
+            onBlur={() => handleFieldBlur('remoteUrl')}
             placeholder="100.116.7.63"
             inputClassName="font-mono"
           />
@@ -389,8 +282,8 @@ export function SettingsView({
           <Switch
             size="sm"
             color="#10B981"
-            checked={blockRemotePairing}
-            onChange={setBlockRemotePairing}
+            checked={draft.blockRemotePairing}
+            onChange={(checked) => updateToggle('blockRemotePairing', checked)}
             label="禁止通过反向代理进行首次配对（推荐）"
             description="防止公网反向代理暴露首次配对入口，Tailscale 私有组网或局域网不受影响"
           />
@@ -420,8 +313,8 @@ export function SettingsView({
           <Switch
             size="sm"
             color="#5E5CE6"
-            checked={allowLanWebhook}
-            onChange={setAllowLanWebhook}
+            checked={draft.allowLanWebhook}
+            onChange={(checked) => updateToggle('allowLanWebhook', checked)}
             label="允许局域网携带 Bearer Token 调用 Webhook"
             description={`默认仅本机 127.0.0.1 免密调用；Token: ${config.webhookToken}`}
           />

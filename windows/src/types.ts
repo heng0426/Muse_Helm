@@ -287,12 +287,15 @@ export interface UpdateConfig {
   lastCheckedAt: number;
 }
 
+export type UiStyle = 'heroui' | 'glass';
+
 export interface AppConfig {
   version: number;
   serverId: string;
   serverName: string;
   port: number;
   theme: 'system' | 'light' | 'dark';
+  uiStyle?: UiStyle;
   autostart: boolean;
   minimizeToTray: boolean;
   allowLanWebhook: boolean;

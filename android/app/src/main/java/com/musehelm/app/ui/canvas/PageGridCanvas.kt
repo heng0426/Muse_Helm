@@ -3,17 +3,14 @@ package com.musehelm.app.ui.canvas
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.OpenInFull
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -32,6 +29,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -71,7 +70,6 @@ fun PageGridCanvas(
     hostContext: WidgetHostContext,
     onSelectWidget: (String?) -> Unit,
     onCommitWidgets: (List<WidgetInstance>) -> Unit,
-    onRequestConfigWidget: (WidgetInstance) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val p = LocalExpressivePalette.current
@@ -214,12 +212,6 @@ fun PageGridCanvas(
                                             onCommitWidgets(nextWidgets)
                                         }
                                     },
-                                    onOpenConfig = { onRequestConfigWidget(widget) },
-                                    onDelete = {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        onSelectWidget(null)
-                                        onCommitWidgets(canvas.widgets.filterNot { it.id == widget.id })
-                                    },
                                 )
                             }
                         }
@@ -266,8 +258,6 @@ private fun WidgetEditChromeOverlay(
     onSelect: () -> Unit,
     onDragUpdate: (ActiveEditDrag?) -> Unit,
     onCommitWidgets: (List<WidgetInstance>?) -> Unit,
-    onOpenConfig: () -> Unit,
-    onDelete: () -> Unit,
 ) {
     val p = LocalExpressivePalette.current
     val latestCanvas by rememberUpdatedState(canvas)
@@ -280,12 +270,16 @@ private fun WidgetEditChromeOverlay(
     val tightStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
     val (minW, minH) = GridMath.minSize(widget.type, isLandscape)
 
-    // Full-widget frosted shield intercepts taps & drags so underlying controls stay locked & visually legible
+    // Full-widget frosted shield intercepts taps & drags so underlying controls stay locked & visually legible.
+    // Selected-widget Config / Delete actions live in DeckScreen's bottom edit bar (>=48dp targets, zero accidental corner taps).
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .semantics {
+                contentDescription = "${GridMath.widgetLabel(widget.type)}，${liveRect.w}乘${liveRect.h}"
+            }
             .clip(shape)
-            .border(if (selected) 2.2.dp else 1.2.dp, borderCol, shape)
+            .border(if (selected) 2.4.dp else 1.2.dp, borderCol, shape)
             .pointerInput(widget.id) {
                 detectTapGestures { onSelect() }
             }
@@ -333,15 +327,14 @@ private fun WidgetEditChromeOverlay(
             },
     ) {
         val compactRow = maxHeight < 74.dp
-        val narrowCompact = compactRow && maxWidth < 220.dp
         val slimColumn = !compactRow && maxWidth < 92.dp
         val scrimAlpha = when {
-            compactRow && selected -> 0.92f
-            compactRow -> 0.88f
+            compactRow && selected -> 0.90f
+            compactRow -> 0.84f
             selected -> 0.86f
-            else -> 0.80f
+            else -> 0.78f
         }
-        val labelText = if ((narrowCompact && selected) || slimColumn) {
+        val labelText = if (slimColumn) {
             "${liveRect.w}×${liveRect.h}"
         } else {
             "${GridMath.widgetLabel(widget.type)} · ${liveRect.w}×${liveRect.h}"
@@ -354,175 +347,45 @@ private fun WidgetEditChromeOverlay(
                 .background(p.deckElevated.copy(alpha = scrimAlpha)),
         )
 
-        if (compactRow) {
-            // Single-row compact edit chrome: centered badge when idle; cleanly spaced [badge] [Tune][Close] [Resize] when selected
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        start = 8.dp,
-                        end = 36.dp,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (selected) Arrangement.SpaceBetween else Arrangement.Center,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .clip(CircleShape)
-                        .background(if (selected) p.accentPrimary else p.deckSurface)
-                        .border(1.dp, if (selected) p.accentPrimary else p.deckBorder, CircleShape)
-                        .padding(horizontal = if (narrowCompact) 7.dp else 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DragIndicator,
-                        contentDescription = null,
-                        tint = if (selected) Color.White else p.inkMuted,
-                        modifier = Modifier.size(12.dp),
-                    )
-                    Text(
-                        text = labelText,
-                        fontSize = if (narrowCompact) 10.sp else 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = tightStyle,
-                        color = if (selected) Color.White else p.inkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                if (selected) {
-                    Spacer(Modifier.width(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(p.accentSecondary)
-                                .clickable { onOpenConfig() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(14.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(p.accentDanger)
-                                .clickable { onDelete() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                }
-            }
-        } else {
-            // Centered clean drag-and-identity badge (zero collision with underlying corners)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = if (slimColumn) 4.dp else 10.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) p.accentPrimary else p.deckSurface.copy(alpha = 0.96f))
-                    .border(1.dp, if (selected) p.accentPrimary else p.deckBorder, CircleShape)
-                    .padding(horizontal = if (slimColumn) 6.dp else 10.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (slimColumn) 2.dp else 4.dp),
-            ) {
-                if (!slimColumn) {
-                    Icon(
-                        imageVector = Icons.Rounded.DragIndicator,
-                        contentDescription = null,
-                        tint = if (selected) Color.White else p.inkMuted,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-                Text(
-                    text = labelText,
-                    fontSize = if (slimColumn) 10.sp else 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    style = tightStyle,
-                    color = if (selected) Color.White else p.inkPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        // Centered clean drag-and-identity badge (clear of bottom-right resize handle)
+        Row(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(
+                    start = if (slimColumn) 4.dp else 10.dp,
+                    end = if (compactRow) 38.dp else if (slimColumn) 4.dp else 10.dp,
+                )
+                .clip(CircleShape)
+                .background(if (selected) p.accentPrimary else p.deckSurface.copy(alpha = 0.96f))
+                .border(1.dp, if (selected) p.accentPrimary else p.deckBorder, CircleShape)
+                .padding(horizontal = if (slimColumn) 6.dp else 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (slimColumn) 2.dp else 4.dp),
+        ) {
+            if (!slimColumn) {
+                Icon(
+                    imageVector = Icons.Rounded.DragIndicator,
+                    contentDescription = null,
+                    tint = if (selected) Color.White else p.inkMuted,
+                    modifier = Modifier.size(14.dp),
                 )
             }
-
-            if (selected) {
-                if (slimColumn) {
-                    // Slim 1-column vertical widget (e.g. 1x6 Master Volume): stack buttons vertically so they never clip
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(p.accentSecondary)
-                                .clickable { onOpenConfig() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(14.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(p.accentDanger)
-                                .clickable { onDelete() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(15.dp))
-                        }
-                    }
-                } else {
-                    // Top-Right Config & Delete Action Pills
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(p.accentSecondary)
-                                .clickable { onOpenConfig() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = "组件设置", tint = Color.White, modifier = Modifier.size(15.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(p.accentDanger)
-                                .clickable { onDelete() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "删除组件", tint = Color.White, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
+            Text(
+                text = labelText,
+                fontSize = if (slimColumn) 10.5.sp else 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                style = tightStyle,
+                color = if (selected) Color.White else p.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
-        // Always-visible Bottom-Right Drag-to-Resize Handle (auto-selects on drag!)
+        // Enlarged 44dp invisible touch area around Bottom-Right Drag-to-Resize Handle
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(4.dp)
-                .size(if (compactRow || slimColumn) 26.dp else 30.dp)
-                .clip(RoundedCornerShape(topStart = 11.dp, bottomEnd = 16.dp))
-                .background(if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.52f))
+                .size(44.dp)
                 .pointerInput(widget.id, cellW, cellH, isLandscape) {
                     var accX = 0f
                     var accY = 0f
@@ -558,14 +421,23 @@ private fun WidgetEditChromeOverlay(
                         },
                     )
                 },
-            contentAlignment = Alignment.Center,
+            contentAlignment = Alignment.BottomEnd,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.OpenInFull,
-                contentDescription = "调整大小",
-                tint = Color.White,
-                modifier = Modifier.size(if (compactRow) 13.dp else 15.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .padding(4.dp)
+                    .size(if (compactRow || slimColumn) 28.dp else 32.dp)
+                    .clip(RoundedCornerShape(topStart = 12.dp, bottomEnd = 16.dp))
+                    .background(if (selected) p.accentPrimary else p.accentPrimary.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = "调整组件大小",
+                    tint = Color.White,
+                    modifier = Modifier.size(if (compactRow) 14.dp else 16.dp),
+                )
+            }
         }
     }
 }

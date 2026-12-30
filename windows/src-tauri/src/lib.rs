@@ -742,12 +742,31 @@ fn handle_send_file_cli_paths(app: &AppHandle, paths: Vec<std::path::PathBuf>) {
 }
 
 #[tauri::command]
+fn save_ui_style(
+    state: State<'_, Arc<AppState>>,
+    ui_style: String,
+) -> Result<String, String> {
+    let normalized = if ui_style == "glass" {
+        "glass".to_string()
+    } else {
+        "heroui".to_string()
+    };
+    {
+        let mut cfg = state.config.write().unwrap();
+        cfg.ui_style = normalized.clone();
+        save_config(&cfg)?;
+    }
+    Ok(normalized)
+}
+
+#[tauri::command]
 fn save_general_settings(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     server_name: String,
     port: u16,
     theme: String,
+    ui_style: Option<String>,
     autostart: bool,
     minimize_to_tray: bool,
     allow_lan_webhook: bool,
@@ -784,6 +803,13 @@ fn save_general_settings(
         cfg.server_name = next_name;
         cfg.port = safe_port;
         cfg.theme = theme;
+        if let Some(style) = ui_style {
+            cfg.ui_style = if style == "glass" {
+                "glass".to_string()
+            } else {
+                "heroui".to_string()
+            };
+        }
         cfg.autostart = autostart;
         cfg.minimize_to_tray = minimize_to_tray;
         cfg.allow_lan_webhook = allow_lan_webhook;
@@ -1198,6 +1224,7 @@ pub fn run() {
             file_transfer_clear_history,
             file_transfer_toggle_sendto,
             save_general_settings,
+            save_ui_style,
             trigger_adb_tunnel,
             start_local_model_install,
             test_notify_phone,

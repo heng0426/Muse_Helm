@@ -10,6 +10,7 @@ import com.musehelm.app.clipboard.ClipboardSyncManager
 import com.musehelm.app.data.PhoneLayoutStore
 import com.musehelm.app.data.PrefsStore
 import com.musehelm.app.files.FileTransferManager
+import com.musehelm.app.floating.FloatingClipboardController
 import com.musehelm.app.haptics.HapticEngine
 import com.musehelm.app.model.DeviceScreenInfo
 import com.musehelm.app.network.DiscoveryClient
@@ -41,6 +42,8 @@ class MuseHelmApp : Application() {
     lateinit var clipboardSync: ClipboardSyncManager
         private set
     lateinit var fileTransfer: FileTransferManager
+        private set
+    lateinit var floatingClipboard: FloatingClipboardController
         private set
 
     @Volatile
@@ -102,12 +105,24 @@ class MuseHelmApp : Application() {
             prefs = prefs,
             client = client,
             haptics = haptics,
+            shouldVibrateProvider = {
+                if (::floatingClipboard.isInitialized) floatingClipboard.shouldVibrateOnSync() else true
+            },
         )
         fileTransfer = FileTransferManager(
             appContext = this,
             scope = appScope,
             prefs = prefs,
             client = client,
+            haptics = haptics,
+        )
+        floatingClipboard = FloatingClipboardController(
+            appContext = this,
+            appRuntime = this,
+            scope = appScope,
+            prefs = prefs,
+            client = client,
+            clipboardSync = clipboardSync,
             haptics = haptics,
         )
 
@@ -232,12 +247,18 @@ class MuseHelmApp : Application() {
 
     fun updateKeepAliveNotificationIfRunning() {
         if (!KeepAliveService.isRunning) return
+        val floatingActive = if (::floatingClipboard.isInitialized) {
+            floatingClipboard.isModeActive.value
+        } else {
+            false
+        }
         val status = KeepAliveService.formatStatusText(
             connState = client.connectionState.value,
             transport = client.transportMode.value,
             clipboardEnabled = prefs.clipboardSyncEnabled && client.snapshot.value.clipboard.config.enabled,
+            floatingActive = floatingActive,
         )
-        runCatching { KeepAliveService.updateStatus(this, status) }
+        runCatching { KeepAliveService.updateStatus(this, status, floatingActive = floatingActive) }
     }
 
     companion object {

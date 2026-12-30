@@ -1,5 +1,6 @@
 package com.musehelm.app.ui.theme
 
+import android.provider.Settings
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.TweenSpec
@@ -7,13 +8,19 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.musehelm.app.model.ThemeMode
 
 @Immutable
@@ -68,6 +75,8 @@ data class ExpressivePalette(
     val padDot: Color,
     val padGlowCursor: Color,
     val padGlowMouse: Color,
+    val standbyClockInk: Color,
+    val standbySubInk: Color,
 )
 
 /**
@@ -154,6 +163,8 @@ val LightExpressivePalette = ExpressivePalette(
     padDot = Color(0xFF6366F1),
     padGlowCursor = Color(0xFF5B5CE6),
     padGlowMouse = Color(0xFFF97316),
+    standbyClockInk = Color(0xFF64748B),
+    standbySubInk = Color(0xFF475569),
 )
 
 /**
@@ -240,9 +251,60 @@ val DarkExpressivePalette = ExpressivePalette(
     padDot = Color(0xFF818CF8),
     padGlowCursor = Color(0xFF818CF8),
     padGlowMouse = Color(0xFFFB923C),
+    standbyClockInk = Color(0xFF64748B),
+    standbySubInk = Color(0xFF475569),
 )
 
 val LocalExpressivePalette = staticCompositionLocalOf { LightExpressivePalette }
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
+val MuseHelmTypography = Typography(
+    titleLarge = TextStyle(
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.Bold,
+    ),
+    titleMedium = TextStyle(
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.Bold,
+    ),
+    titleSmall = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Bold,
+    ),
+    bodyLarge = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    bodyMedium = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    bodySmall = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    labelLarge = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Bold,
+    ),
+    labelMedium = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    labelSmall = TextStyle(
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+)
 
 /**
  * Shared physics-based Material 3 Expressive spring tokens tuned for 120Hz displays.
@@ -332,9 +394,24 @@ fun MuseHelmTheme(
         )
     }
 
-    CompositionLocalProvider(LocalExpressivePalette provides palette) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+
+    CompositionLocalProvider(
+        LocalExpressivePalette provides palette,
+        LocalReducedMotion provides reducedMotion,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
+            typography = MuseHelmTypography,
             content = content,
         )
     }

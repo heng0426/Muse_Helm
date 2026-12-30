@@ -76,7 +76,13 @@ $winVersion = "$($tauriConf.version)".Trim()
 $verProps = Read-VersionProperties (Join-Path $RepoRoot "android\version.properties")
 $androidPropVersion = if ($verProps.ContainsKey("versionName")) { $verProps["versionName"] } else { $winVersion }
 
-$releaseVersion = if ($AndroidOnly) { $androidPropVersion } else { $winVersion }
+$releaseVersion = if (-not [string]::IsNullOrWhiteSpace($Tag)) {
+    $Tag.Trim().TrimStart("v", "V")
+} elseif ($AndroidOnly) {
+    $androidPropVersion
+} else {
+    $winVersion
+}
 if ([string]::IsNullOrWhiteSpace($Tag)) {
     $Tag = "v$releaseVersion"
 }
