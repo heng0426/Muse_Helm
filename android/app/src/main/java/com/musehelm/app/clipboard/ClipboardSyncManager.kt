@@ -33,6 +33,16 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
+enum class ClipboardSyncDirection { OUTGOING, INCOMING }
+
+data class ClipboardSyncActivity(
+    val direction: ClipboardSyncDirection,
+    val isImage: Boolean,
+    val peerLabel: String,
+    val preview: String,
+    val isError: Boolean = false,
+)
+
 data class ClipboardFeedback(
     val message: String,
     val isError: Boolean = false,
@@ -79,6 +89,9 @@ class ClipboardSyncManager(
 
     private val _feedback = MutableSharedFlow<ClipboardFeedback>(extraBufferCapacity = 8)
     val feedback = _feedback.asSharedFlow()
+
+    private val _syncActivity = MutableSharedFlow<ClipboardSyncActivity>(extraBufferCapacity = 8)
+    val syncActivity = _syncActivity.asSharedFlow()
 
     @Volatile
     private var lastAppliedSha256: String = ""
@@ -175,6 +188,15 @@ class ClipboardSyncManager(
             val from = entry.sourceDeviceName.ifBlank { "设备" }
             val label = if (entry.kind == "image") "已同步来自 $from 的图片" else "已同步来自 $from 的剪贴板"
             _feedback.tryEmit(ClipboardFeedback(label, isError = false))
+            _syncActivity.tryEmit(
+                ClipboardSyncActivity(
+                    direction = ClipboardSyncDirection.INCOMING,
+                    isImage = entry.kind == "image",
+                    peerLabel = from,
+                    preview = if (entry.kind == "image") "图片" else entry.preview,
+                    isError = false,
+                ),
+            )
         }
     }
 
@@ -248,7 +270,18 @@ class ClipboardSyncManager(
     suspend fun pushCurrentSystemClipboard(manual: Boolean): Result<String> {
         if (!prefs.hasCredentials()) {
             val msg = "尚未配对电脑，请先连接 Muse Helm"
-            if (manual) _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+            if (manual) {
+                _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = false,
+                        peerLabel = "电脑",
+                        preview = msg,
+                        isError = true,
+                    ),
+                )
+            }
             return Result.failure(IllegalStateException(msg))
         }
         if (manual && _busy.value) {
@@ -258,9 +291,43 @@ class ClipboardSyncManager(
         val clip = withContext(Dispatchers.Main) {
             runCatching { clipboardManager.primaryClip }.getOrNull()
         }
+        return pushClipData(clip, manual = manual)
+    }
+
+    suspend fun pushClipData(clip: ClipData?, manual: Boolean): Result<String> {
+        if (!prefs.hasCredentials()) {
+            val msg = "尚未配对电脑，请先连接 Muse Helm"
+            if (manual) {
+                _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = false,
+                        peerLabel = "电脑",
+                        preview = msg,
+                        isError = true,
+                    ),
+                )
+            }
+            return Result.failure(IllegalStateException(msg))
+        }
+        if (manual && _busy.value) {
+            return Result.failure(IllegalStateException("正在同步中"))
+        }
         if (clip == null || clip.itemCount == 0) {
             val msg = "手机剪贴板为空"
-            if (manual) _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+            if (manual) {
+                _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = false,
+                        peerLabel = "电脑",
+                        preview = msg,
+                        isError = true,
+                    ),
+                )
+            }
             return Result.failure(IllegalStateException(msg))
         }
 
@@ -282,7 +349,18 @@ class ClipboardSyncManager(
 
         if (rawText == null) {
             val msg = "剪贴板中没有可同步的文本或图片"
-            if (manual) _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+            if (manual) {
+                _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = false,
+                        peerLabel = "电脑",
+                        preview = msg,
+                        isError = true,
+                    ),
+                )
+            }
             return Result.failure(IllegalStateException(msg))
         }
 
@@ -299,22 +377,40 @@ class ClipboardSyncManager(
         }
 
         if (manual) _busy.value = true
+        val previewLine = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { text.trim() }
         return try {
             if (client.connectionState.value == ConnectionState.CONNECTED && bytes.size <= 64 * 1024) {
                 lastPushedSha256 = hash
                 client.pushClipboardText(text, apply = true)
+                val peerCount = client.snapshot.value.clipboard.peers.count { it.pushTo && it.peerAcceptsMe }
+                val peerLabel = if (peerCount == 0) "无互通设备" else if (peerCount == 1) "电脑" else "${peerCount}台设备"
                 if (manual) {
-                    val peerCount = client.snapshot.value.clipboard.peers.count { it.pushTo && it.peerAcceptsMe }
                     val msg = if (peerCount == 0) "已记录，当前无已互通的接收设备" else "已推送文本至 $peerCount 台互通设备"
                     haptics.buttonClick()
                     _feedback.tryEmit(ClipboardFeedback(msg))
                 }
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = false,
+                        peerLabel = peerLabel,
+                        preview = previewLine,
+                        isError = false,
+                    ),
+                )
                 Result.success("已推送文本")
             } else {
                 // HTTP path (works even when MainActivity / WS is not running, with full priority fallback)
                 val entry = postTextOverHttp(text)
                 lastPushedSha256 = hash
                 client.injectClipboardEntryLocally(entry)
+                val peerLabel = if (entry.deliveredTo.isEmpty()) {
+                    "无互通设备"
+                } else if (entry.deliveredTo.size == 1) {
+                    "电脑"
+                } else {
+                    "${entry.deliveredTo.size}台设备"
+                }
                 if (manual) {
                     val msg = if (entry.deliveredTo.isEmpty()) {
                         "已记录，当前无已互通的接收设备"
@@ -324,11 +420,31 @@ class ClipboardSyncManager(
                     haptics.buttonClick()
                     _feedback.tryEmit(ClipboardFeedback(msg))
                 }
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = false,
+                        peerLabel = peerLabel,
+                        preview = previewLine,
+                        isError = false,
+                    ),
+                )
                 Result.success("已推送文本")
             }
         } catch (t: Throwable) {
             val msg = t.message ?: "推送文本失败"
-            if (manual) _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+            if (manual) {
+                _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = false,
+                        peerLabel = "电脑",
+                        preview = msg,
+                        isError = true,
+                    ),
+                )
+            }
             Result.failure(t)
         } finally {
             if (manual) _busy.value = false
@@ -356,6 +472,13 @@ class ClipboardSyncManager(
             // Cache locally so preview renders instantly without re-downloading
             withContext(Dispatchers.IO) { saveCachedImage(entry.id, pngBytes) }
             client.injectClipboardEntryLocally(entry)
+            val peerLabel = if (entry.deliveredTo.isEmpty()) {
+                "无互通设备"
+            } else if (entry.deliveredTo.size == 1) {
+                "电脑"
+            } else {
+                "${entry.deliveredTo.size}台设备"
+            }
             if (manual) {
                 val msg = if (entry.deliveredTo.isEmpty()) {
                     "已记录图片，当前无已互通的接收设备"
@@ -365,10 +488,30 @@ class ClipboardSyncManager(
                 haptics.buttonClick()
                 _feedback.tryEmit(ClipboardFeedback(msg))
             }
+            _syncActivity.tryEmit(
+                ClipboardSyncActivity(
+                    direction = ClipboardSyncDirection.OUTGOING,
+                    isImage = true,
+                    peerLabel = peerLabel,
+                    preview = "图片",
+                    isError = false,
+                ),
+            )
             Result.success("已推送图片")
         } catch (t: Throwable) {
             val msg = t.message ?: "推送图片失败"
-            if (manual) _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+            if (manual) {
+                _feedback.tryEmit(ClipboardFeedback(msg, isError = true))
+                _syncActivity.tryEmit(
+                    ClipboardSyncActivity(
+                        direction = ClipboardSyncDirection.OUTGOING,
+                        isImage = true,
+                        peerLabel = "电脑",
+                        preview = msg,
+                        isError = true,
+                    ),
+                )
+            }
             Result.failure(t)
         } finally {
             if (manual) _busy.value = false

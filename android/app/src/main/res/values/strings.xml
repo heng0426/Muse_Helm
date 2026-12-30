@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_clipboard_label">Muse Helm 剪贴板自动捕获</string>
+    <string name="accessibility_clipboard_description">仅在「悬浮剪贴板模式」运行且 Muse Helm 处于后台时，识别您点击复制/剪切按钮或系统“已复制”提示，自动将手机剪贴板同步至已连接的电脑。关闭悬浮球后立即停止监听，不读取密码框，不读取其他界面正文。</string>
+</resources>

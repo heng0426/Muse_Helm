@@ -71,6 +71,9 @@ fun DeckScreen(
     vm: ConsoleViewModel,
     onEnsureMicPermission: (onGranted: () -> Unit) -> Unit,
     onRequestQrScan: () -> Unit,
+    onRequestEnterFloatingClipboard: () -> Unit = {},
+    onExitFloatingClipboard: () -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
 ) {
     val p = LocalExpressivePalette.current
     val hostContext = LocalContext.current
@@ -87,6 +90,9 @@ fun DeckScreen(
     val clipAutoPushFg by vm.clipboardSync.autoPushForeground.collectAsState()
     val clipSyncImages by vm.clipboardSync.syncImages.collectAsState()
     val clipBusy by vm.clipboardSync.busy.collectAsState()
+    val floatingActive by vm.floatingClipboard.isModeActive.collectAsState()
+    val floatingAutoCapture by vm.floatingClipboard.isAutoCaptureEnabled.collectAsState()
+    val a11yConnected by vm.floatingClipboard.isAccessibilityServiceConnected.collectAsState()
     val fileRows by vm.fileTransfer.rows.collectAsState()
     val pendingFileCount by vm.fileTransfer.pendingCount.collectAsState()
     val pendingConfirmBatch by vm.fileTransfer.pendingConfirmBatch.collectAsState()
@@ -528,13 +534,23 @@ fun DeckScreen(
                             Box {
                                 TopCircleButton(
                                     icon = Icons.Rounded.ContentPaste,
-                                    contentDescription = "剪贴板与文件",
-                                    active = (clipLocalEnabled && snap.clipboard.config.enabled) || pendingFileCount > 0,
+                                    contentDescription = "剪贴板与文件，长按进入悬浮剪贴板",
+                                    active = (clipLocalEnabled && snap.clipboard.config.enabled) || pendingFileCount > 0 || floatingActive,
                                     onClick = {
                                         vm.noteUserInteraction()
                                         vm.haptics.buttonClick()
                                         clipboardInitialTab = if (pendingFileCount > 0) 1 else 0
                                         showClipboard = true
+                                    },
+                                    onLongClick = {
+                                        vm.noteUserInteraction()
+                                        vm.haptics.modeToggle()
+                                        if (!vm.prefs.hasCredentials()) {
+                                            showConnect = true
+                                            vm.showBanner("请先配对电脑后再开启悬浮剪贴板", BannerLevel.WARNING, 2600L)
+                                        } else {
+                                            onRequestEnterFloatingClipboard()
+                                        }
                                     },
                                 )
                                 if (pendingFileCount > 0) {
@@ -882,6 +898,10 @@ fun DeckScreen(
                 autoPushForeground = clipAutoPushFg,
                 syncImages = clipSyncImages,
                 busy = clipBusy,
+                hasCredentials = vm.prefs.hasCredentials(),
+                floatingActive = floatingActive,
+                floatingAutoCapture = floatingAutoCapture,
+                accessibilityReady = a11yConnected || vm.floatingClipboard.isAccessibilityServiceEnabledInSettings(),
                 fileConfig = snap.fileTransfer.config,
                 fileRows = fileRows,
                 pendingFileCount = pendingFileCount,
@@ -889,6 +909,24 @@ fun DeckScreen(
                 onToggleAutoReceive = { vm.clipboardSync.setAutoReceive(it) },
                 onToggleAutoPushForeground = { vm.clipboardSync.setAutoPushForeground(it) },
                 onToggleSyncImages = { vm.clipboardSync.setSyncImages(it) },
+                onEnterFloatingMode = {
+                    if (!vm.prefs.hasCredentials()) {
+                        showClipboard = false
+                        showConnect = true
+                        vm.showBanner("请先配对电脑后再开启悬浮剪贴板", BannerLevel.WARNING, 2600L)
+                    } else {
+                        showClipboard = false
+                        onRequestEnterFloatingClipboard()
+                    }
+                },
+                onExitFloatingMode = { onExitFloatingClipboard() },
+                onToggleFloatingAutoCapture = { enabled ->
+                    vm.floatingClipboard.setAutoCaptureEnabled(enabled)
+                    if (enabled && !vm.floatingClipboard.isAccessibilityReady()) {
+                        onOpenAccessibilitySettings()
+                    }
+                },
+                onOpenAccessibilitySettings = { onOpenAccessibilitySettings() },
                 onSetPeerRoute = { peerKey, pushTo, acceptFrom ->
                     vm.setClipboardRoute(peerKey, pushTo, acceptFrom)
                 },
@@ -1347,6 +1385,7 @@ private fun TopCircleButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     active: Boolean = false,
     tint: Color? = null,
 ) {
@@ -1366,6 +1405,8 @@ private fun TopCircleButton(
         animationSpec = tween(140),
         label = "topBtnTint",
     )
+    val interaction = remember { MutableInteractionSource() }
+    val rippleIndication = ripple(bounded = true, color = if (active) Color.White else p.accentPrimary)
     // 44dp touch area wrapping a sleek 38dp visual circle for reliable blind tapping
     Box(
         modifier = Modifier
@@ -1376,10 +1417,21 @@ private fun TopCircleButton(
                 this.contentDescription = contentDescription
                 stateDescription = if (active) "已开启" else "未开启"
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = true, color = if (active) Color.White else p.accentPrimary),
-                onClick = onClick,
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = interaction,
+                        indication = rippleIndication,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = rippleIndication,
+                        onClick = onClick,
+                    )
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {

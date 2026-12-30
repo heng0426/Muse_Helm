@@ -55,14 +55,21 @@ class KeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_SERVICE) {
+            runCatching { MuseHelmApp.instance.floatingClipboard.exitMode() }
             runCatching { MuseHelmApp.instance.client.disconnect() }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_STOP_FLOATING_CLIPBOARD) {
+            runCatching { MuseHelmApp.instance.floatingClipboard.exitMode() }
+            return START_STICKY
+        }
+        val floatingActive = intent?.getBooleanExtra(EXTRA_FLOATING_ACTIVE, false)
+            ?: runCatching { MuseHelmApp.instance.floatingClipboard.isModeActive.value }.getOrDefault(false)
         val status = intent?.getStringExtra(EXTRA_STATUS) ?: "已保持无线连接 · 剪贴板待命"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(status))
+        nm.notify(NOTIF_ID, buildNotification(status, floatingActive = floatingActive))
         return START_STICKY
     }
 
@@ -116,7 +123,7 @@ class KeepAliveService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, floatingActive: Boolean = false): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
         val openPi = PendingIntent.getActivity(
             this,
@@ -140,13 +147,25 @@ class KeepAliveService : Service() {
             stopIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Muse Helm 控制台")
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(android.R.drawable.ic_menu_upload, "推送剪贴板", pushClipPi)
+        if (floatingActive) {
+            val stopFloatingIntent = Intent(this, KeepAliveService::class.java)
+                .setAction(ACTION_STOP_FLOATING_CLIPBOARD)
+            val stopFloatingPi = PendingIntent.getService(
+                this,
+                3,
+                stopFloatingIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "关闭悬浮球", stopFloatingPi)
+        }
+        return builder
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "断开", stopPi)
             .build()
     }
@@ -155,7 +174,9 @@ class KeepAliveService : Service() {
         private const val CHANNEL_ID = "muse_helm_keepalive"
         private const val NOTIF_ID = 28910
         private const val EXTRA_STATUS = "status"
+        private const val EXTRA_FLOATING_ACTIVE = "floating_active"
         private const val ACTION_STOP_SERVICE = "com.musehelm.app.action.STOP_KEEPALIVE"
+        private const val ACTION_STOP_FLOATING_CLIPBOARD = "com.musehelm.app.action.STOP_FLOATING_CLIPBOARD"
 
         @Volatile
         var isRunning: Boolean = false
@@ -165,6 +186,7 @@ class KeepAliveService : Service() {
             connState: ConnectionState,
             transport: TransportMode,
             clipboardEnabled: Boolean,
+            floatingActive: Boolean = false,
         ): String {
             val link = when {
                 connState == ConnectionState.CONNECTED && transport == TransportMode.TAILSCALE -> "Tailscale 直连"
@@ -174,18 +196,34 @@ class KeepAliveService : Service() {
                 connState == ConnectionState.RECONNECTING || connState == ConnectionState.CONNECTING -> "正在重连电脑..."
                 else -> "待连接电脑"
             }
-            val clip = if (clipboardEnabled) "剪贴板同步开" else "剪贴板已暂停"
+            val clip = when {
+                floatingActive -> "悬浮剪贴板运行中"
+                clipboardEnabled -> "剪贴板同步开"
+                else -> "剪贴板已暂停"
+            }
             return "$link · $clip"
         }
 
-        fun start(context: Context, status: String = "已保持无线连接 · 剪贴板待命") {
-            val intent = Intent(context, KeepAliveService::class.java).putExtra(EXTRA_STATUS, status)
+        fun start(
+            context: Context,
+            status: String = "已保持无线连接 · 剪贴板待命",
+            floatingActive: Boolean = false,
+        ) {
+            val intent = Intent(context, KeepAliveService::class.java)
+                .putExtra(EXTRA_STATUS, status)
+                .putExtra(EXTRA_FLOATING_ACTIVE, floatingActive)
             context.startForegroundService(intent)
         }
 
-        fun updateStatus(context: Context, status: String) {
+        fun updateStatus(
+            context: Context,
+            status: String,
+            floatingActive: Boolean = false,
+        ) {
             if (!isRunning) return
-            val intent = Intent(context, KeepAliveService::class.java).putExtra(EXTRA_STATUS, status)
+            val intent = Intent(context, KeepAliveService::class.java)
+                .putExtra(EXTRA_STATUS, status)
+                .putExtra(EXTRA_FLOATING_ACTIVE, floatingActive)
             context.startService(intent)
         }
 
