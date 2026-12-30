@@ -38,6 +38,7 @@ class ClipboardAccessibilityService : AccessibilityService() {
             contentDescription = event.contentDescription?.toString(),
             lastTriggerAtMs = lastTriggerAtMs,
             nowMs = nowMs,
+            suppressNotificationEvents = controller.shouldSuppressNotificationEvents(),
         )
         if (!triggered) return
 

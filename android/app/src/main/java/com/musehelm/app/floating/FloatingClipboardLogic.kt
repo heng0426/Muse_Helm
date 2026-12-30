@@ -115,8 +115,12 @@ object AccessibilityCopyHeuristics {
         lastTriggerAtMs: Long,
         nowMs: Long,
         cooldownMs: Long = DEFAULT_COOLDOWN_MS,
+        suppressNotificationEvents: Boolean = false,
     ): Boolean {
         if (isPassword) return false
+        if (suppressNotificationEvents && eventType == EVENT_TYPE_NOTIFICATION_STATE_CHANGED) {
+            return false
+        }
         val pkg = packageName?.trim().orEmpty()
         if (pkg.isEmpty() || pkg == ownPackageName) return false
         if (lastTriggerAtMs > 0L && nowMs - lastTriggerAtMs < cooldownMs) return false
@@ -159,6 +163,33 @@ object AccessibilityCopyHeuristics {
     }
 }
 
+object ClipboardEchoGuard {
+    const val APPLY_TOAST_SUPPRESSION_WINDOW_MS = 800L
+
+    fun shouldSkipManualEcho(
+        contentSha256: String,
+        lastAppliedSha256: String,
+        lastAppliedServerId: String,
+        currentServerId: String,
+        isRecentlyApplied: Boolean,
+        latestSnapshotSha256: String?,
+        latestSnapshotSourceKey: String?,
+        selfClientKey: String,
+    ): Boolean {
+        if (contentSha256.isBlank() || contentSha256 != lastAppliedSha256) return false
+        if (lastAppliedServerId.isNotBlank() &&
+            currentServerId.isNotBlank() &&
+            lastAppliedServerId != currentServerId
+        ) {
+            return false
+        }
+        val latestMatchesRemote = !latestSnapshotSha256.isNullOrBlank() &&
+            latestSnapshotSha256 == contentSha256 &&
+            latestSnapshotSourceKey != selfClientKey
+        return isRecentlyApplied || latestMatchesRemote
+    }
+}
+
 object FloatingCapsuleFormatter {
     private const val MAX_PREVIEW_CHARS = 20
 
@@ -167,6 +198,10 @@ object FloatingCapsuleFormatter {
         if (activity.isError) {
             val detail = truncateSingleLine(activity.preview, MAX_PREVIEW_CHARS)
             return if (detail.isBlank()) "! 同步失败" else "! $detail"
+        }
+        if (activity.direction == ClipboardSyncDirection.UNCHANGED) {
+            val detail = truncateSingleLine(activity.preview, MAX_PREVIEW_CHARS)
+            return if (detail.isBlank()) "✓ 已是最新内容" else "✓ $detail"
         }
         if (activity.direction == ClipboardSyncDirection.OUTGOING) {
             return if (activity.isImage) {
